@@ -14,7 +14,8 @@ pub trait Progress: Sync {
 }
 
 /// Runs every segment, in any order, on `workers` threads. The grid is
-/// the same for any worker count. Cancelling returns an error.
+/// the same for any worker count. Cancelling returns an error. A rapid whose
+/// tool is not in the map is skipped; a feed segment is an error.
 pub fn run(
     grid: &dyn VoxelGrid,
     segments: &[Segment],

@@ -1,0 +1,1165 @@
+//! Tests for the gcode module, written from clarified_architecture.txt
+//! section 5 and interfaces.txt.
+
+use std::f64::consts::PI;
+use std::path::Path;
+
+use camulator::gcode::{parse, ControllerState, LineContent, Motion, Move, Plane, Program};
+use camulator::geom::Axes;
+
+const ZERO: Axes = [0.0; 6];
+/// A start position with a different value on every axis.
+const START: Axes = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+/// sin 45 degrees = cos 45 degrees
+const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+// ---------------------------------------------------------------- helpers
+
+fn run_from(text: &str, start: Axes) -> Program {
+    parse(text, start).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+}
+
+fn run(text: &str) -> Program {
+    run_from(text, ZERO)
+}
+
+/// The line (counted from 0) that the error for this text points at.
+fn error_line(text: &str) -> u32 {
+    let error = match parse(text, ZERO) {
+        Ok(_) => panic!("accepted: {text:?}"),
+        Err(e) => e,
+    };
+    assert!(!error.message.is_empty(), "no message for {text:?}");
+    error
+        .line
+        .unwrap_or_else(|| panic!("no line for {text:?}: {}", error.message))
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+#[track_caller]
+fn assert_close(actual: &[f64], expected: &[f64]) {
+    let same = actual.len() == expected.len()
+        && actual.iter().zip(expected).all(|(a, b)| close(*a, *b));
+    assert!(same, "got {actual:?}, expected {expected:?}");
+}
+
+fn last_move(p: &Program) -> &Move {
+    p.moves.last().expect("no moves")
+}
+
+/// The content of the last line.
+fn content(text: &str) -> LineContent {
+    run(text).lines.last().expect("no lines").content
+}
+
+fn state(p: &Program) -> &ControllerState {
+    &p.lines.last().expect("no lines").state_after
+}
+
+fn position(p: &Program) -> [Option<f64>; 6] {
+    state(p).position
+}
+
+/// (plane, center, sweep) of an arc move.
+fn arc(m: &Move) -> (Plane, [f64; 3], f64) {
+    match m.motion {
+        Motion::Arc {
+            plane,
+            center,
+            sweep,
+        } => (plane, center, sweep),
+        other => panic!("not an arc: {other:?}"),
+    }
+}
+
+fn axes(x: f64, y: f64, z: f64) -> Axes {
+    [x, y, z, 0.0, 0.0, 0.0]
+}
+
+// ---------------------------------------------------------------- lines and text
+
+fn assert_round_trip(text: &str) {
+    let p = run(text);
+    let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(joined, text);
+}
+
+#[test]
+fn joining_lf_lines_gives_the_input() {
+    assert_round_trip("G21\nG0 X1 Y2\n\nM30\n");
+}
+
+#[test]
+fn joining_crlf_lines_gives_the_input() {
+    assert_round_trip("G21\r\nG0 X1 Y2\r\n\r\nM30\r\n");
+}
+
+#[test]
+fn joining_mixed_line_endings_gives_the_input() {
+    assert_round_trip("G21\r\nG0 X1\n  g0   y2  \r\n\t\nM5\n");
+}
+
+#[test]
+fn joining_keeps_a_missing_final_newline() {
+    assert_round_trip("G0 X1\nG0 X2");
+    assert_round_trip("G0 X1\r\nG0 X2");
+}
+
+#[test]
+fn joining_keeps_non_ascii_comments() {
+    assert_round_trip("(fräser Ø6 — 刀)\nG0 X1 ; µm ✓\r\n(é)");
+}
+
+#[test]
+fn empty_input_has_no_lines_moves_or_warnings() {
+    let p = run("");
+    assert!(p.lines.is_empty());
+    assert!(p.moves.is_empty());
+    assert!(p.warnings.is_empty());
+}
+
+#[test]
+fn each_line_keeps_its_own_ending_and_is_numbered_from_zero() {
+    let p = run("G0 X1\r\n\nG0 X2");
+    let lines: Vec<(u32, &str)> = p.lines.iter().map(|l| (l.id, l.text.as_str())).collect();
+    assert_eq!(lines, [(0, "G0 X1\r\n"), (1, "\n"), (2, "G0 X2")]);
+}
+
+#[test]
+fn every_test_data_file_parses_and_joins_back() {
+    fn visit(dir: &Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return; // the directory may be absent
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path);
+                continue;
+            }
+            // The directory also holds licenses and scripts.
+            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            let gcode = ["nc", "ngc", "gcode", "gc", "tap", "cnc"];
+            if !gcode.contains(&extension.to_ascii_lowercase().as_str()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let p = parse(&text, ZERO).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
+            assert!(joined == text, "{} changed", path.display());
+        }
+    }
+    visit(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"));
+}
+
+// ---------------------------------------------------------------- decoding
+
+#[test]
+fn g0_is_a_rapid_without_feed() {
+    let p = run("F100\nG0 X1 Y2 Z3\n");
+    let m = last_move(&p);
+    assert_eq!(m.motion, Motion::Rapid);
+    assert_eq!(m.feed, None);
+    assert_eq!((m.start, m.end), (ZERO, axes(1.0, 2.0, 3.0)));
+    assert_eq!(m.line, 1);
+}
+
+#[test]
+fn g1_is_linear_with_the_feed() {
+    let p = run("G1 X1 F250\n");
+    let m = last_move(&p);
+    assert_eq!(m.motion, Motion::Linear);
+    assert_eq!(m.feed, Some(250.0));
+}
+
+#[test]
+fn a_bare_axis_word_repeats_the_last_motion() {
+    let p = run("G1 X10 F100\nX20\nG0 X30\nX40\n");
+    let motions: Vec<Motion> = p.moves.iter().map(|m| m.motion).collect();
+    use Motion::{Linear, Rapid};
+    assert_eq!(motions, [Linear, Linear, Rapid, Rapid]);
+    assert_eq!(p.moves[1].end, axes(20.0, 0.0, 0.0));
+    assert_eq!(p.moves[1].feed, Some(100.0));
+}
+
+#[test]
+fn each_move_starts_where_the_last_one_ended() {
+    let p = run_from("G0 X10\nG0 Y20\n", START);
+    assert_eq!(p.moves[0].start, START);
+    assert_eq!(p.moves[0].end, [10.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(p.moves[1].start, p.moves[0].end);
+    assert_eq!(p.moves[1].end, [10.0, 20.0, 3.0, 4.0, 5.0, 6.0]);
+}
+
+#[test]
+fn move_lines_and_moves_refer_to_each_other() {
+    let p = run("(a)\nG0 X1\nM5\nG0 X2\n");
+    assert_eq!(p.moves.len(), 2);
+    for (m, line) in p.moves.iter().zip([1, 3]) {
+        assert_eq!(m.line, line);
+        let expected = LineContent::Move {
+            id: m.id,
+            has_other_commands: false,
+        };
+        assert_eq!(p.lines[line as usize].content, expected);
+    }
+    assert!(p.moves[0].id < p.moves[1].id);
+}
+
+#[test]
+fn a_line_with_axis_words_is_a_move_even_when_it_goes_nowhere() {
+    let p = run_from("G0 X1 Y2\n", START);
+    assert_eq!(p.moves.len(), 1);
+    assert_eq!(p.moves[0].start, p.moves[0].end);
+}
+
+#[test]
+fn g91_adds_to_the_position_and_g90_returns_to_absolute() {
+    let p = run_from("G91\nG0 X10 A-4\nG0 X10\nG90\nG0 X10\n", START);
+    let x: Vec<f64> = p.moves.iter().map(|m| m.end[0]).collect();
+    assert_eq!(x, [11.0, 21.0, 10.0]); // 1+10, 11+10, 10
+    assert_eq!(p.moves[0].end[3], 0.0); // 4-4
+    assert_eq!(p.moves[2].start, p.moves[1].end);
+}
+
+#[test]
+fn a_b_and_c_words_set_the_rotary_axes() {
+    let p = run("G0 A90 B-45 C10.5\n");
+    assert_eq!(last_move(&p).end, [0.0, 0.0, 0.0, 90.0, -45.0, 10.5]);
+}
+
+#[test]
+fn inches_convert_lengths_and_feed_but_not_rotary_words() {
+    let p = run("G20\nG1 X1 Y-2 Z0.5 A90 B10 C20 F10\n");
+    let m = last_move(&p);
+    // 1 in = 25.4 mm
+    assert_close(&m.end, &[25.4, -50.8, 12.7, 90.0, 10.0, 20.0]);
+    assert_close(&[m.feed.unwrap()], &[254.0]);
+    assert!(state(&p).inches);
+    assert_close(&[state(&p).feed.unwrap()], &[254.0]);
+}
+
+#[test]
+fn g21_returns_to_mm() {
+    let p = run("G20\nG0 X1\nG21\nG1 X1 F10\n");
+    assert_close(&last_move(&p).end, &axes(1.0, 0.0, 0.0));
+    assert_eq!(last_move(&p).feed, Some(10.0));
+    assert!(!state(&p).inches);
+}
+
+#[test]
+fn a_feed_set_in_mm_is_not_converted_by_a_later_g20() {
+    let p = run("F100\nG20\nG1 X1\n");
+    assert_eq!(last_move(&p).feed, Some(100.0));
+}
+
+#[test]
+fn the_start_position_is_in_mm_also_in_an_inch_program() {
+    let start = axes(10.0, 20.0, 0.0);
+    let p = run_from("G20\nG91\nG0 X1\n", start);
+    assert_eq!(last_move(&p).start, start);
+    assert_close(&last_move(&p).end, &axes(35.4, 20.0, 0.0)); // 10 + 25.4
+}
+
+#[test]
+fn words_can_be_written_in_many_ways() {
+    let cases = [
+        "G1 X10 Y5 F100",
+        "g1 x10 y5 f100",
+        "G1X10Y5F100",
+        "G01 X010.000 Y05 F0100",
+        "g01x+10y5.f100.0",
+        "N10 G1 X10 Y5 F100",
+        "n0010g1x10y5f100",
+        "G1 (to) X10 (ten) Y5 F100",
+        "(G92 X1) G1 X10 Y5 F100",
+        "G1 X10 Y5 F100 ; G92 X1",
+        "G1 X10 Y5 F100;X99",
+    ];
+    for text in cases {
+        let p = run(text);
+        assert_eq!(p.moves.len(), 1, "{text}");
+        let m = last_move(&p);
+        assert_eq!(m.motion, Motion::Linear, "{text}");
+        assert_eq!(m.end, axes(10.0, 5.0, 0.0), "{text}");
+        assert_eq!(m.feed, Some(100.0), "{text}");
+    }
+}
+
+#[test]
+fn numbers_may_omit_the_leading_zero() {
+    let p = run("G0 X.5 Y-.25\n");
+    assert_eq!(last_move(&p).end, axes(0.5, -0.25, 0.0));
+}
+
+#[test]
+fn each_move_carries_the_loaded_tool_and_current_feed() {
+    let p = run("T3\nG1 X1 F10\nM6\nG1 X2\nT4\nG1 X3 F20\nM6\nG1 X4\n");
+    let got: Vec<(u32, Option<f64>)> = p.moves.iter().map(|m| (m.tool, m.feed)).collect();
+    let expected = [
+        (0, Some(10.0)),
+        (3, Some(10.0)),
+        (3, Some(20.0)),
+        (4, Some(20.0)),
+    ];
+    assert_eq!(got, expected);
+}
+
+// ---------------------------------------------------------------- arcs
+//
+// Each plane has in-plane axes (u, v) and a normal w, ordered so that +90
+// degrees about +w (right-hand rule) turns +u into +v:
+//   G17: about +Z, X -> Y.  u = X, v = Y, w = Z.
+//   G18: about +Y, Z -> X (not X -> Z).  u = Z, v = X, w = Y.
+//   G19: about +X, Y -> Z.  u = Y, v = Z, w = X.
+// G3 is counterclockwise seen from +w (positive sweep), G2 clockwise.
+
+struct PlaneCase {
+    plane: Plane,
+    select: &'static str,
+    /// Axis indices of u, v, w.
+    index: [usize; 3],
+    /// Axis letters of u and v.
+    axis: [char; 2],
+    /// Center offset letters along u and v.
+    offset: [char; 2],
+}
+
+const PLANES: [PlaneCase; 3] = [
+    PlaneCase {
+        plane: Plane::XY,
+        select: "G17",
+        index: [0, 1, 2],
+        axis: ['X', 'Y'],
+        offset: ['I', 'J'],
+    },
+    PlaneCase {
+        plane: Plane::ZX,
+        select: "G18",
+        index: [2, 0, 1],
+        axis: ['Z', 'X'],
+        offset: ['K', 'I'],
+    },
+    PlaneCase {
+        plane: Plane::YZ,
+        select: "G19",
+        index: [1, 2, 0],
+        axis: ['Y', 'Z'],
+        offset: ['J', 'K'],
+    },
+];
+
+impl PlaneCase {
+    fn point(&self, u: f64, v: f64, w: f64) -> Axes {
+        let mut p = ZERO;
+        p[self.index[0]] = u;
+        p[self.index[1]] = v;
+        p[self.index[2]] = w;
+        p
+    }
+
+    /// An arc from (10, 0) around (0, 0) to (0, 10), at w = 5.
+    fn quarter(&self, code: &str) -> Program {
+        let [u, v] = self.axis;
+        let i = self.offset[0];
+        let text = format!("{} F100\n{code} {u}0 {v}10 {i}-10\n", self.select);
+        run_from(&text, self.point(10.0, 0.0, 5.0))
+    }
+}
+
+/// Checks center, sweep, at(0), at(0.5), at(1) and path length.
+#[track_caller]
+fn assert_arc(m: &Move, center: [f64; 3], sweep: f64, mid: Axes, end: Axes) {
+    let (_, got_center, got_sweep) = arc(m);
+    assert_close(&got_center, &center);
+    assert_close(&[got_sweep], &[sweep]);
+    assert_close(&m.end, &end);
+    assert_close(&m.at(0.0), &m.start);
+    assert_close(&m.at(0.5), &mid);
+    assert_close(&m.at(1.0), &end);
+}
+
+fn xyz(a: Axes) -> [f64; 3] {
+    [a[0], a[1], a[2]]
+}
+
+#[test]
+fn g3_turns_a_quarter_counterclockwise_in_every_plane() {
+    for c in &PLANES {
+        let p = c.quarter("G3");
+        let m = last_move(&p);
+        assert_eq!(arc(m).0, c.plane);
+        // from 0 to +90 degrees; midpoint at +45
+        assert_arc(
+            m,
+            xyz(c.point(0.0, 0.0, 5.0)),
+            90.0,
+            c.point(10.0 * S, 10.0 * S, 5.0),
+            c.point(0.0, 10.0, 5.0),
+        );
+        assert_close(&[m.path_mm()], &[5.0 * PI]); // 2*pi*10 / 4
+        assert_eq!(m.feed, Some(100.0));
+    }
+}
+
+#[test]
+fn g2_turns_three_quarters_clockwise_in_every_plane() {
+    for c in &PLANES {
+        let p = c.quarter("G2");
+        let m = last_move(&p);
+        assert_eq!(arc(m).0, c.plane);
+        // from 0 down to -270 degrees; midpoint at -135
+        assert_arc(
+            m,
+            xyz(c.point(0.0, 0.0, 5.0)),
+            -270.0,
+            c.point(-10.0 * S, -10.0 * S, 5.0),
+            c.point(0.0, 10.0, 5.0),
+        );
+        assert_close(&[m.path_mm()], &[15.0 * PI]); // 2*pi*10 * 3/4
+    }
+}
+
+#[test]
+fn g18_g2_from_plus_x_to_plus_z_is_a_quarter_turn() {
+    // About +Y, Z turns into X, so X -> Z is the negative (G2) direction.
+    let p = run_from("G18 F100\nG2 X0 Z10 I-10\n", axes(10.0, 0.0, 0.0));
+    let (plane, center, sweep) = arc(last_move(&p));
+    assert_eq!(plane, Plane::ZX);
+    assert_close(&center, &[0.0, 0.0, 0.0]);
+    assert_close(&[sweep], &[-90.0]);
+    assert_close(&last_move(&p).at(0.5), &axes(10.0 * S, 0.0, 10.0 * S));
+}
+
+#[test]
+fn a_full_circle_ends_where_it_starts_in_every_plane() {
+    for c in &PLANES {
+        for (code, sweep) in [("G2", -360.0), ("G3", 360.0)] {
+            let [u, v] = c.axis;
+            let i = c.offset[0];
+            let text = format!("{} F100\n{code} {u}10 {v}0 {i}-10\n", c.select);
+            let start = c.point(10.0, 0.0, 5.0);
+            let p = run_from(&text, start);
+            let m = last_move(&p);
+            let center = xyz(c.point(0.0, 0.0, 5.0));
+            // halfway round is the opposite point
+            assert_arc(m, center, sweep, c.point(-10.0, 0.0, 5.0), start);
+            assert_close(&[m.path_mm()], &[20.0 * PI]);
+        }
+    }
+}
+
+#[test]
+fn an_arc_with_only_center_offsets_is_a_full_circle() {
+    let p = run_from("F100\nG3 I-10\n", axes(10.0, 0.0, 0.0));
+    assert_eq!(p.moves.len(), 1);
+    assert_close(&[arc(last_move(&p)).2], &[360.0]);
+}
+
+#[test]
+fn a_helix_moves_the_third_axis_linearly_in_every_plane() {
+    for c in &PLANES {
+        let [u, v] = c.axis;
+        let w = ['X', 'Y', 'Z'][c.index[2]];
+        let i = c.offset[0];
+        let text = format!("{} F100\nG3 {u}0 {v}10 {w}9 {i}-10\n", c.select);
+        let p = run_from(&text, c.point(10.0, 0.0, 5.0));
+        let m = last_move(&p);
+        let (_, center, sweep) = arc(m);
+        // Only the in-plane part of a helix center is specified.
+        assert_close(&[center[c.index[0]], center[c.index[1]]], &[0.0, 0.0]);
+        assert_close(&[sweep], &[90.0]);
+        assert_close(&m.at(0.5), &c.point(10.0 * S, 10.0 * S, 7.0));
+        assert_close(&m.at(1.0), &c.point(0.0, 10.0, 9.0));
+        // hypot of the arc 5*pi and the rise 4
+        assert_close(&[m.path_mm()], &[(5.0 * PI).hypot(4.0)]);
+    }
+}
+
+#[test]
+fn a_rotary_word_turns_linearly_along_an_arc() {
+    let p = run_from("F100\nG3 X0 Y10 I-10 A90\n", axes(10.0, 0.0, 0.0));
+    let m = last_move(&p);
+    assert_close(&m.at(0.5), &[10.0 * S, 10.0 * S, 0.0, 45.0, 0.0, 0.0]);
+    assert_close(&m.at(1.0), &[0.0, 10.0, 0.0, 90.0, 0.0, 0.0]);
+    assert_close(&[m.path_mm()], &[5.0 * PI]); // XYZ only
+}
+
+#[test]
+fn center_offsets_along_both_axes_are_from_the_start() {
+    // start (10,0), offsets (-6,8): center (4,8), radius 10.
+    // Opposite point of the start is (-2,16): a half turn.
+    let p = run_from("F100\nG3 X-2 Y16 I-6 J8\n", axes(10.0, 0.0, 0.0));
+    let (_, center, sweep) = arc(last_move(&p));
+    assert_close(&center, &[4.0, 8.0, 0.0]);
+    assert_close(&[sweep.abs()], &[180.0]);
+}
+
+#[test]
+fn g91_arc_end_is_relative_and_offsets_stay_from_the_start() {
+    let p = run_from("F100\nG91\nG3 X-10 Y10 I-10\n", axes(10.0, 0.0, 0.0));
+    let m = last_move(&p);
+    assert_close(&m.end, &axes(0.0, 10.0, 0.0));
+    assert_close(&arc(m).1, &[0.0, 0.0, 0.0]);
+    assert_close(&[arc(m).2], &[90.0]);
+}
+
+#[test]
+fn arc_offsets_and_radius_in_inches_are_converted() {
+    for text in ["G20 F10\nG3 X0 Y1 I-1\n", "G20 F10\nG3 X0 Y1 R1\n"] {
+        let p = run_from(text, axes(25.4, 0.0, 0.0));
+        let m = last_move(&p);
+        assert_close(&m.end, &axes(0.0, 25.4, 0.0));
+        assert_close(&arc(m).1, &[0.0, 0.0, 0.0]);
+        assert_close(&[arc(m).2], &[90.0]);
+    }
+}
+
+#[test]
+fn r_sign_picks_the_short_or_long_arc_in_every_plane() {
+    // From (10,0) to (0,10) with radius 10 the center is (0,0) or (10,10).
+    let cases = [
+        ("G3", 10, 0.0, 90.0),
+        ("G2", 10, 10.0, -90.0),
+        ("G3", -10, 10.0, 270.0),
+        ("G2", -10, 0.0, -270.0),
+    ];
+    for c in &PLANES {
+        for (code, r, center, sweep) in cases {
+            let [u, v] = c.axis;
+            let text = format!("{} F100\n{code} {u}0 {v}10 R{r}\n", c.select);
+            let p = run_from(&text, c.point(10.0, 0.0, 5.0));
+            let m = last_move(&p);
+            // Midpoint: radius 10 from the center at half the sweep.
+            let from: f64 = if center == 0.0 { 0.0 } else { -90.0 };
+            let angle = (from + sweep / 2.0).to_radians();
+            let mid = c.point(
+                center + 10.0 * angle.cos(),
+                center + 10.0 * angle.sin(),
+                5.0,
+            );
+            assert_eq!(arc(m).0, c.plane, "{text}");
+            assert_arc(
+                m,
+                xyz(c.point(center, center, 5.0)),
+                sweep,
+                mid,
+                c.point(0.0, 10.0, 5.0),
+            );
+            // length = radius * angle
+            assert_close(&[m.path_mm()], &[10.0 * f64::to_radians(sweep).abs()]);
+        }
+    }
+}
+
+#[test]
+fn an_r_arc_of_exactly_half_a_turn_follows_its_direction() {
+    // center (10,0); G2 goes from 180 degrees over +Y, G3 under
+    for (code, sweep, mid_y) in [("G2", -180.0, 10.0), ("G3", 180.0, -10.0)] {
+        let p = run(&format!("F100\n{code} X20 R10\n"));
+        assert_arc(
+            last_move(&p),
+            [10.0, 0.0, 0.0],
+            sweep,
+            axes(10.0, mid_y, 0.0),
+            axes(20.0, 0.0, 0.0),
+        );
+    }
+}
+
+#[test]
+fn a_bare_line_after_an_arc_is_another_arc() {
+    let p = run_from(
+        "F100\nG3 X0 Y10 I-10\nX-10 Y0 J-10\n",
+        axes(10.0, 0.0, 0.0),
+    );
+    assert_eq!(state(&p).motion, Some(3));
+    assert_close(&arc(last_move(&p)).1, &[0.0, 0.0, 0.0]);
+    assert_close(&[arc(last_move(&p)).2], &[90.0]);
+}
+
+#[test]
+fn radii_differing_by_at_most_0_05_mm_are_accepted() {
+    // start radius 10, end radius 10.04
+    run_from("F100\nG3 X0 Y10.04 I-10\n", axes(10.0, 0.0, 0.0));
+    // inches: 0.001 in = 0.0254 mm
+    run_from("G20 F10\nG3 X0 Y1.001 I-1\n", axes(25.4, 0.0, 0.0));
+}
+
+#[test]
+fn a_linear_move_interpolates_all_axes() {
+    let p = run("G0 X10 Y-20 Z30 A40 B50 C60\n");
+    assert_close(
+        &last_move(&p).at(0.25),
+        &[2.5, -5.0, 7.5, 10.0, 12.5, 15.0],
+    );
+    assert_close(&last_move(&p).at(0.0), &ZERO);
+    assert_close(&last_move(&p).at(1.0), &last_move(&p).end);
+}
+
+#[test]
+fn path_length_counts_xyz_only() {
+    // sqrt(3^2 + 4^2 + 12^2) = 13
+    assert_close(&[last_move(&run("G0 X3 Y4 Z12 A90\n")).path_mm()], &[13.0]);
+    assert_close(&[last_move(&run("G0 A90\n")).path_mm()], &[0.0]);
+}
+
+// ---------------------------------------------------------------- line content
+
+fn assert_move_flag(line: &str, expected: bool) {
+    // A first line that provides the feed.
+    let text = format!("F100\n{line}\n");
+    match content(&text) {
+        LineContent::Move {
+            has_other_commands, ..
+        } => assert_eq!(has_other_commands, expected, "{line}"),
+        other => panic!("{line}: not a move but {other:?}"),
+    }
+}
+
+#[test]
+fn a_move_with_another_command_is_flagged() {
+    for line in [
+        "G1 X10 M5",
+        "M3 G0 X1",
+        "G1 X10 M8",
+        "G1 X10 S12000",
+        "T2 G0 X1",
+        "G0 X1 M30",
+        "G54 G0 X1",
+        "G43 H1 Z5",
+        "G40 G0 X1",
+        "G49 G0 X1",
+        "G80 G0 X1",
+        "G94 G1 X1",
+    ] {
+        assert_move_flag(line, true);
+    }
+}
+
+#[test]
+fn comments_line_numbers_feed_and_modes_do_not_flag_a_move() {
+    for line in [
+        "G1 X10",
+        "G1 X10 (M5)",
+        "G1 X10 ; M5",
+        "N10 G1 X10",
+        "G1 X10 F200",
+        "G90 G21 G17 G0 X10",
+        "G91 G1 X10",
+        "G20 G1 X1",
+        "G18 G0 X1",
+    ] {
+        assert_move_flag(line, false);
+    }
+}
+
+fn assert_contents(lines: &[&str], expected: LineContent) {
+    for line in lines {
+        assert_eq!(content(&format!("{line}\n")), expected, "{line:?}");
+    }
+}
+
+#[test]
+fn comments_and_blank_lines_are_passive() {
+    assert_contents(
+        &[
+            "",
+            "   ",
+            "\t",
+            "(comment)",
+            "; comment",
+            "(a) ; b",
+            "(G92 X0 #1 [2])",
+            "; G81 #",
+        ],
+        LineContent::Passive,
+    );
+}
+
+#[test]
+fn lines_that_only_set_modes_or_feed_are_mode_only() {
+    assert_contents(
+        &[
+            "G90",
+            "G91",
+            "G20",
+            "G21",
+            "G17",
+            "G18",
+            "G19",
+            "F500",
+            "G0",
+            "G1",
+            "G1 F300",
+            "G90 G21",
+            "N10 G90 (abs)",
+        ],
+        LineContent::ModeOnly,
+    );
+}
+
+#[test]
+fn other_commands_without_axis_words_are_barriers() {
+    assert_contents(
+        &[
+            "M0", "M3", "M3 S12000", "M5", "M6", "M8", "M9", "M30", "M2", "S12000", "T1",
+            "T1 M6", "G4 P1", "G54", "G40", "G43 H1", "G49", "G80", "G91.1", "G94", "O1000",
+            "%", "G90 M3", "G90 G94",
+        ],
+        LineContent::Barrier,
+    );
+}
+
+#[test]
+fn a_barrier_does_not_add_a_move() {
+    let p = run("%\nO1000\nM3 S100\nG4 P1\n%\n");
+    assert!(p.moves.is_empty());
+}
+
+#[test]
+fn an_unknown_g_code_without_axis_words_is_a_barrier_with_a_warning() {
+    let p = run("G21\nG64 P0.01\n");
+    assert_eq!(p.lines[1].content, LineContent::Barrier);
+    assert_eq!(p.warnings.len(), 1);
+    assert_eq!(p.warnings[0].line, Some(1));
+    assert!(!p.warnings[0].message.is_empty());
+}
+
+#[test]
+fn every_line_after_m2_or_m30_is_a_barrier() {
+    for end in ["M2", "M02", "M30"] {
+        let text = format!("G0 X1\n{end}\nG0 X99\n(c)\n\nG90\nG92 X0\n#1=2\n");
+        let p = run(&text);
+        assert_eq!(p.moves.len(), 1, "{end}");
+        for line in &p.lines[1..] {
+            assert_eq!(line.content, LineContent::Barrier, "{end}: {:?}", line.text);
+        }
+        assert_eq!(position(&p)[0], Some(1.0), "{end}");
+    }
+}
+
+#[test]
+fn a_move_on_the_m30_line_still_moves_and_ends_the_program() {
+    let p = run("G0 X1 M30\nG0 X2\n");
+    assert_eq!(p.moves.len(), 1);
+    assert_eq!(p.lines[1].content, LineContent::Barrier);
+}
+
+// ---------------------------------------------------------------- controller state
+
+#[test]
+fn state_before_any_command_is_the_default() {
+    let p = run_from("(c)\n", START);
+    let expected = ControllerState {
+        motion: None,
+        plane: Plane::XY,
+        absolute: true,
+        inches: false,
+        feed: None,
+        selected_tool: 0,
+        loaded_tool: 0,
+        position: START.map(Some),
+    };
+    assert_eq!(*state(&p), expected);
+}
+
+#[test]
+fn state_after_each_line_records_every_field() {
+    let p = run_from("G18 G91 F200\nT2 M6\nT3\nG1 X10\n", START);
+    let mut expected = ControllerState {
+        motion: None,
+        plane: Plane::ZX,
+        absolute: false,
+        inches: false,
+        feed: Some(200.0),
+        selected_tool: 0,
+        loaded_tool: 0,
+        position: START.map(Some),
+    };
+    assert_eq!(p.lines[0].state_after, expected);
+    expected.selected_tool = 2;
+    expected.loaded_tool = 2;
+    assert_eq!(p.lines[1].state_after, expected);
+    expected.selected_tool = 3;
+    assert_eq!(p.lines[2].state_after, expected);
+    expected.motion = Some(1);
+    expected.position[0] = Some(11.0);
+    assert_eq!(p.lines[3].state_after, expected);
+}
+
+#[test]
+fn motion_and_plane_follow_the_last_g_code() {
+    let p = run("G0\nG1\nG2\nG3\nG19\nG17\n");
+    let motions: Vec<Option<u8>> = p.lines.iter().map(|l| l.state_after.motion).collect();
+    assert_eq!(motions[..4], [Some(0), Some(1), Some(2), Some(3)]);
+    assert_eq!(motions[5], Some(3));
+    assert_eq!(p.lines[4].state_after.plane, Plane::YZ);
+    assert_eq!(p.lines[5].state_after.plane, Plane::XY);
+}
+
+/// (selected, loaded) after the last line.
+fn tools(text: &str) -> (u32, u32) {
+    let p = run(text);
+    (state(&p).selected_tool, state(&p).loaded_tool)
+}
+
+#[test]
+fn t_alone_selects_but_does_not_load() {
+    assert_eq!(tools("T1\n"), (1, 0));
+    assert_eq!(tools("T01 M06\nT2\n"), (2, 1));
+}
+
+#[test]
+fn m6_loads_the_selected_tool() {
+    assert_eq!(tools("T1\nM6\n"), (1, 1));
+}
+
+#[test]
+fn t_and_m6_on_one_line_load_that_tool_in_either_order() {
+    assert_eq!(tools("T1 M6\nM6 T2\n"), (2, 2));
+    assert_eq!(tools("T1 M6\nT2 M6\n"), (2, 2));
+}
+
+// ---------------------------------------------------------------- unknown position
+
+/// A real move that mentions X, Y and Z, so that they can become unknown.
+const KNOWN: &str = "G0 X1 Y2 Z3\n";
+
+/// Position after `KNOWN` followed by `rest`, from START.
+fn after(rest: &str) -> [Option<f64>; 6] {
+    position(&run_from(&format!("{KNOWN}{rest}"), START))
+}
+
+#[test]
+fn g28_g30_and_g53_without_axis_words_lose_every_mentioned_axis() {
+    for code in ["G28", "G30", "G53"] {
+        let got = after(&format!("{code}\n"));
+        // A, B and C are never mentioned, so they keep the start value.
+        let expected = [None, None, None, Some(4.0), Some(5.0), Some(6.0)];
+        assert_eq!(got, expected, "{code}");
+    }
+}
+
+#[test]
+fn g28_g30_and_g53_with_axis_words_lose_only_those_axes() {
+    for line in ["G28 Z0", "G30 Z0", "G53 Z0", "G53 G0 Z0", "G91 G28 Z0"] {
+        let got = after(&format!("{line}\n"));
+        assert_eq!(got[..3], [Some(1.0), Some(2.0), None], "{line}");
+    }
+}
+
+#[test]
+fn an_axis_no_move_mentions_stays_known_even_when_named_by_g28() {
+    assert_eq!(after("G28 A0\n")[3], Some(4.0));
+}
+
+#[test]
+fn an_axis_first_mentioned_after_g28_becomes_unknown_at_the_g28() {
+    let p = run_from("G28\nG0 X0 Y0 Z0 A0\nG0 A10\n", START);
+    assert_eq!(p.lines[0].state_after.position[3], None);
+}
+
+#[test]
+fn g28_g30_and_g53_lines_are_barriers_and_not_moves() {
+    for line in ["G28", "G30", "G53", "G28 Z0", "G91 G28 Z0", "G53 G0 Z0"] {
+        let p = run(&format!("{KNOWN}{line}\n"));
+        assert_eq!(p.lines[1].content, LineContent::Barrier, "{line}");
+        assert_eq!(p.moves.len(), 1, "{line}");
+    }
+}
+
+#[test]
+fn g0_from_unknown_is_a_barrier_until_every_axis_is_known() {
+    let text = format!("{KNOWN}G28\nG0 Z5\nG0 X7 Y8\nG0 X9\n");
+    let p = run(&text);
+    // Line 2 starts fully unknown, line 3 still has X and Y unknown.
+    assert_eq!(p.lines[2].content, LineContent::Barrier);
+    assert_eq!(p.lines[3].content, LineContent::Barrier);
+    assert_eq!(p.lines[2].state_after.position[..3], [None, None, Some(5.0)]);
+    assert_eq!(p.lines[2].state_after.motion, Some(0));
+    assert_eq!(
+        p.lines[3].state_after.position[..3],
+        [Some(7.0), Some(8.0), Some(5.0)]
+    );
+    assert_eq!(p.moves.len(), 2);
+    assert_eq!(p.moves[1].line, 4);
+    assert_eq!(p.moves[1].start, axes(7.0, 8.0, 5.0));
+    assert_eq!(p.moves[1].end, axes(9.0, 8.0, 5.0));
+}
+
+#[test]
+fn a_relative_word_does_not_make_an_axis_known() {
+    let text = format!("{KNOWN}G28\nG91\nG0 X5 Y5 Z5\n");
+    let p = run(&text);
+    assert_eq!(position(&p)[..3], [None, None, None]);
+    assert_eq!(p.lines[3].content, LineContent::Barrier);
+    assert_eq!(p.moves.len(), 1);
+}
+
+#[test]
+fn a_relative_move_on_a_known_axis_works_while_another_is_unknown() {
+    assert_eq!(
+        after("G28 Z0\nG91\nG0 X5\n")[..3],
+        [Some(6.0), Some(2.0), None]
+    );
+}
+
+#[test]
+fn a_feed_move_works_again_once_the_position_is_known() {
+    let text = format!("{KNOWN}G28\nG0 X0 Y0 Z9\nG1 Z1 F10\n");
+    let p = run(&text);
+    assert_eq!(last_move(&p).start, axes(0.0, 0.0, 9.0));
+}
+
+#[test]
+fn a_cutting_move_from_an_unknown_position_is_an_error() {
+    let cases = [
+        "G1 X5 F10",
+        "G1 X5 Y5 Z5 F10", // every axis given, but the start is unknown
+        "G2 X5 Y5 I1 F10",
+        "G3 X5 Y5 R9 F10",
+    ];
+    for line in cases {
+        assert_eq!(error_line(&format!("{KNOWN}G28\n{line}\n")), 2, "{line}");
+    }
+    // Z is still unknown.
+    let text = format!("{KNOWN}G28\nG0 X0 Y0\nG1 X5 F10\n");
+    assert_eq!(error_line(&text), 3);
+    // Relative words did not make anything known.
+    let text = format!("{KNOWN}G28\nG91\nG0 X5 Y5 Z5\nG90\nG1 X5 F10\n");
+    assert_eq!(error_line(&text), 5);
+}
+
+// ---------------------------------------------------------------- errors
+
+/// Each bad line is put third in an otherwise good program.
+fn assert_refused(lines: &[&str]) {
+    for line in lines {
+        let text = format!("G21 G90\nG0 X0 Y0 Z0\n{line}\nG0 X1\n");
+        assert_eq!(error_line(&text), 2, "{line}");
+    }
+}
+
+#[test]
+fn inverse_time_and_per_revolution_feed_are_refused() {
+    assert_refused(&["G93", "G93 G1 X1 F2", "G95"]);
+}
+
+#[test]
+fn cutter_compensation_is_refused() {
+    assert_refused(&["G41", "G42", "G41 D1", "G42 G1 X1 F10"]);
+}
+
+#[test]
+fn drilling_cycles_are_refused() {
+    assert_refused(&[
+        "G81 X1 Y1 Z-1 R1 F10",
+        "G82",
+        "G83 X1 Z-1 R1 Q1 F10",
+        "G84",
+        "G85",
+        "G86",
+        "G87",
+        "G88",
+        "G89",
+    ]);
+}
+
+#[test]
+fn offsets_and_extra_zeros_are_refused() {
+    assert_refused(&[
+        "G92 X0",
+        "G92",
+        "G55",
+        "G56",
+        "G57",
+        "G58",
+        "G59",
+        "G10 L2 P1 X0",
+    ]);
+}
+
+#[test]
+fn absolute_arc_centers_are_refused() {
+    assert_refused(&["G90.1"]);
+}
+
+#[test]
+fn subprogram_calls_are_refused() {
+    assert_refused(&["M97 P100", "M98 P100"]);
+}
+
+#[test]
+fn variables_and_expressions_are_refused() {
+    assert_refused(&["#1=5", "G0 X#1", "G0 X[1+2]", "[1]"]);
+}
+
+#[test]
+fn an_unknown_g_code_with_axis_words_is_refused() {
+    assert_refused(&["G5 X1 Y1", "G38.2 Z-5 F10", "G64 X1", "G123 A90"]);
+}
+
+#[test]
+fn malformed_words_are_refused() {
+    assert_refused(&[
+        "X",
+        "G0 X",
+        "G0 X1.2.3",
+        "G0 X-",
+        "G0 X--1",
+        "G0 X1 Y",
+        "G",
+        "M",
+        "G1 X1 F",
+        "G0 5",
+    ]);
+}
+
+#[test]
+fn a_feed_move_before_any_f_is_refused() {
+    assert_refused(&["G1 X1", "G2 X2 I1", "G3 X2 R1"]);
+}
+
+#[test]
+fn an_arc_without_center_or_radius_is_refused() {
+    assert_refused(&["G2 X5 Y5 F10", "G3 X5 F10"]);
+}
+
+#[test]
+fn an_r_arc_without_net_travel_is_refused() {
+    assert_refused(&["G2 R5 F10", "G3 X0 Y0 R5 F10"]);
+}
+
+#[test]
+fn an_arc_with_radii_differing_by_more_than_0_05_mm_is_refused() {
+    // start (0,0), center (10,0): radius 10; end radius 10.06
+    assert_refused(&["G2 X20.06 I10 F10", "G3 X19.94 I10 F10"]);
+    // inches: 0.003 in = 0.0762 mm
+    assert_refused(&["G20 G2 X2.003 I1 F10"]);
+}
+
+#[test]
+fn the_error_line_counts_every_kind_of_line() {
+    assert_eq!(error_line("(a)\r\n\r\n%\nM3\nG92 X0"), 4);
+    assert_eq!(error_line("G92 X0\n"), 0);
+}
+
+// ---------------------------------------------------------------- program
+
+fn tools_used(text: &str) -> Vec<u32> {
+    run(text).tools_used()
+}
+
+#[test]
+fn tools_used_lists_each_cutting_tool_once_ascending() {
+    let text = "G0 Z9\nT5 M6\nG1 X1 F10\nT2 M6\nG1 X2\nT5 M6\nG1 X3\nT7 M6\nG0 X4\n";
+    assert_eq!(tools_used(text), [2, 5]);
+}
+
+#[test]
+fn a_tool_that_is_never_loaded_is_not_used() {
+    assert_eq!(tools_used("T1 M6\nG1 X1 F10\nT2\nG1 X2\n"), [1]);
+}
+
+#[test]
+fn a_program_that_turns_a_rotary_axis_rotates() {
+    for text in [
+        "G0 A90\n",
+        "G0 B1\n",
+        "G0 C-1\n",
+        "G91\nG0 A360\n",
+        "G0 A360\n",
+        "F10\nG3 X0 Y0 I5 A90\n",
+    ] {
+        assert!(run(text).rotates(), "{text:?}");
+    }
+}
+
+#[test]
+fn a_program_that_never_turns_does_not_rotate() {
+    assert!(!run("G0 X1 Y2 Z3\n").rotates());
+    assert!(!run("G0 X1 A0\n").rotates());
+}
+
+#[test]
+fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
+    // The stock is tilted, so its top is not where it is at zero.
+    let start = [0.0, 0.0, 0.0, 45.0, 0.0, 0.0];
+    assert!(run_from("G0 X1\n", start).rotates());
+}
+
+// ---------------------------------------------------------------- settled details
+
+#[test]
+fn axis_words_without_a_motion_code_are_refused() {
+    assert_eq!(error_line("G21\nX5\n"), 1);
+    assert_eq!(error_line("G0 X1\nG80\nX5\n"), 2);
+    run("G0 X1\nG80\nG0 X5\n");
+}
+
+#[test]
+fn an_r_too_short_for_the_end_point_is_refused_beyond_the_tolerance() {
+    assert_refused(&["G2 X20 R9 F10"]);
+    // Half the chord is 10, R is 0.04 short: the center is halfway.
+    let p = run("F10\nG2 X20 R9.96\n");
+    assert_close(&arc(last_move(&p)).1, &[10.0, 0.0, 0.0]);
+    assert_close(&[arc(last_move(&p)).2], &[-180.0]);
+}
+
+#[test]
+fn an_r_helix_without_travel_in_the_plane_is_refused() {
+    assert_refused(&["G2 Z5 R5 F10"]);
+}
+
+#[test]
+fn a_helix_center_is_at_the_level_of_the_start() {
+    let p = run_from("F10\nG3 X0 Y10 Z9 I-10\n", axes(10.0, 0.0, 5.0));
+    assert_close(&arc(last_move(&p)).1, &[0.0, 0.0, 5.0]);
+}
+
+#[test]
+fn a_line_number_alone_is_passive() {
+    assert_contents(&["N10", "N20 (note)"], LineContent::Passive);
+}
+
+#[test]
+fn an_unclosed_comment_hides_the_rest_of_the_line_with_a_warning() {
+    let p = run("G0 X1 (oops X9\nG0 X2\n");
+    assert_eq!(p.moves[0].end, axes(1.0, 0.0, 0.0));
+    assert_eq!(p.moves.len(), 2);
+    assert_eq!(p.warnings.len(), 1);
+    assert_eq!(p.warnings[0].line, Some(0));
+}
+
+#[test]
+fn a_dwell_with_an_x_word_is_not_a_move() {
+    let p = run("G0 X1\nG4 X2\n");
+    assert_eq!(p.lines[1].content, LineContent::Barrier);
+    assert_eq!(position(&p)[0], Some(1.0));
+}
+
+#[test]
+fn a_tool_change_on_a_move_line_happens_first() {
+    assert_eq!(last_move(&run("G0 X1 T2 M6\n")).tool, 2);
+}
+
+#[test]
+fn an_axis_mentioned_only_from_unknown_still_becomes_unknown() {
+    // A appears only on line 1, which is a barrier.
+    let p = run("G28\nG0 X0 Y0 Z0 A0\nG0 X1\n");
+    assert_eq!(p.lines[0].state_after.position[3], None);
+    assert_eq!(p.moves.len(), 1);
+}
+
+#[test]
+fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
+    let p = run("G20\nG1 A90 F360\nG1 X1 A0\n");
+    assert_close(&[p.moves[0].feed.unwrap()], &[360.0]);
+    // 360 in/min = 9144 mm/min
+    assert_close(&[p.moves[1].feed.unwrap()], &[9144.0]);
+    assert_close(&[p.lines[1].state_after.feed.unwrap()], &[9144.0]);
+}

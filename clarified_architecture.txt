@@ -230,6 +230,24 @@ Details [ASSUMED]:
   - Words may be lower case, unspaced (G1X10Y5) and zero padded (G01). Comments
     are ( ) and ;. Line endings and a missing last newline are preserved.
   - Rotary words are degrees and are not converted when the file is in inches.
+  - Defaults before any code: G17 G90 G21, tool 0, no motion, no feed.
+  - I J K are measured from the start point. An arc's center is at the start's
+    level on the third axis. An arc line needs no axis words if it has I J K.
+  - A barrier code on a move line, such as G94, sets has_other_commands.
+  - Axis words before any G0-G3 are an error. G80 clears the motion, so the
+    same applies after it.
+  - An R too short to reach the end point is an error if it is off by more than
+    0.05 mm, otherwise the center is halfway. "Net travel" for R means in the
+    arc's plane.
+  - A line with only an N number is passive. An unclosed ( comments out the rest
+    of the line, with a warning. G4 is a barrier whatever words it has.
+  - M6 on a move line takes effect before the move.
+  - An axis is "mentioned" by any G0-G3 line, also one that is only a barrier.
+  - F is stored in mm/min. A move that turns only rotary axes takes F as
+    degrees/min, so in an inch file its feed is the unconverted number.
+  - Before the first tool change a program is often only making G0 moves. Those
+    need no cutter: sim skips a G0 whose tool is not defined. A feed move whose
+    tool is not defined is an error.
 
 The position at the start of the program is a user setting.
 

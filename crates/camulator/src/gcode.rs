@@ -25,7 +25,7 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// mm/min. None for G0.
+    /// mm/min, or degrees/min when only rotary axes move. None for G0.
     pub feed: Option<f64>,
     /// T number in the spindle.
     pub tool: u32,
@@ -105,10 +105,12 @@ impl Move {
 }
 
 impl Program {
+    /// Tools with at least one feed move, ascending.
     pub fn tools_used(&self) -> Vec<u32> {
         todo!()
     }
 
+    /// True if any move starts or ends with a rotary axis away from 0.
     pub fn rotates(&self) -> bool {
         todo!()
     }
