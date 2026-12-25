@@ -5,7 +5,7 @@ use camulator::geom::{LineId, Pose, SegmentId};
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::verify::{compare, Report, Simulated};
-use camulator::voxel::{create, VoxelGrid};
+use camulator::voxel::{create, VoxelGrid, MATERIAL};
 
 // The grids are cut directly, as sim would have. Voxels are 1 mm, so a box of
 // x by y by z mm has voxels 0..x, 0..y, 0..z.
@@ -319,6 +319,74 @@ fn a_cluster_counts_both_kinds_of_difference() {
 fn identical_results_have_no_cluster() {
     let r = report(&one_cut(large(), &[]), &one_cut(large(), &[]));
     assert_eq!(r.largest_cluster, 0);
+}
+
+/// Counts the way the spec words it, one voxel at a time.
+fn counted_slowly(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> (u64, u64, u64, u64) {
+    let dims = a.dims();
+    let material = |g: &dyn VoxelGrid, v: [i64; 3]| {
+        (0..3).all(|i| v[i] >= 0 && v[i] < dims[i] as i64)
+            && g.get(v[0] as usize, v[1] as usize, v[2] as usize) == MATERIAL
+    };
+    let differs = |v| material(a, v) != material(b, v);
+    let around = |v: [i64; 3], reach: i64| {
+        let side = -reach..=reach;
+        side.clone().flat_map(move |x| {
+            let side = side.clone();
+            side.clone().flat_map(move |y| side.clone().map(move |z| [v[0] + x, v[1] + y, v[2] + z]))
+        })
+    };
+    let (mut surface, mut at_surface, mut deep, mut cluster) = (0, 0, 0, 0);
+    for v in voxels(0..dims[0], 0..dims[1], 0..dims[2]) {
+        let v = v.map(|i| i as i64);
+        let is_surface = around(v, 1).any(|n| material(a, n) != material(a, v));
+        surface += u64::from(is_surface);
+        if differs(v) {
+            *(if is_surface { &mut at_surface } else { &mut deep }) += 1;
+            cluster = cluster.max(around(v, 2).filter(|&n| differs(n)).count() as u64);
+        }
+    }
+    (surface, at_surface, deep, cluster)
+}
+
+fn random_results_are_counted_right(rounds: u64) {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for round in 0..rounds {
+        let [x, y, z] = [0; 3].map(|_| 1 + below(12));
+        let grids = [0; 2].map(|_| grid_of(x as f64, y as f64, z as f64, 1.0));
+        // The same boxes removed from both, then a few voxels from one.
+        for _ in 0..below(4) {
+            let [a, b, c] = [x, y, z].map(|n| below(n)..n);
+            for [i, j, k] in voxels(a, b, c) {
+                grids.iter().for_each(|g| g.cut(i, j, k, 1));
+            }
+        }
+        for _ in 0..below(30) {
+            grids[below(2)].cut(below(x), below(y), below(z), 1);
+        }
+        let [a, b] = grids;
+        let want = counted_slowly(a.as_ref(), b.as_ref());
+        let r = report(&one_cut(a, &[]), &one_cut(b, &[]));
+        let got = (r.surface_voxels, r.surface_differences, r.deep_differences, r.largest_cluster);
+        assert_eq!(got, want, "round {round}, {x} x {y} x {z}");
+    }
+}
+
+#[test]
+fn a_few_random_results_are_counted_right() {
+    random_results_are_counted_right(5);
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_results_are_counted_right() {
+    random_results_are_counted_right(20_000);
 }
 
 // rapid cuts

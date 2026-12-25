@@ -10,6 +10,14 @@ seen to fail. Then the module is written to pass them. An implementer does not
 change a test to make it pass; a test that looks wrong is reported. One commit
 for the tests and one for the implementation.
 
+Short and long tests: ./test.py runs the short ones, all modules in about a
+second, after every change. Tests over about 0.2 s are marked long, and each
+has a small short version of the same check. ./test.py --long also runs the
+long ones that are due, which are those whose module, or anything it uses,
+changed since they last passed. Run it when a module is finished and before
+every commit that changes its code; not while still editing. ./test.py --all
+runs everything: before merging to main and after a compiler update.
+
 
 PHASE 1 - MODULES AND INTERFACES
 
