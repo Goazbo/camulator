@@ -1,0 +1,35 @@
+camulator, the cam simulator optimizer
+
+this is a stock aware gcode optimizer.
+
+method of action:
+it converts each line gcode into a a list of sub-movements, with user-set
+granularity. for xyz movements linear is simple enough. for simultanious
+simultanious 4 or 5 axis movement, it does this numerically by fitting a curve
+to 5 points within the movement section. it maintains a complete origin and
+destination of each movement segment, and not just relative to the last
+movement. it also remembers the original gcode line it came from.
+
+it creates a voxel simulation of the stock. for speed, it simulates a bunch of
+movements at once. when a movement "cuts" a voxel, the voxel remembers which
+movement cut it. if another movement "cuts" it, it checks which movement was
+chronologically first. this way is can use a simulation worker pool. 
+
+it needs of course cutter profiles. it should support V bits, flat tips and
+ball nose endmills. it doesn't need to support things more complex than that. 
+
+it should support G00 G01 G02 and G03. it needs to maintain the position of
+other things in the file, like M05 and M06. it does not need to support G93
+movement, initially, though it would be nice if later this could be added. 
+
+at the end of the simulation it shoud be able to know which movement sections
+cut air, including if an earlier movement cut the voxels it touched. it should
+also know which movements had a high load. it doesn't need to understand
+material, it can just show a histogram and allow looking at the high end of
+the chart. 
+
+the UI should be able to run both on the web and as a desktop app via a webkit
+element. therefore communication should be over http or something similar, and
+the local version can just do that within the same process. 
+
+i would like it written in rust. 

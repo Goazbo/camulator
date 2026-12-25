@@ -1,0 +1,544 @@
+camulator - interfaces between modules
+======================================
+
+Signatures only. Read with clarified_architecture.txt. Small helpers inside a
+module are not listed. "Uses" is the full list of modules it may depend on.
+Everything is mm, degrees and minutes internally; inches are converted by the
+gcode module. Fallible functions return Result<T, Error>.
+
+
+--- geom ---
+Uses: nothing.
+
+pub type Vec3 = [f64; 3];
+/// X Y Z A B C, absolute, in program coordinates.
+pub type Axes = [f64; 6];
+
+pub type LineId = u32;
+pub type MoveId = u32;
+/// Starts at 1, in program order. Comparing ids compares time.
+pub type SegmentId = u32;
+
+/// Tool tip and tool direction, in the stock's frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Pose { pub tip: Vec3, pub axis: Vec3 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct Aabb { pub min: Vec3, pub max: Vec3 }
+
+#[derive(Debug)]
+pub struct Error { pub message: String, pub line: Option<LineId> }
+pub type Result<T> = std::result::Result<T, Error>;
+
+
+--- tool ---
+Uses: geom.
+
+/// Angles are the full included angle, in degrees.
+#[derive(Clone, Debug)]
+pub enum CutterShape {
+    Flat { diameter: f64 },
+    Ball { diameter: f64 },
+    V { angle: f64, tip_diameter: f64, diameter: f64 },
+    TaperedBall { angle: f64, tip_radius: f64, diameter: f64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Tool { pub id: String, pub name: String, pub shape: CutterShape }
+
+#[derive(Clone, Debug, Default)]
+pub struct ToolLibrary { pub tools: Vec<Tool> }
+
+impl CutterShape {
+    pub fn validate(&self) -> Result<()>;
+    pub fn max_radius(&self) -> f64;
+    /// Radius at a height above the tip. None below the tip. Above the cutter
+    /// it stays at max_radius forever.
+    pub fn radius_at(&self, height: f64) -> Option<f64>;
+    /// Is a point inside the cutter grown by `margin` in every direction?
+    /// `radial` is the distance from the axis, `height` is above the tip.
+    pub fn contains(&self, radial: f64, height: f64, margin: f64) -> bool;
+}
+
+impl ToolLibrary {
+    pub fn load(path: &std::path::Path) -> Result<ToolLibrary>;
+    pub fn save(&self, path: &std::path::Path) -> Result<()>;
+    pub fn get(&self, id: &str) -> Option<&Tool>;
+}
+
+
+--- stock ---
+Uses: geom.
+
+/// Stock frame: X along the length from 0. For both shapes, Y=0 Z=0 is the
+/// center of the cross-section.
+#[derive(Clone, Debug)]
+pub enum StockShape {
+    Box { x: f64, y: f64, z: f64 },
+    /// Axis along X.
+    Cylinder { length: f64, diameter: f64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ZZero { Surface, Centerline }
+
+#[derive(Clone, Debug)]
+pub struct Stock {
+    pub shape: StockShape,
+    pub z_zero: ZZero,
+    /// Where program X0 Y0 is, in the stock frame.
+    pub xy_zero: [f64; 2],
+}
+
+impl Stock {
+    pub fn validate(&self) -> Result<()>;
+    pub fn bounds(&self) -> Aabb;
+    pub fn contains(&self, p: Vec3) -> bool;
+    /// Program zero, in the stock frame.
+    pub fn program_zero(&self) -> Vec3;
+    /// Largest distance of any stock point from the X centerline.
+    pub fn max_radius(&self) -> f64;
+}
+
+
+--- machine ---
+Uses: geom, stock.
+
+#[derive(Clone, Copy, Debug)]
+pub enum FeedRule { XyzOnly, DegreesAsMm }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Carries { Table, Head }
+
+#[derive(Clone, Debug)]
+pub struct RotaryAxis {
+    /// Index into Axes: 3 = A, 4 = B, 5 = C.
+    pub index: usize,
+    pub direction: Vec3,
+    /// A point on the axis, in the stock frame.
+    pub center: Vec3,
+    pub reversed: bool,
+    pub carries: Carries,
+}
+
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub name: String,
+    /// Ordered from the stock outward.
+    pub rotary: Vec<RotaryAxis>,
+    /// mm/min or degrees/min.
+    pub max_rate: Axes,
+    pub feed_rule: FeedRule,
+    pub rapid_is_straight: bool,
+    pub decimals: u8,
+}
+
+impl Machine {
+    pub fn validate(&self) -> Result<()>;
+    pub fn pose(&self, stock: &Stock, at: &Axes) -> Pose;
+    /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
+    /// for an arc is longer than the distance between its ends.
+    pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<f64>) -> f64;
+    /// Z in program coordinates that is `clearance` above the stock, using the
+    /// largest radius when the program turns a rotary axis.
+    pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64;
+    /// True if the tool can tilt. Relinking is refused when true.
+    pub fn tool_tilts(&self) -> bool;
+}
+
+
+--- gcode ---
+Uses: geom.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Plane { XY, ZX, YZ }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    Rapid,
+    Linear,
+    /// Center is absolute. `sweep` is signed degrees, positive is
+    /// counterclockwise. A helix moves the third axis linearly.
+    Arc { plane: Plane, center: Vec3, sweep: f64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Move {
+    pub id: MoveId,
+    pub line: LineId,
+    pub motion: Motion,
+    pub start: Axes,
+    pub end: Axes,
+    /// mm/min. None for G0.
+    pub feed: Option<f64>,
+    /// T number in the spindle.
+    pub tool: u32,
+}
+
+/// What the controller remembers at a point in the program. The emitter
+/// compares two of these to know what it must restore after an edit.
+#[derive(Clone, Debug)]
+pub struct ControllerState {
+    /// The G number a bare "X20" would use: 0, 1, 2 or 3. None before the
+    /// first one.
+    pub motion: Option<u8>,
+    pub plane: Plane,
+    pub absolute: bool,
+    pub inches: bool,
+    /// Always mm/min, also when the file is in inches.
+    pub feed: Option<f64>,
+    /// Set by T. Not in the spindle until M6.
+    pub selected_tool: u32,
+    /// Set by M6.
+    pub loaded_tool: u32,
+    /// None where the position is unknown, such as after G28.
+    pub position: [Option<f64>; 6],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineContent {
+    /// With `has_other_commands`, as in "G1 X10 M5", the line is never edited
+    /// and air is never joined across it.
+    Move { id: MoveId, has_other_commands: bool },
+    /// Comment or blank.
+    Passive,
+    /// Only sets modes or F.
+    ModeOnly,
+    /// Anything else. Air is never joined across it.
+    Barrier,
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub id: LineId,
+    /// Exact text including its line ending.
+    pub text: String,
+    pub content: LineContent,
+    /// What the controller remembers once this line has run.
+    pub state_after: ControllerState,
+}
+
+#[derive(Clone, Debug)]
+pub struct Warning { pub line: Option<LineId>, pub message: String }
+
+/// Joining the text of all lines gives back the input exactly.
+#[derive(Clone, Debug)]
+pub struct Program {
+    pub lines: Vec<Line>,
+    pub moves: Vec<Move>,
+    pub warnings: Vec<Warning>,
+}
+
+pub fn parse(text: &str, start: Axes) -> Result<Program>;
+
+impl Move {
+    /// Axis values at t in 0..1, along the line or arc.
+    pub fn at(&self, t: f64) -> Axes;
+    /// XYZ path length in mm.
+    pub fn path_mm(&self) -> f64;
+}
+
+impl Program {
+    pub fn tools_used(&self) -> Vec<u32>;
+    pub fn rotates(&self) -> bool;
+}
+
+
+--- segment ---
+Uses: geom, stock, machine, gcode.
+
+#[derive(Clone, Copy, Debug)]
+pub enum Path {
+    /// Constant tool direction, straight in the stock frame.
+    Straight { start: Pose, end: Pose },
+    /// Exact poses at t = 0, 1/4, 1/2, 3/4, 1.
+    Curved([Pose; 5]),
+}
+
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub id: SegmentId,
+    pub move_id: MoveId,
+    pub line: LineId,
+    /// The part of the move it covers, 0..1.
+    pub t0: f64,
+    pub t1: f64,
+    pub start: Axes,
+    pub end: Axes,
+    pub path: Path,
+    pub rapid: bool,
+    pub tool: u32,
+    /// Travel relative to the stock, see section 3.1.
+    pub length: f64,
+    pub minutes: f64,
+}
+
+/// Each move is split into equal sections no longer than `granularity`.
+pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f64) -> Result<Vec<Segment>>;
+
+impl Path {
+    /// The fitted curve at t in 0..1. The direction is normalized.
+    pub fn at(&self, t: f64) -> Pose;
+}
+
+
+--- voxel ---
+Uses: geom, stock.
+
+pub const NEVER: u32 = 0;
+pub const MATERIAL: u32 = u32::MAX;
+
+/// Shared by all workers, so every method takes &self.
+pub trait VoxelGrid: Send + Sync {
+    fn size(&self) -> f64;
+    fn dims(&self) -> [usize; 3];
+    /// Center of voxel 0,0,0, in the stock frame.
+    fn origin(&self) -> Vec3;
+    fn get(&self, x: usize, y: usize, z: usize) -> u32;
+    /// Atomic minimum.
+    fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId);
+    /// Material just before this segment runs? True when the value is >= at.
+    fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool;
+}
+
+pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64;
+/// Returns an error, not a crash, when memory cannot be allocated.
+pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>>;
+
+
+--- cut ---
+Uses: geom, tool, segment, voxel.
+
+/// Remove everything the segment sweeps through.
+pub fn cut(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape);
+
+/// Does the cutter, grown by `margin` mm, touch material that was present
+/// just before this segment? Only valid after the whole simulation.
+pub fn touches(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape, margin: f64) -> bool;
+
+
+--- sim ---
+Uses: geom, tool, segment, voxel, cut.
+
+/// T number -> cutter.
+pub type ToolMap = std::collections::BTreeMap<u32, CutterShape>;
+
+pub trait Progress: Sync {
+    fn report(&self, done: usize, total: usize);
+    fn cancelled(&self) -> bool;
+}
+
+/// Runs every segment, in any order, on `workers` threads. The grid is
+/// the same for any worker count. Cancelling returns an error.
+pub fn run(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, workers: usize, progress: &dyn Progress) -> Result<()>;
+
+
+--- analysis ---
+Uses: geom, segment, voxel, cut, sim.
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Class { Cutting, Contact, Air }
+
+#[derive(Clone, Copy, Debug)]
+pub struct SegmentResult {
+    pub class: Class,
+    /// mm3
+    pub volume: f64,
+    /// mm3/min over this segment.
+    pub load: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Settings { pub air_margin: f64, pub workers: usize }
+
+#[derive(Clone, Debug)]
+pub struct Analysis {
+    /// results[i] belongs to segments[i], whose id is i + 1.
+    pub results: Vec<SegmentResult>,
+    /// G0 segments that cut material.
+    pub rapid_cuts: Vec<SegmentId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Bin { pub from: f64, pub to: f64, pub minutes: f64 }
+
+pub fn analyze(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<Analysis>;
+/// Cutting segments only, weighted by time.
+pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<Bin>;
+/// Lines with load in the range, highest first.
+pub fn lines_in_range(analysis: &Analysis, segments: &[Segment], from: f64, to: f64) -> Vec<(LineId, f64)>;
+
+
+--- optimize ---
+Uses: geom, stock, machine, gcode, segment, analysis.
+
+#[derive(Clone, Debug)]
+pub struct OptimizeSettings {
+    pub min_air_run: f64,
+    pub lead_in: f64,
+    /// Above the stock.
+    pub clearance: f64,
+    /// Gap where the rapid down ends and the plunge feed starts.
+    pub plunge_gap: f64,
+    pub plunge_feed: f64,
+}
+
+/// A position inside the program: move and t in 0..1.
+#[derive(Clone, Copy, Debug)]
+pub struct Cursor { pub move_id: MoveId, pub t: f64 }
+
+#[derive(Clone, Debug)]
+pub enum Replacement {
+    /// The same path, as G0. Within one straight move.
+    Rapid,
+    /// Retract to clear_z, travel, go down.
+    Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Edit { pub from: Cursor, pub to: Cursor, pub replacement: Replacement }
+
+/// In program order, never overlapping. Empty means change nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Plan { pub edits: Vec<Edit> }
+
+/// What became of an original line. For the before/after view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineFate { Kept, Split, MadeRapid, Deleted }
+
+pub fn plan(program: &Program, segments: &[Segment], analysis: &Analysis, machine: &Machine, stock: &Stock, settings: &OptimizeSettings) -> Result<Plan>;
+/// One entry per program line.
+pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate>;
+
+
+--- emit ---
+Uses: geom, machine, gcode, optimize.
+
+/// An empty plan returns the input byte for byte.
+pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>;
+
+
+--- verify ---
+Uses: geom, voxel, segment, analysis.
+
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub passed: bool,
+    /// Differing voxels within one voxel of the surface. Accepted.
+    pub surface_differences: u64,
+    /// Any other differing voxels. Fails.
+    pub deep_differences: u64,
+    /// Lines in the new program whose G0 cuts, and did not before. Fails.
+    pub new_rapid_cuts: Vec<LineId>,
+    pub minutes_before: f64,
+    pub minutes_after: f64,
+}
+
+pub struct Simulated<'a> {
+    pub grid: &'a dyn VoxelGrid,
+    pub segments: &'a [Segment],
+    pub analysis: &'a Analysis,
+}
+
+pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report>;
+
+
+--- job ---
+Uses: all of the above.
+
+/// Everything the user enters. Saved as one file.
+#[derive(Clone, Debug)]
+pub struct Job {
+    pub gcode: String,
+    pub stock: Stock,
+    pub machine: Machine,
+    /// T number -> tool. A copy, so later library edits do not change the job.
+    pub tools: std::collections::BTreeMap<u32, Tool>,
+    pub start: Axes,
+    pub voxel: f64,
+    pub granularity: f64,
+    pub analysis: Settings,
+    pub optimize: OptimizeSettings,
+}
+
+pub struct Simulation {
+    pub program: Program,
+    pub segments: Vec<Segment>,
+    pub grid: Box<dyn VoxelGrid>,
+    pub analysis: Analysis,
+}
+
+pub struct Optimized { pub gcode: String, pub plan: Plan, pub simulation: Simulation, pub report: Report }
+
+impl Job {
+    pub fn load(path: &std::path::Path) -> Result<Job>;
+    pub fn save(&self, path: &std::path::Path) -> Result<()>;
+    pub fn simulate(&self, progress: &dyn Progress) -> Result<Simulation>;
+    /// Plans, emits, simulates the output and compares.
+    pub fn optimize(&self, before: &Simulation, progress: &dyn Progress) -> Result<Optimized>;
+}
+
+/// Refuses when the report failed, unless `override_check` is set.
+pub fn save_gcode(optimized: &Optimized, path: &std::path::Path, override_check: bool) -> Result<()>;
+
+
+--- mesh ---
+Uses: geom, voxel.
+
+pub struct Mesh {
+    pub positions: Vec<f32>,
+    pub indices: Vec<u32>,
+    /// Segment that made each vertex's surface, 0 for untouched stock.
+    pub owners: Vec<u32>,
+}
+
+/// The stock just before segment `at`. `step` > 1 gives a coarser preview.
+pub fn build(grid: &dyn VoxelGrid, at: SegmentId, step: usize) -> Mesh;
+
+
+--- server (HTTP) ---
+Uses: job, mesh, analysis, tool.
+
+One job in memory. JSON unless noted. Errors: {"message", "line"}.
+Only one simulate or optimize runs at a time; a second gets 409.
+Changing the job discards its results.
+
+  GET    /api/job                         current job
+  PUT    /api/job                         replace it
+  GET    /api/job/estimate                memory in bytes, tool numbers used
+  GET    /api/tools                       tool library
+  PUT    /api/tools/{id}                  add or replace a tool
+  DELETE /api/tools/{id}
+  GET    /api/machines                    machine profiles
+  PUT    /api/machines/{name}             add or replace a profile
+
+  POST   /api/simulate                    start
+  POST   /api/optimize                    start; needs a finished simulation
+  POST   /api/cancel
+  GET    /api/events                      server-sent: progress, done, failed
+
+  GET    /api/result                      time, air, contact, warnings
+  GET    /api/result/histogram?bins=
+  GET    /api/result/lines?from=&to=      lines in a load range
+  GET    /api/result/line/{id}            text, class, volume, load
+  GET    /api/result/mesh?which=&at=&step=
+                                          binary; which = before | after
+  GET    /api/result/toolpath?which=      binary; points with class and load
+  GET    /api/optimized                   verification report, line fates
+  GET    /api/optimized/gcode?override=   the file; 409 if the check failed
+                                          and override is not true
+
+
+--- server (Rust) ---
+Used by cli and desktop.
+
+pub struct ServerConfig { pub address: std::net::SocketAddr, pub data_dir: std::path::PathBuf }
+/// Returns the real address, so port 0 picks a free one.
+pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr>;
+
+
+--- cli ---
+
+  camulator analyze  JOB [--histogram]
+  camulator optimize JOB -o OUT [--override]
+  camulator serve    [--address ADDR]

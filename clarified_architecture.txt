@@ -1,0 +1,280 @@
+camulator - clarified architecture
+==================================
+
+This expands architecture.txt with the decisions from our discussion.
+Points marked [ASSUMED] were filled in by Claude and not explicitly confirmed.
+
+
+1. PURPOSE
+----------
+
+camulator reads a gcode file, simulates it against a voxel model of the stock,
+and writes a new gcode file with the air cutting removed. It also shows where
+the load on the cutter is high. If a program has nothing to improve, the
+output is identical to the input, byte for byte.
+
+In scope:
+  - 3 and 4 axis programs. The types allow a 5th axis.
+  - G0 G1 G2 G3. Everything else keeps its place in the file.
+  - Flat, ball nose, V and tapered ball nose cutters.
+  - Input from simple CAM tools: Kiri:Moto, DeskProto, Makera Studio.
+  - A single-tenant server with a web UI, and the same UI as a desktop app.
+
+Out of scope:
+  - Chuck, tailstock, clamp and holder collisions. The user must check that
+    the new rapids clear them. The UI should say so.
+  - Flute counts, materials, chip load.
+  - Changing the feed because of load. Load is only displayed.
+  - Multiple users.
+
+Later:
+  - G93.
+  - Checking that a relink is actually faster than what it replaces.
+  - Lowering the feed at high load.
+
+
+2. MODULES
+----------
+
+One Rust library, one module per responsibility. A module may only use modules
+above it in this list.
+
+  geom      vectors, axis values, tool poses, ids
+  tool      cutter shape and the tool library
+  stock     stock shape and where the program zero is
+  machine   axis layout, kinematics, how F is interpreted, rapid rates
+  gcode     text -> Program: every original line plus the decoded moves
+  segment   Program -> segments of about 1 mm, each with its poses
+  voxel     the voxel grid; each voxel stores the first segment that cut it
+  cut       one segment against the grid: which voxels does it touch
+  sim       worker pool that runs all the segments through "cut"
+  analysis  air, contact, load, histogram
+  optimize  decides what to change; produces an edit plan, not text
+  emit      Program + edit plan -> gcode text
+  verify    simulates the output and compares it with the original
+  job       all user settings, save/load, runs the whole pipeline
+  mesh      voxel grid -> triangles for the 3D view
+
+Programs built on the library:
+
+  cli       command line front end
+  server    HTTP API, also serves the web UI files
+  web       TypeScript + three.js UI
+  desktop   webview window running the same server in the same process
+
+Data flow:
+
+  text -> gcode -> segment -> sim (voxel + cut) -> analysis -> optimize
+       -> emit -> new text -> verify
+
+
+3. KEY CONCEPTS
+---------------
+
+3.1 Lines, moves and segments
+
+  Line      one line of the input, stored exactly as written.
+  Move      the decoded motion of one line: absolute start, absolute end, feed,
+            linear or arc. Never relative to another move.
+  Segment   a section of a move, about 1 mm by default. Absolute start and
+            end, and the move and line it came from.
+
+Segment ids are given in program order, so comparing ids compares time.
+
+Segment length is the larger of the tool tip's travel relative to the stock
+and the travel of a point at the stock's maximum radius. A move is split into
+equal sections, so there is no tiny leftover at its end. Without the second
+part, turning A with the tip on the centerline would have zero length.
+
+3.2 Curved movement
+
+In the stock's frame a 4 or 5 axis move is a curve. Each such segment stores 5
+exact poses, evenly spaced from start to end, and the cut follows a curve
+fitted through them. Plain xyz segments store only the two ends. Arcs also use
+the 5 poses.
+
+3.3 Voxels
+
+Each voxel holds one 32 bit number:
+
+  0             never was material (outside the stock)
+  1 .. MAX-1    id of the first segment that cut it
+  MAX           still material
+
+Cutting is an atomic "keep the smaller number". The result does not depend on
+the order the workers run in, and 0 needs no special case.
+
+After the simulation, a voxel is still material just before segment S if its
+number is >= S. The state of the stock at any time can therefore be read from
+the one grid. This is used for air detection and for the playback slider.
+
+A voxel is cut when its center is inside the cutter. Voxel size is the user's
+choice and has no limit in the code. The UI shows the estimated memory, and
+running out must give an error message, not a crash. The first version is a
+dense array. It sits behind an interface so sparse storage can replace it.
+
+3.4 The cutter extends upward
+
+The cutter is treated as continuing straight up above its tip at its widest
+radius. So if a position is clear, the column above it is also clear. This is
+what makes a basic relink safe against the stock: retract from cleared space,
+travel above the stock, plunge into cleared space.
+
+This holds when the tool always points along Z and the stock rotates, as on a
+rotary table. A tilting head would need a real check. Until that exists,
+optimize must refuse to relink on a machine with a tilting head.
+
+3.5 Air
+
+Air detection runs after the simulation is complete. Each feed segment is one
+of:
+
+  Cutting   it was the first to cut at least one voxel
+  Contact   it cut nothing, but a cutter grown by the margin touches material
+            that was present at that time
+  Air       even the grown cutter touches nothing
+
+Only Air is ever removed. The margin protects finishing passes that remove
+less than one voxel. [ASSUMED] default: 1 voxel.
+
+The cost: a pass that retraces an earlier cut next to a wall or floor is
+Contact, so it is kept. With margin 0 those passes are removed too, along with
+any finishing pass too fine for the voxel size to see. The UI shows how much
+time is in Contact so the user can judge.
+
+3.6 Load
+
+Load is volume removed per minute:
+
+  voxels owned by the segment * voxel volume / segment duration
+
+Duration comes from F, the machine's F rule and the axis speed limits.
+Acceleration is ignored. There is one value per segment, so the segment length
+the user sets is also the resolution of the load. Input moves shorter than a
+voxel give noisy values, which is accepted for now.
+
+The histogram is weighted by time. Selecting a part of it lists the gcode
+lines responsible.
+
+
+4. MACHINE, FEED AND ZERO
+-------------------------
+
+The machine is a settings file. The first profile is for the Makera Z1 Pro,
+with values to be confirmed on the machine.
+
+Settings: rotary axes (letter, direction, center, sign, table or head), speed
+limit per axis, F rule, whether G0 moves in a straight line, output decimals.
+
+F rule, for moves that mix XYZ and rotary axes:
+  XyzOnly         F applies to the XYZ distance
+  DegreesAsMm     degrees count as mm in the distance
+  When only rotary axes move, F is degrees per minute.
+
+Which one the Z1 Pro uses is unknown. Test with the spindle off and the tool
+clear of everything, from X0 A0:  G1 X1 A360 F360
+About 60 seconds means DegreesAsMm. Much faster means XyzOnly.
+
+Z zero is either the stock surface or the rotary centerline. The user also
+sets where X and Y zero are on the stock.
+
+
+5. GCODE RULES
+--------------
+
+Understood: G0 G1 G2 G3, G17 G18 G19, G20 G21, G90 G91, F, X Y Z A B C,
+I J K R, comments, line numbers, T and M6.
+
+Kept in place and not interpreted: M3, M5, G4 and anything else that does not
+affect position.
+
+Refused with a clear error, because the simulation would be wrong: G93,
+G41/G42, G81-G89 drilling cycles, G92.
+
+G28, G30 and G53 moves are kept. The position is unknown after them until each
+axis is given again in absolute coordinates. A cutting move from an unknown
+position is an error. [ASSUMED]
+
+The position at the start of the program is a user setting.
+
+Barriers: air is never joined across a line that is neither a move, a comment
+nor blank. A line with both a move and another command, such as G1 X10 M5, is
+also a barrier and is never edited. Coordinate modes and F alone are not barriers, but the emitter must
+restore their effect if their line is deleted.
+
+
+6. OPTIMIZATION
+---------------
+
+"Operation" means one gcode line.
+
+Find runs of consecutive Air segments between barriers. Existing G0 moves can
+join a run but do not start one. Ignore runs with less feed travel than a
+minimum length. [ASSUMED] default: 5 mm.
+
+Keep a short lead-in of original feed movement at the end of each run, so the
+tool does not arrive at the material at rapid speed. [ASSUMED] default: 1 mm.
+
+Run within one straight line:
+  The air part becomes G0 along the same path. If the machine's G0 is not
+  straight, use a relink instead.
+
+Run across several lines, or within one arc:
+  Delete it and relink:
+    G0 up to the clearance height
+    G0 to the XY and rotary position where the run ends
+    G0 down to just above the end point
+    G1 the rest of the way at the plunge feed
+  Partly affected lines at either end are split. The cutting part is kept.
+
+Clearance height is set by the user as a distance above the stock. If the
+program turns a rotary axis, it is measured from the stock's largest radius.
+
+Original relink order, comments and all untouched lines are preserved. After a
+change, F, G0/G1/G2/G3 and the other modes are restored so the next original
+line still means the same thing.
+
+The basic version always applies the relink. Skipping relinks that are not
+faster comes later.
+
+
+7. VERIFICATION
+---------------
+
+Before saving, simulate the output and compare:
+  - The remaining stock matches the original. Differences within one voxel of
+    the surface are reported but accepted, since splitting lines moves
+    rounding.
+  - No new G0 move cuts material. Original G0 moves that cut are a warning.
+
+If it fails, saving is refused unless the user overrides it.
+
+The test suite also has an end to end check that users never see: an external
+open source simulator runs the original and the optimized gcode, and the two
+resulting stocks must match, within output rounding. This catches mistakes that
+camulator's own simulation would share with its verification.
+
+
+8. USER INTERFACE
+-----------------
+
+The server runs the simulation. The UI only talks HTTP, with server-sent
+events for progress. The server listens on 127.0.0.1 unless told otherwise.
+There is no login, so exposing it is the user's decision.
+
+The desktop app starts the server on a random local port in its own process
+and opens a webview on it.
+
+Screens: setup (gcode, stock, zero, voxel size, machine), tool library and
+tool number mapping, 3D view with playback, load histogram linked to lines,
+optimize settings, before/after comparison, save.
+
+
+9. OPEN POINTS
+--------------
+
+  - The Z1 Pro's F rule, speed limits, rotary direction, and whether G0 is
+    straight. Needs the machine or its documentation.
+  - What the Z1 Pro does to the position during M6. Assumed unchanged.
+  - Sample files from the CAM tools. They are large, so they come later. The
+    first tests use generated files and small public ones.

@@ -1,0 +1,114 @@
+camulator - tasks
+=================
+
+Modules first, then interfaces, then implementations. Tasks within a phase are
+independent unless "needs" says otherwise. A task is done when its check
+passes.
+
+Test driven: for every module the tests are written first, from the spec, and
+seen to fail. Then the module is written to pass them. An implementer does not
+change a test to make it pass; a test that looks wrong is reported. One commit
+for the tests and one for the implementation.
+
+
+PHASE 1 - MODULES AND INTERFACES
+
+[x] 1.1  Review clarified_architecture.txt, mainly the [ASSUMED] items.
+[x] 1.2  Review interfaces.txt.
+[ ] 1.3  Create the cargo workspace: library, cli, server, desktop, and web/.
+         check: cargo build passes with empty modules.
+[ ] 1.4  Put the interfaces in the code with todo!() bodies. needs 1.1-1.3
+         check: cargo check passes; no module uses one below it.
+[ ] 1.5  Choose the external simulator for the end to end test. It should
+         support a rotary axis. If none does: an external one for 3 axis, and
+         for 4 axis an external gcode interpreter plus a small, slow stock
+         simulator that is written separately and used only by tests.
+[ ] 1.6  Collect small test files, 3 and 4 axis: public ones with a license
+         that allows it, and generated ones. Run them through the external
+         simulator to know they are good. Record source, license, stock and
+         tools for each. needs 1.5
+
+
+PHASE 2 - IMPLEMENT THE MODULES
+All need 1.4. Each is two steps: failing tests, then the implementation.
+
+[ ] 2.1  geom.
+[ ] 2.2  tool: four shapes, library file.
+         check: radius and growth at known heights for every shape.
+[ ] 2.3  stock: box, cylinder, both zero settings.
+[ ] 2.4  machine: kinematics, durations, clearance. Draft Z1 Pro profile.
+         check: A90 moves a known point where it should, both directions;
+         both F rules give hand-calculated times.
+[ ] 2.5  gcode: lines, modes, moves, refusals.
+         check: joining the lines gives the input for every test file; a move
+         with M5 on the same line is flagged; T alone does not load a tool;
+         arcs by IJK and R in all planes; G91; inches; position unknown after
+         G28.
+[ ] 2.6  segment. needs 2.3, 2.4, 2.5
+         check: segments join end to end and none exceeds the granularity;
+         A-only moves on the centerline still split; the fitted curve is well
+         within a voxel of the exact path.
+[ ] 2.7  voxel: dense grid, memory estimate, clean failure.
+         check: threads cutting the same voxels leave the smallest id.
+[ ] 2.8  cut. needs 2.2, 2.6, 2.7
+         check: slot, plunge and A-rotation volumes match the calculated
+         ones within voxel error, for every cutter.
+[ ] 2.9  sim: worker pool, progress, cancel. needs 2.8
+         check: 1 worker and many workers give identical grids.
+[ ] 2.10 analysis. needs 2.9
+         check: a repeated pass in open air is Air, one beside a wall is
+         Contact, and Air with margin 0; a finishing cut thinner than a voxel
+         is not Air; volumes add up to the material removed.
+[ ] 2.11 optimize. needs 2.10
+         check: exact plans for: nothing to do, air in one line, air over
+         several lines, air in an arc, air on both sides of M6, air at the
+         end of the program, tilting head refused.
+[ ] 2.12 emit. needs 2.5; can be tested with handmade plans
+         check: empty plan is byte identical; parsing the output gives the
+         planned positions, feeds and modes, in G90 and G91, mm and inches.
+[ ] 2.13 verify. needs 2.10
+         check: detects a missing cut and a rapid through material.
+[ ] 2.14 job: settings file, pipeline, save with override. needs all above
+[ ] 2.15 mesh. needs 2.7
+
+
+PHASE 3 - FIRST USABLE VERSION
+
+[ ] 3.1  cli. needs 2.14
+[ ] 3.2  End to end test with the external simulator: original and optimized
+         gcode leave the same stock, and camulator's stock matches the
+         external one within about a voxel. needs 1.5, 1.6
+[ ] 3.3  Measure speed and memory at 0.1 mm voxels; fix the slow parts.
+[ ] 3.4  Confirm the Z1 Pro profile on the machine: F rule, speed limits,
+         A direction, straight G0, what M6 does. (user)
+[ ] 3.5  Large real files from Kiri:Moto, DeskProto and Makera Studio. (user
+         supplies them)
+[ ] 3.6  Air-run an optimized 4 axis file well above the stock. (user)
+
+
+PHASE 4 - WEB UI
+needs 2.14, 2.15
+
+[ ] 4.1  server: API, events, serving the UI files.
+[ ] 4.2  web: setup screen with memory estimate.
+[ ] 4.3  web: tool library and tool number mapping.
+[ ] 4.4  web: 3D view, toolpath colors, playback slider.
+[ ] 4.5  web: load histogram, linked to gcode lines and the 3D view.
+[ ] 4.6  web: optimize, before/after, report, save with override, and the
+         warning that chuck and clamps are not checked.
+
+
+PHASE 5 - DESKTOP
+needs 4.1
+
+[ ] 5.1  desktop: webview window with the server in the same process.
+[ ] 5.2  Packaging for Linux, then other systems.
+
+
+LATER
+
+[ ] G93
+[ ] Skip relinks that are not faster
+[ ] Lower the feed at high load
+[ ] Sparse voxel storage
+[ ] Relinking with a tilting head
