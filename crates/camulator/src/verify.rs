@@ -1,9 +1,11 @@
 //! Simulates the output and compares it with the original.
 
+use std::collections::BTreeSet;
+
 use crate::analysis::Analysis;
-use crate::geom::{LineId, Result};
+use crate::geom::{Error, LineId, Result};
 use crate::segment::Segment;
-use crate::voxel::VoxelGrid;
+use crate::voxel::{VoxelGrid, MATERIAL};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
@@ -31,7 +33,159 @@ pub struct Simulated<'a> {
     pub analysis: &'a Analysis,
 }
 
+const MAX_CLUSTER: u64 = 12;
+/// A cluster reaches this many voxels to each side of its center.
+const REACH: usize = 2;
+
 /// Grids of different size or position are an error.
 pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report> {
-    todo!()
+    let (a, b) = (before.grid, after.grid);
+    if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
+        return Err(Error {
+            message: "cannot compare: the voxel grids differ in size or position".to_string(),
+            line: None,
+        });
+    }
+    let [nx, ny, nz] = a.dims();
+
+    let mut surface_voxels = 0;
+    let mut surface_differences = 0;
+    let mut deep_differences = 0;
+    let mut rapid_lines = BTreeSet::new();
+    // What the 3 x 3 voxels around each (y, z) hold, in three slices along X.
+    let outside = vec![EMPTY; ny * nz];
+    let mut previous = outside.clone();
+    let mut current = outside.clone();
+    let mut next = outside.clone();
+    let mut scratch = outside.clone();
+    neighborhood(a, 0, &mut scratch, &mut current);
+    for x in 0..nx {
+        if x + 1 < nx {
+            neighborhood(a, x + 1, &mut scratch, &mut next);
+        } else {
+            next.copy_from_slice(&outside);
+        }
+        for y in 0..ny {
+            for z in 0..nz {
+                let i = y * nz + z;
+                let (was, is) = (a.get(x, y, z), b.get(x, y, z));
+                let material = was == MATERIAL;
+                // At the surface: something around it is of the other kind.
+                let other = if material { EMPTY } else { SOLID };
+                let at_surface = (previous[i] | current[i] | next[i]) & other != 0;
+                surface_voxels += u64::from(at_surface);
+                if material != (is == MATERIAL) {
+                    if at_surface {
+                        surface_differences += 1;
+                    } else {
+                        deep_differences += 1;
+                    }
+                }
+                if let Some(segment) = rapid(after.segments, is) {
+                    if rapid(before.segments, was).is_none() {
+                        rapid_lines.insert(segment.line);
+                    }
+                }
+            }
+        }
+        std::mem::swap(&mut previous, &mut current);
+        std::mem::swap(&mut current, &mut next);
+    }
+
+    let differences = surface_differences + deep_differences;
+    let largest_cluster = if differences == 0 { 0 } else { largest_cluster(a, b) };
+    let new_rapid_cuts: Vec<LineId> = rapid_lines.into_iter().collect();
+    let minutes = |segments: &[Segment]| segments.iter().map(|s| s.minutes).sum();
+    Ok(Report {
+        passed: deep_differences == 0
+            && surface_differences * 100 <= surface_voxels
+            && largest_cluster <= MAX_CLUSTER
+            && new_rapid_cuts.is_empty(),
+        surface_differences,
+        surface_voxels,
+        deep_differences,
+        largest_cluster,
+        new_rapid_cuts,
+        minutes_before: minutes(before.segments),
+        minutes_after: minutes(after.segments),
+    })
+}
+
+/// The G0 segment with this id, if the voxel value is one.
+fn rapid(segments: &[Segment], value: u32) -> Option<&Segment> {
+    // NEVER wraps around and MATERIAL is past the end.
+    let index = (value as usize).wrapping_sub(1);
+    segments.get(index).filter(|segment| segment.rapid)
+}
+
+const SOLID: u8 = 1;
+const EMPTY: u8 = 2;
+
+/// For each (y, z) of slice x: which kinds of voxel the 3 x 3 around it has,
+/// as SOLID and EMPTY bits. Outside the grid is empty.
+fn neighborhood(grid: &dyn VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u8]) {
+    let [_, ny, nz] = grid.dims();
+    for y in 0..ny {
+        for z in 0..nz {
+            out[y * nz + z] = if grid.get(x, y, z) == MATERIAL { SOLID } else { EMPTY };
+        }
+    }
+    // First combine along Z, then along Y.
+    for y in 0..ny {
+        let row = &out[y * nz..][..nz];
+        for z in 0..nz {
+            let below = if z > 0 { row[z - 1] } else { EMPTY };
+            let above = if z + 1 < nz { row[z + 1] } else { EMPTY };
+            scratch[y * nz + z] = below | row[z] | above;
+        }
+    }
+    for y in 0..ny {
+        for z in 0..nz {
+            let i = y * nz + z;
+            let left = if y > 0 { scratch[i - nz] } else { EMPTY };
+            let right = if y + 1 < ny { scratch[i + nz] } else { EMPTY };
+            out[i] = left | scratch[i] | right;
+        }
+    }
+}
+
+/// The most differing voxels in the block around any differing one.
+fn largest_cluster(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> u64 {
+    const WIDTH: usize = 2 * REACH + 1;
+    let [nx, ny, nz] = a.dims();
+    // The differences in the last WIDTH slices along X, 1 where they differ,
+    // and their sum along X.
+    let mut slices = vec![vec![0u8; ny * nz]; WIDTH];
+    let mut sums = vec![0u8; ny * nz];
+    let mut largest = 0;
+    for x in 0..nx + REACH {
+        let slice = &mut slices[x % WIDTH];
+        for (sum, &old) in sums.iter_mut().zip(slice.iter()) {
+            *sum -= old;
+        }
+        slice.fill(0);
+        if x < nx {
+            for y in 0..ny {
+                for z in 0..nz {
+                    let differs = (a.get(x, y, z) == MATERIAL) != (b.get(x, y, z) == MATERIAL);
+                    slice[y * nz + z] = u8::from(differs);
+                }
+            }
+        }
+        for (sum, &new) in sums.iter_mut().zip(slice.iter()) {
+            *sum += new;
+        }
+
+        // The slice whose blocks are now complete.
+        let Some(center) = x.checked_sub(REACH) else { continue };
+        for (i, _) in slices[center % WIDTH].iter().enumerate().filter(|(_, &d)| d != 0) {
+            let (y, z) = (i / nz, i % nz);
+            let count = (y.saturating_sub(REACH)..ny.min(y + REACH + 1))
+                .flat_map(|y| &sums[y * nz..][z.saturating_sub(REACH)..nz.min(z + REACH + 1)])
+                .map(|&n| u64::from(n))
+                .sum();
+            largest = largest.max(count);
+        }
+    }
+    largest
 }
