@@ -323,10 +323,16 @@ or Contact segment, G0 that cuts, or barrier, or at the end of the program. A
 move line that has other commands is a barrier too. Moves without segments
 (zero length) do not end a run.
 
-Lead-in: when the segment after the run is a feed segment, whole segments are
-given back from the end of the run until they add up to at least the lead-in
-length, so the tool does not arrive at the material at rapid speed. If that
-reaches a G0, it stops there. [ASSUMED] default: 1 mm.
+Lead-in: when the next segment in the program after the run is a feed segment,
+whole segments are given back from the end of the run until they add up to at
+least the lead-in length, so the tool does not arrive at the material at rapid
+speed. A barrier in between, such as M8, or a move that is a barrier itself,
+changes nothing about this. If giving back reaches a G0, it stops there.
+[ASSUMED] default: 1 mm.
+
+The edit goes from the start of the run's first segment to the end of its last.
+For the view, a line only partly covered by an edit is Split, a fully covered
+one MadeRapid or Deleted, and every other line Kept.
 
 A run whose remaining feed travel is less than the minimum is ignored.
 [ASSUMED] default: 5 mm.
@@ -369,14 +375,31 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     after the new lines. Comments that share a line with a replaced move are
     lost.
   - After an edit, whatever the replaced lines had set and the new ones did not
-    is restored on one line: motion code, F, plane, units, G90/G91. Nothing is
-    written when nothing differs.
+    is restored: F, plane, units, G90/G91, and motion G0 or G1. Nothing is
+    written when nothing differs. One line, except that an F number that was
+    written in the other unit needs that unit around it ("G21 F600", "G20"),
+    because a move of only rotary axes takes the number as written.
+  - Motion G2 or G3 is not restored that way: controllers may refuse a bare G2.
+    If the next move line relies on it, that line gets the G code in front of
+    its words (after a line number), and is otherwise unchanged.
   - New lines are in G90. In a G91 section they are wrapped in G90 and G91.
   - New lines use the file's units at that point, and the G92 shift. Inch files
     get two more decimals than the machine's setting.
-  - Only axes that change are written, without trailing zeros and never -0.
+  - Only axes that change are written, without trailing zeros and never -0,
+    and also every axis that a replaced line states in G90, even if unchanged:
+    it may be the only line that brings the real machine there. In a relink, X,
+    Y and rotary axes go on the travel line, and a stated Z means the line up to
+    clear_z is always written.
     Every new motion line has its G code. F is written only when it changes.
-  - A split arc keeps its center and direction and is written with I J K.
+  - A split arc keeps its center and direction and is written with I J K. A
+    piece whose start and end would round to the same point, which would mean a
+    full circle, is written as G1.
+  - A kept piece of a split move moves at the speed it had. Under a feed rule
+    where the piece's share of the feed distance is not its share of the move
+    (turn length, with a changing radius), its F is scaled by the ratio, when
+    that is more than 1% off.
+  - Rapid is an error over several moves, along an arc, or on a machine whose
+    G0 is not straight. Edits that touch without overlapping are fine.
   - New lines have the line ending of the line they replace, no line number,
     ASCII only, and no longer than the machine's max_line_length. If that is
     impossible it is an error.

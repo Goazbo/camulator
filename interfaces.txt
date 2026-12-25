@@ -168,6 +168,9 @@ impl Machine {
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<f64>) -> f64;
+    /// The distance F applies to, in mm, or in degrees when only rotary axes
+    /// move. Ignores the axis limits.
+    pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64;
     /// Z in program coordinates that is `clearance` above the stock, using the
     /// largest radius when the program turns a rotary axis.
     pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64;
@@ -202,6 +205,10 @@ pub struct Move {
     pub feed: Option<f64>,
     /// T number in the spindle.
     pub tool: u32,
+    /// Axes the line states in G90. Their position is certain afterwards.
+    pub stated: [bool; 6],
+    /// Whether the line has its own G0-G3, or relies on the one in effect.
+    pub states_motion: bool,
 }
 
 /// What the controller remembers at a point in the program. The emitter
@@ -216,6 +223,9 @@ pub struct ControllerState {
     pub inches: bool,
     /// Always mm/min, also when the file is in inches.
     pub feed: Option<f64>,
+    /// The F number as written, for moves where it means degrees/min. It was
+    /// written in inches when it differs from `feed`.
+    pub written_feed: Option<f64>,
     /// Set by T. Not in the spindle until M6.
     pub selected_tool: u32,
     /// Set by M6.
