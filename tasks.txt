@@ -37,11 +37,11 @@ PHASE 1 - MODULES AND INTERFACES
 PHASE 2 - IMPLEMENT THE MODULES
 All need 1.4. Each is two steps: failing tests, then the implementation.
 
-[ ] 2.1  geom.
-[ ] 2.2  tool: four shapes, library file.
+[x] 2.1  geom.
+[x] 2.2  tool: four shapes, library file.
          check: radius and growth at known heights for every shape.
-[ ] 2.3  stock: box, cylinder, both zero settings.
-[ ] 2.4  machine: kinematics, durations, clearance. Draft Z1 Pro profile.
+[x] 2.3  stock: box, cylinder, both zero settings.
+[x] 2.4  machine: kinematics, durations, clearance. Draft Z1 Pro profile.
          check: A90 moves a known point where it should, both directions;
          both F rules give hand-calculated times.
 [ ] 2.5  gcode: lines, modes, moves, refusals.
@@ -53,7 +53,7 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
          check: segments join end to end and none exceeds the granularity;
          A-only moves on the centerline still split; the fitted curve is well
          within a voxel of the exact path.
-[ ] 2.7  voxel: dense grid, memory estimate, clean failure.
+[x] 2.7  voxel: dense grid, memory estimate, clean failure.
          check: threads cutting the same voxels leave the smallest id.
 [ ] 2.8  cut. needs 2.2, 2.6, 2.7
          check: slot, plunge and A-rotation volumes match the calculated

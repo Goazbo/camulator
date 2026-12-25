@@ -1,6 +1,8 @@
 //! The voxel grid; each voxel stores the first segment that cut it.
 
-use crate::geom::{Result, SegmentId, Vec3};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use crate::geom::{Error, Result, SegmentId, Vec3};
 use crate::stock::Stock;
 
 pub const NEVER: u32 = 0;
@@ -23,10 +25,155 @@ pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
 
 /// u64::MAX when it does not fit, or when the voxel size is unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
-    todo!()
+    dims_for(stock, voxel)
+        .and_then(|[x, y, z]| x.checked_mul(y)?.checked_mul(z)?.checked_mul(BYTES_PER_VOXEL))
+        .unwrap_or(u64::MAX)
 }
 
 /// Returns an error, not a crash, when memory cannot be allocated.
 pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>> {
-    todo!()
+    stock.validate()?;
+    if !(voxel > 0.0 && voxel.is_finite()) {
+        return fail(format!("voxel size must be more than zero, not {voxel}"));
+    }
+    let bytes = estimate_bytes(stock, voxel);
+    let too_large = || Error {
+        message: format!(
+            "not enough memory for {voxel} mm voxels ({bytes} bytes needed); use a larger voxel size"
+        ),
+        line: None,
+    };
+    let dims = dims_for(stock, voxel).filter(|_| bytes < u64::MAX).ok_or_else(too_large)?;
+    if available_memory().map_or(false, |available| bytes > available) {
+        return Err(too_large());
+    }
+    let count = usize::try_from(bytes / BYTES_PER_VOXEL).map_err(|_| too_large())?;
+    let mut voxels = Vec::new();
+    voxels.try_reserve_exact(count).map_err(|_| too_large())?;
+    voxels.resize_with(count, || AtomicU32::new(MATERIAL));
+
+    // No dimension is larger than the count, which fits.
+    let dims = dims.map(|n| n as usize);
+    let origin = stock.bounds().min.map(|min| min + voxel / 2.0);
+    let mut grid = DenseGrid { size: voxel, dims, origin, voxels };
+    grid.clear_outside(stock);
+    Ok(Box::new(grid))
+}
+
+const BYTES_PER_VOXEL: u64 = std::mem::size_of::<AtomicU32>() as u64;
+
+/// One number per voxel. Z runs fastest, then Y, then X.
+struct DenseGrid {
+    size: f64,
+    dims: [usize; 3],
+    origin: Vec3,
+    voxels: Vec<AtomicU32>,
+}
+
+impl DenseGrid {
+    #[inline]
+    fn index(&self, x: usize, y: usize, z: usize) -> usize {
+        let [nx, ny, nz] = self.dims;
+        // The flat index alone would accept a Y or Z that is too large.
+        assert!(x < nx && y < ny && z < nz, "voxel ({x}, {y}, {z}) is outside {:?}", self.dims);
+        (x * ny + y) * nz + z
+    }
+
+    /// Mark the voxels whose center is not in the stock. Both shapes have the
+    /// same cross-section all along X, so the first slice serves for the rest.
+    fn clear_outside(&mut self, stock: &Stock) {
+        let [_, ny, nz] = self.dims;
+        let (origin, size) = (self.origin, self.size);
+        let at = |axis: usize, i: usize| origin[axis] + i as f64 * size;
+        let (first, rest) = self.voxels.split_at_mut(ny * nz);
+        for (i, voxel) in first.iter_mut().enumerate() {
+            if !stock.contains([at(0, 0), at(1, i / nz), at(2, i % nz)]) {
+                *voxel.get_mut() = NEVER;
+            }
+        }
+        let end = stock.bounds().max[0];
+        for (x, slice) in (1..).zip(rest.chunks_mut(ny * nz)) {
+            let past_the_end = at(0, x) > end;
+            for (voxel, pattern) in slice.iter_mut().zip(first.iter_mut()) {
+                *voxel.get_mut() = if past_the_end { NEVER } else { *pattern.get_mut() };
+            }
+        }
+    }
+}
+
+impl VoxelGrid for DenseGrid {
+    fn size(&self) -> f64 {
+        self.size
+    }
+
+    fn dims(&self) -> [usize; 3] {
+        self.dims
+    }
+
+    fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
+    #[inline]
+    fn get(&self, x: usize, y: usize, z: usize) -> u32 {
+        self.voxels[self.index(x, y, z)].load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId) {
+        // Relaxed: voxels are independent, the minimum does not depend on the
+        // order, and joining the workers publishes the results to the reader.
+        self.voxels[self.index(x, y, z)].fetch_min(by, Ordering::Relaxed);
+    }
+
+    #[inline]
+    fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool {
+        self.get(x, y, z) >= at
+    }
+}
+
+impl std::fmt::Debug for DenseGrid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DenseGrid")
+            .field("size", &self.size)
+            .field("dims", &self.dims)
+            .field("origin", &self.origin)
+            .finish()
+    }
+}
+
+fn fail<T>(message: String) -> Result<T> {
+    Err(Error { message, line: None })
+}
+
+/// Voxels along each side of the stock's bounding box. None when the stock or
+/// voxel size is unusable, or a count does not fit.
+fn dims_for(stock: &Stock, voxel: f64) -> Option<[u64; 3]> {
+    if stock.validate().is_err() || !(voxel > 0.0 && voxel.is_finite()) {
+        return None;
+    }
+    let bounds = stock.bounds();
+    let mut dims = [0; 3];
+    for (i, dim) in dims.iter_mut().enumerate() {
+        let exact = (bounds.max[i] - bounds.min[i]) / voxel;
+        // 2.1 / 0.7 is slightly more than 3, and must not become 4.
+        let nearest = exact.round();
+        let count = if (exact - nearest).abs() <= exact * 1e-12 { nearest } else { exact.ceil() };
+        if !(count < u64::MAX as f64) {
+            return None;
+        }
+        *dim = (count as u64).max(1);
+    }
+    Some(dims)
+}
+
+/// Bytes that can be allocated without swapping, where the system tells us.
+fn available_memory() -> Option<u64> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
+    let kibibytes: u64 = line.split_whitespace().next()?.parse().ok()?;
+    kibibytes.checked_mul(1024)
 }

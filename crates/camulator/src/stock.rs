@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Aabb, Result, Vec3};
+use crate::geom::{Aabb, Error, Result, Vec3};
 
 /// Stock frame: X along the length from 0. For both shapes, Y=0 Z=0 is the
 /// center of the cross-section.
@@ -29,24 +29,67 @@ pub struct Stock {
 
 impl Stock {
     pub fn validate(&self) -> Result<()> {
-        todo!()
+        let sizes = match self.shape {
+            StockShape::Box { x, y, z } => {
+                vec![("stock X size", x), ("stock Y size", y), ("stock Z size", z)]
+            }
+            StockShape::Cylinder { length, diameter } => {
+                vec![("stock length", length), ("stock diameter", diameter)]
+            }
+        };
+        for (what, size) in sizes {
+            if !(size > 0.0 && size.is_finite()) {
+                return Err(Error {
+                    message: format!("{what} must be more than zero, not {size}"),
+                    line: None,
+                });
+            }
+        }
+        for (what, value) in [("X zero", self.xy_zero[0]), ("Y zero", self.xy_zero[1])] {
+            if !value.is_finite() {
+                return Err(Error { message: format!("{what} must be a number, not {value}"), line: None });
+            }
+        }
+        Ok(())
     }
 
     pub fn bounds(&self) -> Aabb {
-        todo!()
+        let [length, width, height] = match self.shape {
+            StockShape::Box { x, y, z } => [x, y, z],
+            StockShape::Cylinder { length, diameter } => [length, diameter, diameter],
+        };
+        Aabb {
+            min: [0.0, -width / 2.0, -height / 2.0],
+            max: [length, width / 2.0, height / 2.0],
+        }
     }
 
     pub fn contains(&self, p: Vec3) -> bool {
-        todo!()
+        let Aabb { min, max } = self.bounds();
+        let in_bounds = (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i]);
+        match self.shape {
+            StockShape::Box { .. } => in_bounds,
+            StockShape::Cylinder { diameter, .. } => {
+                let radius = diameter / 2.0;
+                in_bounds && p[1] * p[1] + p[2] * p[2] <= radius * radius
+            }
+        }
     }
 
     /// Program zero, in the stock frame.
     pub fn program_zero(&self) -> Vec3 {
-        todo!()
+        let z = match self.z_zero {
+            ZZero::Surface => self.bounds().max[2],
+            ZZero::Centerline => 0.0,
+        };
+        [self.xy_zero[0], self.xy_zero[1], z]
     }
 
     /// Largest distance of any stock point from the X centerline.
     pub fn max_radius(&self) -> f64 {
-        todo!()
+        match self.shape {
+            StockShape::Box { y, z, .. } => (y / 2.0).hypot(z / 2.0),
+            StockShape::Cylinder { diameter, .. } => diameter / 2.0,
+        }
     }
 }
