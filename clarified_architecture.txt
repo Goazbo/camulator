@@ -162,8 +162,10 @@ Acceleration is ignored. There is one value per segment, so the segment length
 the user sets is also the resolution of the load. Input moves shorter than a
 voxel give noisy values, which is accepted for now.
 
-The histogram is weighted by time. Selecting a part of it lists the gcode
-lines responsible.
+The histogram is weighted by time. Its bins are of equal width, from 0 to the
+highest load, which is in the last bin. Without any cutting there are no bins.
+Selecting a part of it lists the gcode lines responsible: only lines with
+cutting feed segments. A segment of zero minutes has load 0.
 
 
 4. MACHINE, FEED AND ZERO
@@ -396,6 +398,13 @@ Before saving, simulate the output and compare:
       surface         a difference at a surface voxel. Fails when more than 1%
                       of the surface voxels differ, because a missing finishing
                       pass one voxel deep looks like this. [ASSUMED]
+      cluster         differences of any kind in the 5 x 5 x 5 voxels around
+                      a differing one, itself included. Fails above 12.
+                      [ASSUMED] The 1% is of the whole part, so a small missing
+                      pass on a large part would stay below it. Rounding
+                      leaves lines one or two voxels wide (5 or 10 in such a
+                      block); a missing pass leaves a patch (25). A missing
+                      pass of a cutter under 3 voxels wide can still escape.
   - No new G0 move cuts material. Original G0 moves that cut are a warning.
 
 If it fails, saving is refused unless the user overrides it.
@@ -411,8 +420,9 @@ Each face is two triangles with four vertices of its own, wound
 counterclockwise seen from outside, and carries the id of the segment that
 cleared the voxel in front of it, or 0 where that voxel was never material or
 is outside the grid. With a step of n, blocks of n voxels a side are drawn as
-one, by the state of the voxel at the block's center (index n/2, or the last
-voxel where the block is cut off by the edge of the grid).
+one, by the state of the voxel at the block's center: index n/2, rounded down.
+At the edge of the grid a block is cut off, and if that leaves it without an
+index n/2 its last voxel decides. A step of 0 counts as 1.
 
 
 8. USER INTERFACE

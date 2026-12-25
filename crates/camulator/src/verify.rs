@@ -14,6 +14,9 @@ pub struct Report {
     pub surface_voxels: u64,
     /// Any other differing voxels. Fails.
     pub deep_differences: u64,
+    /// Most differing voxels in the 5 x 5 x 5 block around any differing one.
+    /// Fails above 12.
+    pub largest_cluster: u64,
     /// Lines in the new program whose G0 is the first to cut a voxel that no
     /// G0 cut first in the original. Compared voxel by voxel, so it needs no
     /// mapping between the two programs. Fails.
