@@ -1,13 +1,11 @@
 //! Cutter shape and the tool library.
 
 use std::collections::BTreeSet;
-use std::fs::OpenOptions;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::files::replace_file;
 use crate::geom::{Error, Result};
 
 /// Angles are the full included angle, in degrees.
@@ -172,27 +170,6 @@ fn fail<T>(message: String) -> Result<T> {
 fn file_error(action: &str, path: &Path, cause: impl std::fmt::Display) -> Error {
     let message = format!("cannot {action} tool library {}: {cause}", path.display());
     Error { message, line: None }
-}
-
-/// Write beside the target and rename over it, so that the old file survives a
-/// crash.
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let mut name = path.as_os_str().to_owned();
-    let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-    name.push(format!(".{}-{unique}.tmp", std::process::id()));
-    let temporary = PathBuf::from(name);
-
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&temporary, path));
-    if written.is_err() {
-        // The first error is the one worth reporting.
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written
 }
 
 fn positive(what: &str, value: f64) -> Result<()> {

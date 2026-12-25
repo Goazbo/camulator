@@ -1,7 +1,11 @@
 //! Axis layout, kinematics, how F is interpreted, rapid rates.
 
+use std::f64::consts::PI;
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
+use crate::files::replace_file;
 use crate::geom::{Axes, Error, Pose, Result, Vec3};
 use crate::stock::Stock;
 
@@ -61,18 +65,37 @@ pub struct Machine {
 
 /// Every .json file in a directory, sorted by name. A bad file is an error that
 /// names the file. Nothing about a specific machine is in the code.
-pub fn load_profiles(dir: &std::path::Path) -> Result<Vec<Machine>> {
-    todo!()
+pub fn load_profiles(dir: &Path) -> Result<Vec<Machine>> {
+    let cannot_list = |e: std::io::Error| Error {
+        message: format!("cannot read machine directory {}: {e}", dir.display()),
+        line: None,
+    };
+    let mut profiles = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(cannot_list)? {
+        let path = entry.map_err(cannot_list)?.path();
+        if path.extension().map_or(false, |extension| extension == "json") {
+            profiles.push(Machine::load(&path)?);
+        }
+    }
+    profiles.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(profiles)
 }
 
 impl Machine {
     /// Validates. Unknown fields are errors, to catch typing mistakes.
-    pub fn load(path: &std::path::Path) -> Result<Machine> {
-        todo!()
+    pub fn load(path: &Path) -> Result<Machine> {
+        let text = std::fs::read_to_string(path).map_err(|e| file_error("read", path, e))?;
+        let machine: Machine =
+            serde_json::from_str(&text).map_err(|e| file_error("read", path, e))?;
+        machine.validate().map_err(|e| file_error("read", path, e.message))?;
+        Ok(machine)
     }
 
-    pub fn save(&self, path: &std::path::Path) -> Result<()> {
-        todo!()
+    pub fn save(&self, path: &Path) -> Result<()> {
+        // An invalid machine could not be loaded again.
+        self.validate()?;
+        let text = serde_json::to_string_pretty(self).map_err(|e| file_error("save", path, e))?;
+        replace_file(path, text.as_bytes()).map_err(|e| file_error("save", path, e))
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -104,6 +127,10 @@ impl Machine {
                 let letter = AXIS_LETTERS[index];
                 return fail(format!("speed limit of axis {letter} must be more than zero, not {rate}"));
             }
+        }
+        self.feed_rule.validate()?;
+        if self.dialect.max_line_length == Some(0) {
+            return fail("maximum line length must be more than zero".to_string());
         }
         Ok(())
     }
@@ -146,7 +173,15 @@ impl Machine {
             FeedRule::XyzOnly | FeedRule::DegreesAsMm if rotary_only => degrees,
             FeedRule::XyzOnly => path_mm,
             FeedRule::DegreesAsMm => path_mm.hypot(degrees),
-            FeedRule::TurnLength { .. } => todo!(),
+            FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
+                let radius = to[1].hypot(to[2]).max(min_radius);
+                let turn = 2.0 * PI * radius + extra;
+                if rotary_only {
+                    degrees * turn.min(rotary_only_max) / 360.0
+                } else {
+                    path_mm.max(degrees * turn / 360.0)
+                }
+            }
         };
         if distance == 0.0 {
             fastest
@@ -188,10 +223,37 @@ impl Machine {
     }
 }
 
+impl FeedRule {
+    fn validate(&self) -> Result<()> {
+        let FeedRule::TurnLength { extra, min_radius, rotary_only_max } = *self else {
+            return Ok(());
+        };
+        let numbers =
+            [("extra", extra), ("min_radius", min_radius), ("rotary_only_max", rotary_only_max)];
+        for (name, value) in numbers {
+            if !(value >= 0.0 && value.is_finite()) {
+                return fail(format!("feed rule {name} must be zero or more, not {value}"));
+            }
+        }
+        if extra == 0.0 && min_radius == 0.0 {
+            return fail("feed rule extra and min_radius cannot both be zero".to_string());
+        }
+        if rotary_only_max == 0.0 {
+            return fail("feed rule rotary_only_max must be more than zero".to_string());
+        }
+        Ok(())
+    }
+}
+
 const AXIS_LETTERS: [char; 6] = ['X', 'Y', 'Z', 'A', 'B', 'C'];
 
 fn fail<T>(message: String) -> Result<T> {
     Err(Error { message, line: None })
+}
+
+fn file_error(action: &str, path: &Path, cause: impl std::fmt::Display) -> Error {
+    let message = format!("cannot {action} machine file {}: {cause}", path.display());
+    Error { message, line: None }
 }
 
 fn length(v: Vec3) -> f64 {

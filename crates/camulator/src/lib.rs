@@ -8,6 +8,8 @@
 // Remove once the bodies are implemented.
 #![allow(unused_variables)]
 
+mod files;
+
 pub mod geom;
 pub mod tool;
 pub mod stock;
