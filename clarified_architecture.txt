@@ -84,7 +84,8 @@ Segment ids are given in program order, so comparing ids compares time.
 Segment length is the larger of the tool tip's travel relative to the stock
 and the travel of a point at the stock's maximum radius. A move is split into
 equal sections, so there is no tiny leftover at its end. Without the second
-part, turning A with the tip on the centerline would have zero length.
+part, turning A with the tip on the centerline would have zero length. That
+point's travel counts only the rotation.
 
 3.2 Curved movement
 
@@ -102,7 +103,8 @@ Each voxel holds one 32 bit number:
   MAX           still material
 
 Cutting is an atomic "keep the smaller number". The result does not depend on
-the order the workers run in, and 0 needs no special case.
+the order the workers run in, and 0 needs no special case. 0 workers count as
+1. Progress counts all segments, also skipped G0, and ends at (total, total).
 
 After the simulation, a voxel is still material just before segment S if its
 number is >= S. The state of the stock at any time can therefore be read from

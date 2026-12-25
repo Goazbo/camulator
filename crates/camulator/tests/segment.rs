@@ -1,0 +1,497 @@
+use std::f64::consts::PI;
+
+use camulator::gcode::{parse, Motion, Program};
+use camulator::geom::{Axes, Pose, Vec3};
+use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::segment::{split, Path, Segment};
+use camulator::stock::{Stock, StockShape, ZZero};
+
+const EPS: f64 = 1e-9;
+/// 30 mm above the centerline, clear of the stock.
+const START: Axes = [0.0, 0.0, 30.0, 0.0, 0.0, 0.0];
+/// Lines, arcs, a rotary move, a rapid and all of them at once.
+const MIXED: &str = "G0 X10 Y0 Z30\nG1 Z22 F200\nG1 X20.3 Y4\nG2 X30.3 Y4 I5 J0\n(comment)\n\
+                     G1 A90\nG0 Z40\nG1 X5 Z25 A-30\n";
+
+/// A table axis about X through the origin.
+fn machine(rule: FeedRule) -> Machine {
+    Machine {
+        name: "test".to_string(),
+        notes: String::new(),
+        rotary: vec![RotaryAxis {
+            index: 3,
+            direction: [1.0, 0.0, 0.0],
+            center: [0.0; 3],
+            reversed: false,
+            carries: Carries::Table,
+        }],
+        max_rate: [1000.0, 1000.0, 600.0, 3600.0, 3600.0, 3600.0],
+        feed_rule: rule,
+        rapid_is_straight: true,
+        decimals: 3,
+        dialect: Dialect::default(),
+    }
+}
+
+/// Largest radius 20. Program coordinates are stock coordinates.
+fn stock() -> Stock {
+    Stock {
+        shape: StockShape::Cylinder { length: 100.0, diameter: 40.0 },
+        z_zero: ZZero::Centerline,
+        xy_zero: [0.0, 0.0],
+    }
+}
+
+fn program(text: &str, start: Axes) -> Program {
+    parse(text, start, &Dialect::default()).expect("valid gcode")
+}
+
+fn run_with(rule: FeedRule, text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
+    let program = program(text, start);
+    let segments = split(&program, &machine(rule), &stock(), granularity).expect("segments");
+    (program, segments)
+}
+
+fn run(text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
+    run_with(FeedRule::XyzOnly, text, start, granularity)
+}
+
+/// The segments of each move that has any, with that move's index.
+fn by_move<'a>(program: &Program, segments: &'a [Segment]) -> Vec<(usize, Vec<&'a Segment>)> {
+    (0..program.moves.len())
+        .map(|i| {
+            let id = program.moves[i].id;
+            (i, segments.iter().filter(|s| s.move_id == id).collect::<Vec<_>>())
+        })
+        .filter(|(_, of_move)| !of_move.is_empty())
+        .collect()
+}
+
+#[track_caller]
+fn assert_close(got: f64, expected: f64, tolerance: f64) {
+    assert!((got - expected).abs() <= tolerance, "got {got}, expected {expected}");
+}
+
+#[track_caller]
+fn assert_axes(got: Axes, expected: Axes) {
+    for i in 0..6 {
+        assert!((got[i] - expected[i]).abs() < EPS, "got {got:?}, expected {expected:?}");
+    }
+}
+
+fn distance(a: Vec3, b: Vec3) -> f64 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[track_caller]
+fn assert_pose(got: Pose, expected: Pose) {
+    assert!(distance(got.tip, expected.tip) < EPS, "got {got:?}, expected {expected:?}");
+    assert!(distance(got.axis, expected.axis) < EPS, "got {got:?}, expected {expected:?}");
+}
+
+/// The exact pose at a fraction `u` of a segment.
+fn exact(program: &Program, segment: &Segment, u: f64) -> Pose {
+    let mv = program.moves.iter().find(|m| m.id == segment.move_id).unwrap();
+    let at = mv.at(segment.t0 + (segment.t1 - segment.t0) * u);
+    machine(FeedRule::XyzOnly).pose(&stock(), &at)
+}
+
+// order and joins
+
+#[test]
+fn ids_start_at_1_and_are_consecutive() {
+    let (_, segments) = run(MIXED, START, 1.0);
+    assert!(!segments.is_empty());
+    for (i, segment) in segments.iter().enumerate() {
+        assert_eq!(segment.id as usize, i + 1);
+    }
+}
+
+#[test]
+fn segments_are_in_program_order() {
+    let (_, segments) = run(MIXED, START, 1.0);
+    for pair in segments.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert!((a.move_id, a.t0) < (b.move_id, b.t0), "{} then {}", a.id, b.id);
+    }
+}
+
+#[test]
+fn segments_of_a_move_join_exactly() {
+    let (program, segments) = run(MIXED, START, 1.0);
+    for (_, of_move) in by_move(&program, &segments) {
+        for pair in of_move.windows(2) {
+            assert_eq!(pair[0].t1, pair[1].t0);
+            assert_eq!(pair[0].end, pair[1].start);
+        }
+    }
+}
+
+#[test]
+fn segments_start_and_end_at_the_ends_of_their_move() {
+    let (program, segments) = run(MIXED, START, 1.0);
+    let moves = by_move(&program, &segments);
+    assert_eq!(moves.len(), program.moves.len());
+    for (i, of_move) in moves {
+        let (first, last) = (of_move[0], of_move[of_move.len() - 1]);
+        assert_eq!((first.t0, last.t1), (0.0, 1.0));
+        assert_axes(first.start, program.moves[i].start);
+        assert_axes(last.end, program.moves[i].end);
+    }
+}
+
+#[test]
+fn segments_of_a_move_have_equal_t_spans() {
+    let (program, segments) = run(MIXED, START, 1.0);
+    for (_, of_move) in by_move(&program, &segments) {
+        for segment in &of_move {
+            assert_close(segment.t1 - segment.t0, 1.0 / of_move.len() as f64, EPS);
+        }
+    }
+}
+
+#[test]
+fn segment_ends_are_the_move_at_t0_and_t1() {
+    let (program, segments) = run(MIXED, START, 1.0);
+    for (i, of_move) in by_move(&program, &segments) {
+        for segment in of_move {
+            assert_axes(segment.start, program.moves[i].at(segment.t0));
+            assert_axes(segment.end, program.moves[i].at(segment.t1));
+        }
+    }
+}
+
+#[test]
+fn segments_carry_their_move_line_tool_and_kind() {
+    let text = "T2 M6\nG0 X5\nG1 X8 F100\nT3 M6\nG1 X10\n";
+    let (program, segments) = run(text, START, 1.0);
+    for (i, of_move) in by_move(&program, &segments) {
+        let mv = &program.moves[i];
+        for segment in of_move {
+            assert_eq!(segment.line, mv.line);
+            assert_eq!(segment.tool, mv.tool);
+            assert_eq!(segment.rapid, mv.motion == Motion::Rapid);
+        }
+    }
+    // 5 mm rapid, then 3 mm and 2 mm of feed.
+    let got: Vec<_> = segments.iter().map(|s| (s.line, s.tool, s.rapid)).collect();
+    let mut expected = vec![(1, 2, true); 5];
+    expected.extend([(2, 2, false); 3]);
+    expected.extend([(4, 3, false); 2]);
+    assert_eq!(got, expected);
+}
+
+// count and length
+
+#[test]
+fn no_segment_is_longer_than_the_granularity() {
+    for granularity in [0.3, 1.0, 7.0] {
+        let (_, segments) = run(MIXED, START, granularity);
+        for s in segments {
+            assert!(s.length <= granularity + EPS, "segment {} is {}", s.id, s.length);
+        }
+    }
+}
+
+#[test]
+fn a_straight_move_has_the_length_of_its_xyz_distance() {
+    // 3, 4, 5
+    let (_, segments) = run("G1 X3 Y4 F100\n", START, 1.0);
+    assert_eq!(segments.len(), 5);
+    for s in segments {
+        assert_close(s.length, 1.0, EPS);
+    }
+}
+
+#[test]
+fn a_move_of_exactly_n_granularities_gives_n_segments() {
+    assert_eq!(run("G1 X10 F100\n", START, 1.0).1.len(), 10);
+}
+
+#[test]
+fn float_error_does_not_add_a_segment() {
+    // 2.1 / 0.7 = 3.0000000000000004 in f64
+    assert_eq!(run("G1 X2.1 F100\n", START, 0.7).1.len(), 3);
+}
+
+#[test]
+fn a_remainder_is_shared_out_in_equal_segments() {
+    let (_, segments) = run("G1 X10.1 F100\n", START, 1.0);
+    assert_eq!(segments.len(), 11);
+    for s in segments {
+        assert_close(s.length, 10.1 / 11.0, EPS);
+    }
+}
+
+#[test]
+fn a_zero_length_move_gives_no_segments() {
+    let (program, segments) = run("G1 X0 Y0 Z30 F100\nG1 X1\n", START, 1.0);
+    assert_eq!(program.moves.len(), 2);
+    assert_eq!(segments.len(), 1);
+    assert_eq!((segments[0].id, segments[0].move_id), (1, program.moves[1].id));
+}
+
+#[test]
+fn a_program_without_moves_gives_no_segments() {
+    assert!(run("(nothing)\nM3\n", START, 1.0).1.is_empty());
+}
+
+#[test]
+fn turning_a_with_the_tip_on_the_centerline_still_splits() {
+    // A point at radius 20 travels 20 * pi / 2 = 31.4 mm.
+    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], 1.0);
+    assert_eq!(segments.len(), 32);
+    for s in segments {
+        assert_close(s.length, 10.0 * PI / 32.0, EPS);
+    }
+}
+
+#[test]
+fn a_tip_beyond_the_stock_radius_sets_the_length_of_a_turn() {
+    // The tip at radius 40 travels 40 * pi / 2 = 62.8 mm.
+    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 40.0, 0.0, 0.0, 0.0], 1.0);
+    assert_eq!(segments.len(), 63);
+    for s in segments {
+        assert_close(s.length, 20.0 * PI / 63.0, 1e-3);
+    }
+}
+
+#[test]
+fn length_is_the_larger_of_tip_travel_and_surface_travel() {
+    // The tip moves 10 mm, a point at radius 20 moves 31.4 mm.
+    let (_, segments) = run("G1 X20 A90 F100\n", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], 1.0);
+    assert_eq!(segments.len(), 32);
+}
+
+#[test]
+fn an_arc_is_measured_along_the_arc() {
+    // Quarter circle of radius 10: 5 pi = 15.7 mm, the chord only 14.1.
+    let (_, segments) = run("G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0, 0.0, 0.0], 1.0);
+    assert_eq!(segments.len(), 16);
+    for s in segments {
+        assert_close(s.length, 5.0 * PI / 16.0, 1e-3);
+    }
+}
+
+#[test]
+fn a_bad_granularity_is_an_error() {
+    let program = program("G1 X10 F100\n", START);
+    for granularity in [0.0, -1.0, f64::NAN] {
+        let result = split(&program, &machine(FeedRule::XyzOnly), &stock(), granularity);
+        assert!(result.is_err(), "accepted {granularity}");
+    }
+}
+
+// paths
+
+#[test]
+fn a_straight_xyz_move_has_straight_paths_between_its_ends() {
+    let (program, segments) = run("G1 X10 Z25 F100\n", START, 1.0);
+    assert!(!segments.is_empty());
+    for s in &segments {
+        let Path::Straight { start, end } = s.path else {
+            panic!("curved: {s:?}");
+        };
+        assert_pose(start, exact(&program, s, 0.0));
+        assert_pose(end, exact(&program, s, 1.0));
+    }
+}
+
+#[test]
+fn a_move_with_a_held_at_an_angle_is_straight_in_the_stock_frame() {
+    let (program, segments) = run("G0 A90\nG1 X10 F100\n", START, 1.0);
+    let feed: Vec<_> = segments.iter().filter(|s| s.move_id == program.moves[1].id).collect();
+    assert_eq!(feed.len(), 10);
+    let Path::Straight { start, end } = feed[0].path else {
+        panic!("curved: {:?}", feed[0]);
+    };
+    // A90 takes (0, 0, 30) to (0, -30, 0).
+    assert_pose(start, Pose { tip: [0.0, -30.0, 0.0], axis: [0.0, -1.0, 0.0] });
+    assert_pose(end, Pose { tip: [1.0, -30.0, 0.0], axis: [0.0, -1.0, 0.0] });
+}
+
+#[test]
+fn arcs_and_rotations_have_curved_paths() {
+    let cases = [
+        "G2 X10 Y0 I5 J0 F100\n",
+        "G2 X10 Y0 Z25 I5 J0 F100\n",
+        "G1 A90 F360\n",
+        "G1 X10 Z25 A45 F100\n",
+        "G0 A90\n",
+    ];
+    for text in cases {
+        let (_, segments) = run(text, START, 1.0);
+        assert!(!segments.is_empty(), "{text}");
+        for s in segments {
+            assert!(matches!(s.path, Path::Curved(_)), "{text}: {s:?}");
+        }
+    }
+}
+
+#[test]
+fn curved_paths_store_five_exact_poses() {
+    let (program, segments) = run(MIXED, START, 1.0);
+    let mut curved = 0;
+    for s in &segments {
+        if let Path::Curved(poses) = s.path {
+            curved += 1;
+            for (k, pose) in poses.iter().enumerate() {
+                assert_pose(*pose, exact(&program, s, k as f64 / 4.0));
+            }
+        }
+    }
+    assert!(curved > 0);
+}
+
+#[test]
+fn path_at_a_quarter_returns_the_stored_pose() {
+    let (_, segments) = run(MIXED, START, 1.0);
+    for s in &segments {
+        if let Path::Curved(poses) = s.path {
+            for (k, pose) in poses.iter().enumerate() {
+                assert_pose(s.path.at(k as f64 / 4.0), *pose);
+            }
+        }
+    }
+}
+
+#[test]
+fn path_at_runs_evenly_along_a_straight_path() {
+    let pose = |x| Pose { tip: [x, 2.0, 3.0], axis: [0.0, 0.0, 1.0] };
+    let path = Path::Straight { start: pose(1.0), end: pose(5.0) };
+    for (t, x) in [(0.0, 1.0), (0.25, 2.0), (0.5, 3.0), (1.0, 5.0)] {
+        assert_pose(path.at(t), pose(x));
+    }
+}
+
+#[test]
+fn path_at_gives_a_unit_direction_everywhere() {
+    // Sections of 10 mm turn far enough for a plain blend to shorten.
+    let (_, segments) = run(MIXED, START, 10.0);
+    for s in &segments {
+        for i in 0..=64 {
+            let [x, y, z] = s.path.at(i as f64 / 64.0).axis;
+            assert_close((x * x + y * y + z * z).sqrt(), 1.0, EPS);
+        }
+    }
+}
+
+/// 0.005 mm is a twentieth of a 0.1 mm voxel. The direction is allowed to move
+/// a point 50 mm up the cutter by the same amount.
+#[track_caller]
+fn assert_fits(text: &str, start: Axes) {
+    let (program, segments) = run(text, start, 1.0);
+    assert!(!segments.is_empty());
+    for s in &segments {
+        for i in 0..=40 {
+            let u = i as f64 / 40.0;
+            let (got, want) = (s.path.at(u), exact(&program, s, u));
+            let tip = distance(got.tip, want.tip);
+            let axis = distance(got.axis, want.axis);
+            assert!(tip < 0.005, "{text}: segment {} at {u}: tip off by {tip}", s.id);
+            assert!(axis < 1e-4, "{text}: segment {} at {u}: axis off by {axis}", s.id);
+        }
+    }
+}
+
+#[test]
+fn fitted_curve_follows_an_arc() {
+    assert_fits("G2 X0 Y0 I10 J0 F100\n", START);
+}
+
+#[test]
+fn fitted_curve_follows_a_tight_arc() {
+    assert_fits("G2 X0 Y0 I1 J0 F100\n", START);
+}
+
+#[test]
+fn fitted_curve_follows_a_turn_at_a_large_radius() {
+    assert_fits("G1 A360 F360\n", [0.0, 0.0, 100.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn fitted_curve_follows_a_turn_on_the_centerline() {
+    assert_fits("G1 A360 F360\n", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn fitted_curve_follows_a_spiral() {
+    assert_fits("G1 X20 Y5 Z5 A720 F100\n", START);
+}
+
+// minutes
+
+fn total_minutes(segments: &[Segment]) -> f64 {
+    segments.iter().map(|s| s.minutes).sum()
+}
+
+#[track_caller]
+fn assert_shared_evenly(segments: &[Segment], total: f64) {
+    assert!(!segments.is_empty());
+    assert_close(total_minutes(segments), total, EPS);
+    for s in segments {
+        assert_close(s.minutes, total / segments.len() as f64, EPS);
+    }
+}
+
+#[test]
+fn minutes_follow_the_xyz_only_rule() {
+    // 30 / 100
+    let (_, segments) = run_with(FeedRule::XyzOnly, "G1 X30 A40 F100\n", START, 1.0);
+    assert_shared_evenly(&segments, 0.3);
+}
+
+#[test]
+fn minutes_follow_the_degrees_as_mm_rule() {
+    // sqrt(30^2 + 40^2) / 100
+    let (_, segments) = run_with(FeedRule::DegreesAsMm, "G1 X30 A40 F100\n", START, 1.0);
+    assert_shared_evenly(&segments, 0.5);
+}
+
+#[test]
+fn minutes_follow_the_turn_length_rule_of_the_whole_move() {
+    // r = 20 at the end point: 360 degrees * (40 pi + 30) / 360 / 100. The
+    // radius at the end of each segment must not be used.
+    let rule = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    let start = [0.0, 0.0, 5.0, 0.0, 0.0, 0.0];
+    let (_, segments) = run_with(rule, "G1 Z20 A360 F100\n", start, 1.0);
+    assert_shared_evenly(&segments, (40.0 * PI + 30.0) / 100.0);
+}
+
+#[test]
+fn minutes_of_a_rotary_only_move_add_up() {
+    let (_, segments) = run("G1 A360 F360\n", START, 1.0);
+    assert_shared_evenly(&segments, 1.0);
+}
+
+#[test]
+fn minutes_of_a_rapid_are_those_of_the_slowest_axis() {
+    // 200 / 1000
+    let (_, segments) = run("G0 X200\n", START, 1.0);
+    assert_shared_evenly(&segments, 0.2);
+}
+
+#[test]
+fn minutes_of_a_move_faster_than_an_axis_are_slowed() {
+    // 100 mm at 1000 mm/min, not at F5000
+    let (_, segments) = run("G1 X100 F5000\n", START, 1.0);
+    assert_shared_evenly(&segments, 0.1);
+}
+
+#[test]
+fn minutes_of_an_arc_within_the_limits_are_length_over_feed() {
+    let (_, segments) = run("G2 X0 Y0 I10 J0 F100\n", START, 1.0);
+    assert_shared_evenly(&segments, 20.0 * PI / 100.0);
+}
+
+#[test]
+fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
+    // A full circle ends where it starts, so only the segments show the limit.
+    let (_, segments) = run("G2 X0 Y0 I10 J0 F100000\n", START, 1.0);
+    for s in &segments {
+        let slowest = (s.end[0] - s.start[0]).abs().max((s.end[1] - s.start[1]).abs()) / 1000.0;
+        assert_close(s.minutes, slowest, EPS);
+    }
+    // The integral of max(|cos|, |sin|) around the circle is 4 sqrt 2.
+    assert_close(total_minutes(&segments), 40.0 * 2.0_f64.sqrt() / 1000.0, 1e-4);
+}

@@ -1,0 +1,817 @@
+use std::f64::consts::PI;
+
+use camulator::cut::{cut, touches};
+use camulator::geom::{Pose, SegmentId, Vec3};
+use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::segment::{Path, Segment};
+use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::tool::CutterShape;
+use camulator::voxel::{create, VoxelGrid, MATERIAL, NEVER};
+
+// A voxel is cut when its center is inside the cutter somewhere along the path.
+// Exact sweeping, curve fitting and fine sampling can disagree for centers
+// within a hair of the boundary, so the oracle leaves those undecided:
+//   must be cut      inside a cutter shrunk by HAIR at some sample
+//   must not be cut  not within HAIR of the cutter at any sample
+// HAIR covers the fit error (0.005 mm) plus half the sample spacing (0.005 mm).
+const HAIR: f64 = 0.01;
+/// Largest distance the tip may travel between two samples.
+const SPACING: f64 = 0.01;
+/// Samples the oracle can rule out together.
+const CHUNK: usize = 16;
+
+const UP: Vec3 = [0.0, 0.0, 1.0];
+
+fn flat(diameter: f64) -> CutterShape {
+    CutterShape::Flat { diameter }
+}
+
+/// One of each shape, 3 mm across.
+fn cutters() -> [CutterShape; 4] {
+    [
+        flat(3.0),
+        CutterShape::Ball { diameter: 3.0 },
+        CutterShape::V { angle: 90.0, tip_diameter: 0.5, diameter: 3.0 },
+        CutterShape::TaperedBall { angle: 30.0, tip_radius: 0.5, diameter: 3.0 },
+    ]
+}
+
+/// X 0..8, Y -3..3, Z -2..2: the top is at z = 2.
+fn block(voxel: f64) -> Box<dyn VoxelGrid> {
+    grid(StockShape::Box { x: 8.0, y: 6.0, z: 4.0 }, voxel)
+}
+
+fn rod(length: f64, diameter: f64, voxel: f64) -> Box<dyn VoxelGrid> {
+    grid(StockShape::Cylinder { length, diameter }, voxel)
+}
+
+fn stock(shape: StockShape) -> Stock {
+    Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] }
+}
+
+fn grid(shape: StockShape, voxel: f64) -> Box<dyn VoxelGrid> {
+    create(&stock(shape), voxel).expect("a small grid")
+}
+
+fn upright(tip: Vec3) -> Pose {
+    Pose { tip, axis: UP }
+}
+
+fn segment(id: SegmentId, path: Path, length: f64) -> Segment {
+    Segment {
+        id,
+        move_id: 0,
+        line: 0,
+        t0: 0.0,
+        t1: 1.0,
+        start: [0.0; 6],
+        end: [0.0; 6],
+        path,
+        rapid: false,
+        tool: 1,
+        length,
+        minutes: 0.01,
+    }
+}
+
+/// A straight move with the cutter upright.
+fn line(id: SegmentId, from: Vec3, to: Vec3) -> Segment {
+    let length = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt();
+    segment(id, Path::Straight { start: upright(from), end: upright(to) }, length)
+}
+
+/// A motion given by its exact pose at t in 0..1, cut into `count` curved
+/// segments. `length` is the travel of the whole motion.
+struct Motion<F: Fn(f64) -> Pose> {
+    pose: F,
+    count: u32,
+    length: f64,
+}
+
+impl<F: Fn(f64) -> Pose> Motion<F> {
+    fn segments(&self) -> Vec<Segment> {
+        (0..self.count)
+            .map(|i| {
+                let at = |k: u32| (self.pose)(f64::from(4 * i + k) / f64::from(4 * self.count));
+                let path = Path::Curved([at(0), at(1), at(2), at(3), at(4)]);
+                segment(i + 1, path, self.length / f64::from(self.count))
+            })
+            .collect()
+    }
+}
+
+/// The pose of a program position on a table A axis about X.
+fn on_table(x: f64, y: f64, z: f64, a: f64) -> Pose {
+    let machine = Machine {
+        name: "test".to_string(),
+        notes: String::new(),
+        rotary: vec![RotaryAxis {
+            index: 3,
+            direction: [1.0, 0.0, 0.0],
+            center: [0.0; 3],
+            reversed: false,
+            carries: Carries::Table,
+        }],
+        max_rate: [1000.0; 6],
+        feed_rule: FeedRule::XyzOnly,
+        rapid_is_straight: true,
+        decimals: 3,
+        dialect: Dialect::default(),
+    };
+    // With centerline zero at the origin, any stock gives the same pose.
+    let any = stock(StockShape::Cylinder { length: 1.0, diameter: 1.0 });
+    machine.pose(&any, &[x, y, z, a, 0.0, 0.0])
+}
+
+fn voxels(grid: &dyn VoxelGrid) -> impl Iterator<Item = ([usize; 3], Vec3)> {
+    let [nx, ny, nz] = grid.dims();
+    let (origin, size) = (grid.origin(), grid.size());
+    (0..nx)
+        .flat_map(move |x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
+        .map(move |v| (v, [0, 1, 2].map(|i| origin[i] + v[i] as f64 * size)))
+}
+
+/// The value of the voxel that holds a point.
+fn value_at(grid: &dyn VoxelGrid, p: Vec3) -> u32 {
+    let (origin, size) = (grid.origin(), grid.size());
+    let [x, y, z] = [0, 1, 2].map(|i| ((p[i] - origin[i]) / size).round() as usize);
+    grid.get(x, y, z)
+}
+
+fn is_cut(value: u32) -> bool {
+    value != MATERIAL && value != NEVER
+}
+
+fn removed_volume(grid: &dyn VoxelGrid) -> f64 {
+    let count = voxels(grid).filter(|&([x, y, z], _)| is_cut(grid.get(x, y, z))).count();
+    count as f64 * grid.size().powi(3)
+}
+
+fn values(grid: &dyn VoxelGrid) -> Vec<u32> {
+    voxels(grid).map(|([x, y, z], _)| grid.get(x, y, z)).collect()
+}
+
+/// (radial, height) of a point, seen from a pose.
+fn relative(pose: &Pose, p: Vec3) -> (f64, f64) {
+    let d = [0, 1, 2].map(|i| p[i] - pose.tip[i]);
+    let height: f64 = (0..3).map(|i| d[i] * pose.axis[i]).sum();
+    let squared: f64 = d.iter().map(|c| c * c).sum();
+    ((squared - height * height).max(0.0).sqrt(), height)
+}
+
+/// Compare every voxel of a freshly cut grid with brute force over `samples`.
+#[track_caller]
+fn assert_matches_oracle(grid: &dyn VoxelGrid, samples: &[Pose], cutter: &CutterShape) {
+    let (mut required, mut undecided, mut missed, mut extra) = (0, 0, Vec::new(), Vec::new());
+    for ([x, y, z], center) in voxels(grid) {
+        let value = grid.get(x, y, z);
+        if value == NEVER {
+            continue;
+        }
+        let (mut inside, mut near) = (false, false);
+        'samples: for chunk in samples.chunks(CHUNK) {
+            // Skip a run of samples none of which can come within HAIR: the
+            // cutter moves less than the slack from the middle one.
+            let (radial, height) = relative(&chunk[chunk.len() / 2], center);
+            if !cutter.contains(radial, height, HAIR + CHUNK as f64 * SPACING) {
+                continue;
+            }
+            for pose in chunk {
+                let (radial, height) = relative(pose, center);
+                if !near && cutter.contains(radial, height, HAIR) {
+                    near = true;
+                }
+                if near && cutter.contains(radial + HAIR, height - HAIR, 0.0) {
+                    inside = true;
+                    break 'samples;
+                }
+            }
+        }
+        required += usize::from(inside);
+        undecided += usize::from(near && !inside);
+        if inside && !is_cut(value) {
+            missed.push(center);
+        }
+        if !near && is_cut(value) {
+            extra.push(center);
+        }
+    }
+    assert!(required > 0, "the oracle cuts nothing");
+    assert!(undecided * 10 < required, "{undecided} undecided against {required}");
+    assert!(missed.is_empty(), "{cutter:?}: {} missed, first {:?}", missed.len(), missed[0]);
+    assert!(extra.is_empty(), "{cutter:?}: {} extra, first {:?}", extra.len(), extra[0]);
+}
+
+fn samples(pose: impl Fn(f64) -> Pose, length: f64) -> Vec<Pose> {
+    let count = (length / SPACING).ceil() as u32;
+    (0..=count).map(|i| pose(f64::from(i) / f64::from(count))).collect()
+}
+
+fn between(from: Vec3, to: Vec3) -> impl Fn(f64) -> Pose {
+    move |t| upright([0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * t))
+}
+
+// calculated volumes
+
+/// Depth of cut, volume of the cutter up to that depth, and area of its side
+/// view up to that depth.
+fn calculated(cutter: &CutterShape) -> (f64, f64, f64) {
+    match *cutter {
+        CutterShape::Flat { diameter } => {
+            let (r, d) = (diameter / 2.0, 1.5);
+            (d, PI * r * r * d, 2.0 * r * d)
+        }
+        // A spherical cap and a circular segment, d below the center.
+        CutterShape::Ball { diameter } => {
+            let (r, d) = (diameter / 2.0, 1.0);
+            let volume = PI * (r * d * d - d * d * d / 3.0);
+            let area = r * r * ((r - d) / r).acos() - (r - d) * (2.0 * r * d - d * d).sqrt();
+            (d, volume, area)
+        }
+        // Radius r + h: the cone has not reached full width at d = 1.
+        CutterShape::V { tip_diameter, .. } => {
+            let (r, d) = (tip_diameter / 2.0, 1.0);
+            let volume = PI * (r * r * d + r * d * d + d * d * d / 3.0);
+            (d, volume, 2.0 * r * d + d * d)
+        }
+        // A cap up to the tangent height t, then a frustum from a to b.
+        CutterShape::TaperedBall { angle, tip_radius: r, .. } => {
+            let half = (angle / 2.0).to_radians();
+            let d = 1.5;
+            let t = r * (1.0 - half.sin());
+            let a = r * half.cos();
+            let b = a + (d - t) * half.tan();
+            let volume = PI * (r * t * t - t * t * t / 3.0)
+                + PI / 3.0 * (d - t) * (a * a + a * b + b * b);
+            let segment = r * r * ((r - t) / r).acos() - (r - t) * (2.0 * r * t - t * t).sqrt();
+            (d, volume, segment + (d - t) * (a + b))
+        }
+    }
+}
+
+// Tolerance: a surface wrong by one whole voxel changes these volumes by 10%
+// or more with 0.1 mm voxels, and twice that with 0.2 mm. Counting centers
+// inside a correct surface averages out to well under a third of that.
+#[track_caller]
+fn assert_volume(grid: &dyn VoxelGrid, expected: f64, cutter: &CutterShape) {
+    let got = removed_volume(grid);
+    let tolerance = if grid.size() < 0.15 { 0.03 } else { 0.06 };
+    assert!((got - expected).abs() < tolerance * expected, "{cutter:?}: {got}, expected {expected}");
+}
+
+fn check_plunge_volume(cutter: &CutterShape, voxel: f64) {
+    let (depth, volume, _) = calculated(cutter);
+    let grid = block(voxel);
+    cut(grid.as_ref(), &line(1, [4.0, 0.0, 4.0], [4.0, 0.0, 2.0 - depth]), cutter);
+    assert_volume(grid.as_ref(), volume, cutter);
+}
+
+#[test]
+fn a_plunge_removes_the_calculated_volume_on_a_coarse_grid() {
+    check_plunge_volume(&flat(3.0), 0.2);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_plunge_removes_the_calculated_volume() {
+    for cutter in cutters() {
+        check_plunge_volume(&cutter, 0.1);
+    }
+}
+
+fn check_slot_volume(cutter: &CutterShape, voxel: f64) {
+    let (depth, volume, area) = calculated(cutter);
+    let z = 2.0 - depth;
+    let grid = block(voxel);
+    cut(grid.as_ref(), &line(1, [2.5, 0.0, z], [5.5, 0.0, z]), cutter);
+    assert_volume(grid.as_ref(), volume + 3.0 * area, cutter);
+}
+
+#[test]
+fn a_straight_slot_removes_the_calculated_volume_on_a_coarse_grid() {
+    check_slot_volume(&cutters()[1], 0.2);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_straight_slot_removes_the_calculated_volume() {
+    for cutter in cutters() {
+        check_slot_volume(&cutter, 0.1);
+    }
+}
+
+/// Height above the tip of the cutter's lower surface at a radius.
+fn floor_at(cutter: &CutterShape, radial: f64) -> f64 {
+    let sphere = |r: f64| r - (r * r - radial * radial).max(0.0).sqrt();
+    match *cutter {
+        CutterShape::Flat { .. } => 0.0,
+        CutterShape::Ball { diameter } => sphere(diameter / 2.0),
+        CutterShape::V { angle, tip_diameter, .. } => {
+            (radial - tip_diameter / 2.0).max(0.0) / (angle / 2.0).to_radians().tan()
+        }
+        CutterShape::TaperedBall { angle, tip_radius: r, .. } => {
+            let half = (angle / 2.0).to_radians();
+            if radial <= r * half.cos() {
+                sphere(r)
+            } else {
+                r * (1.0 - half.sin()) + (radial - r * half.cos()) / half.tan()
+            }
+        }
+    }
+}
+
+/// Volume under the top of the block swept by a ramp along X from x = 2.5 to
+/// 5.5, integrated column by column.
+fn ramp_volume(cutter: &CutterShape, z0: f64, z1: f64, step: f64) -> f64 {
+    let radius = cutter.max_radius();
+    let mut volume = 0.0;
+    for i in 0..(8.0 / step).round() as u32 {
+        for j in 0..(6.0 / step).round() as u32 {
+            let x = (f64::from(i) + 0.5) * step;
+            let y = -3.0 + (f64::from(j) + 0.5) * step;
+            if y.abs() >= radius {
+                continue;
+            }
+            // The part of the move during which the column is under the cutter.
+            let reach = (radius * radius - y * y).sqrt();
+            let mut low = ((x - reach - 2.5) / 3.0).max(0.0);
+            let mut high = ((x + reach - 2.5) / 3.0).min(1.0);
+            if low > high {
+                continue;
+            }
+            // The floor is convex in t, so a ternary search finds its minimum.
+            let floor = |t: f64| {
+                let radial = (x - 2.5 - 3.0 * t).hypot(y);
+                z0 + (z1 - z0) * t + floor_at(cutter, radial)
+            };
+            for _ in 0..40 {
+                let third = (high - low) / 3.0;
+                if floor(low + third) < floor(high - third) {
+                    high -= third;
+                } else {
+                    low += third;
+                }
+            }
+            volume += (2.0 - floor(low)).max(0.0) * step * step;
+        }
+    }
+    volume
+}
+
+/// `step` is the column width of the integration.
+fn check_ramp_volume(cutter: &CutterShape, voxel: f64, step: f64) {
+    let (depth, _, _) = calculated(cutter);
+    let (z0, z1) = (2.0 - depth / 2.0, 2.0 - depth);
+    let expected = ramp_volume(cutter, z0, z1, step);
+    if let CutterShape::Flat { diameter } = *cutter {
+        // pi r^2 d1 + 2 r L (d0 + d1) / 2
+        let r = diameter / 2.0;
+        let formula = PI * r * r * depth + 2.0 * r * 3.0 * 0.75 * depth;
+        assert!((expected - formula).abs() < 0.005 * formula, "{expected} {formula}");
+    }
+    let grid = block(voxel);
+    cut(grid.as_ref(), &line(1, [2.5, 0.0, z0], [5.5, 0.0, z1]), cutter);
+    assert_volume(grid.as_ref(), expected, cutter);
+}
+
+#[test]
+fn a_sloped_move_removes_the_calculated_volume_on_a_coarse_grid() {
+    check_ramp_volume(&cutters()[2], 0.2, 0.05);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_sloped_move_removes_the_calculated_volume() {
+    for cutter in cutters() {
+        check_ramp_volume(&cutter, 0.1, 0.02);
+    }
+}
+
+// voxel by voxel against brute force
+
+#[track_caller]
+fn check_line(from: Vec3, to: Vec3, cutters: &[CutterShape], voxel: f64) {
+    for cutter in cutters {
+        let grid = block(voxel);
+        let segment = line(1, from, to);
+        cut(grid.as_ref(), &segment, cutter);
+        let poses = samples(between(from, to), segment.length);
+        assert_matches_oracle(grid.as_ref(), &poses, cutter);
+    }
+}
+
+#[test]
+fn a_plunge_matches_brute_force_on_a_coarse_grid() {
+    check_line([4.03, 0.02, 3.0], [4.03, 0.02, 0.47], &cutters()[1..=1], 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_plunge_matches_brute_force() {
+    check_line([4.03, 0.02, 3.0], [4.03, 0.02, 0.47], &cutters(), 0.2);
+}
+
+#[test]
+fn a_straight_slot_matches_brute_force_on_a_coarse_grid() {
+    check_line([2.03, -0.87, 0.67], [5.51, 1.13, 0.67], &cutters()[0..=0], 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_straight_slot_matches_brute_force() {
+    check_line([2.03, -0.87, 0.67], [5.51, 1.13, 0.67], &cutters(), 0.2);
+}
+
+#[test]
+fn a_sloped_move_matches_brute_force_on_a_coarse_grid() {
+    check_line([2.03, -0.87, 1.71], [5.51, 1.13, -0.33], &cutters()[2..=2], 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_sloped_move_matches_brute_force() {
+    check_line([2.03, -0.87, 1.71], [5.51, 1.13, -0.33], &cutters(), 0.2);
+}
+
+#[test]
+fn a_steep_move_matches_brute_force_on_a_coarse_grid() {
+    check_line([3.53, 0.02, 2.51], [4.47, 0.31, -0.93], &cutters()[3..=3], 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_steep_move_matches_brute_force() {
+    check_line([3.53, 0.02, 2.51], [4.47, 0.31, -0.93], &cutters(), 0.2);
+}
+
+fn check_helix(cutters: &[CutterShape], voxel: f64) {
+    for cutter in cutters {
+        // Half a turn of radius 1.5 about (4, 0), going down 1 mm.
+        let pose = |t: f64| {
+            let angle = PI * t;
+            upright([4.0 + 1.5 * angle.cos(), 1.5 * angle.sin(), 1.5 - t])
+        };
+        let length = (1.5 * PI).hypot(1.0);
+        let grid = block(voxel);
+        for segment in (Motion { pose, count: 5, length }).segments() {
+            cut(grid.as_ref(), &segment, cutter);
+        }
+        assert_matches_oracle(grid.as_ref(), &samples(pose, length), cutter);
+    }
+}
+
+#[test]
+fn a_helix_matches_brute_force_on_a_coarse_grid() {
+    check_helix(&cutters()[1..=1], 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_helix_matches_brute_force() {
+    check_helix(&cutters(), 0.2);
+}
+
+fn check_turning_move(cutters: &[CutterShape], voxel: f64) {
+    for cutter in cutters {
+        // 90 degrees while moving along X and in. A point at radius 4 travels
+        // 6.3 mm.
+        let pose = |t: f64| on_table(2.5 + 3.0 * t, 0.3, 3.0 - t, 90.0 * t);
+        let length = 7.0;
+        let grid = rod(8.0, 8.0, voxel);
+        for segment in (Motion { pose, count: 7, length }).segments() {
+            cut(grid.as_ref(), &segment, cutter);
+        }
+        assert_matches_oracle(grid.as_ref(), &samples(pose, length), cutter);
+    }
+}
+
+#[test]
+fn a_move_that_turns_a_matches_brute_force_on_a_coarse_grid() {
+    check_turning_move(&cutters()[2..=2], 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_move_that_turns_a_matches_brute_force() {
+    check_turning_move(&cutters(), 0.2);
+}
+
+// rotation
+
+/// `count` segments for the whole turn.
+fn check_full_turn(voxel: f64, count: u32) {
+    let pose = |t: f64| on_table(4.0, 0.0, 2.5, 360.0 * t);
+    let grid = rod(8.0, 8.0, voxel);
+    // Flat 4 mm wide, so x 2..6 is turned.
+    for segment in (Motion { pose, count, length: 8.0 * PI }).segments() {
+        cut(grid.as_ref(), &segment, &flat(4.0));
+    }
+    for ([x, y, z], p) in voxels(grid.as_ref()) {
+        let value = grid.get(x, y, z);
+        let radius = p[1].hypot(p[2]);
+        if value == NEVER || (radius - 2.5).abs() < HAIR {
+            continue;
+        }
+        let turned_off = (p[0] - 4.0).abs() < 2.0 && radius > 2.5;
+        assert_eq!(is_cut(value), turned_off, "at {p:?}");
+    }
+}
+
+#[test]
+fn a_full_turn_of_a_leaves_a_cylinder_of_the_tool_radius_on_a_coarse_grid() {
+    check_full_turn(0.4, 12);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_full_turn_of_a_leaves_a_cylinder_of_the_tool_radius() {
+    check_full_turn(0.2, 36);
+}
+
+#[test]
+fn turning_a_to_90_cuts_toward_minus_y() {
+    let pose = |t: f64| on_table(4.0, 0.0, 2.5, 90.0 * t);
+    let grid = rod(8.0, 8.0, 0.2);
+    for segment in (Motion { pose, count: 7, length: 2.0 * PI }).segments() {
+        cut(grid.as_ref(), &segment, &flat(4.0));
+    }
+    // Radius 3.5: at 45 degrees on either side of the start, and opposite.
+    assert!(is_cut(value_at(grid.as_ref(), [4.1, -2.5, 2.5])), "swept side");
+    assert!(is_cut(value_at(grid.as_ref(), [4.1, -3.5, 0.1])), "end of the sweep");
+    assert_eq!(value_at(grid.as_ref(), [4.1, 2.5, 2.5]), MATERIAL, "wrong side");
+    assert_eq!(value_at(grid.as_ref(), [4.1, 0.1, -3.5]), MATERIAL, "opposite");
+}
+
+#[test]
+fn a_cut_beside_the_axis_lands_on_the_right_side() {
+    // A90 takes program (x, 1.5, 3) to (x, -3, 1.5), pointing along -Y.
+    let (start, end) = (on_table(2.0, 1.5, 3.0, 90.0), on_table(6.0, 1.5, 3.0, 90.0));
+    let grid = rod(8.0, 10.0, 0.2);
+    cut(grid.as_ref(), &segment(1, Path::Straight { start, end }, 4.0), &flat(1.0));
+    assert!(is_cut(value_at(grid.as_ref(), [4.1, -3.9, 1.5])));
+    assert_eq!(value_at(grid.as_ref(), [4.1, -3.9, -1.5]), MATERIAL);
+    assert_eq!(value_at(grid.as_ref(), [4.1, 3.9, 1.5]), MATERIAL);
+    assert_eq!(value_at(grid.as_ref(), [4.1, -2.5, 1.5]), MATERIAL, "behind the tip");
+}
+
+// extension, bounds, ids
+
+#[test]
+fn material_above_the_tip_is_removed_up_to_the_top() {
+    let grid = block(0.2);
+    cut(grid.as_ref(), &line(1, [3.9, 0.1, -1.5], [4.1, 0.1, -1.5]), &flat(1.0));
+    for z in [-1.3, -0.1, 1.1, 1.9] {
+        assert!(is_cut(value_at(grid.as_ref(), [4.1, 0.1, z])), "z {z}");
+    }
+    assert_eq!(value_at(grid.as_ref(), [4.1, 0.1, -1.7]), MATERIAL);
+}
+
+#[test]
+fn a_segment_outside_the_grid_does_nothing() {
+    let grid = block(0.2);
+    let away = [
+        [20.0, 0.0, 0.0],
+        [-20.0, 0.0, 0.0],
+        [4.0, 20.0, 0.0],
+        [4.0, -20.0, 0.0],
+        [4.0, 0.0, 5.0],
+        [1e12, 1e12, 0.0],
+        [-1e12, -1e12, 1e12],
+    ];
+    for tip in away {
+        for cutter in cutters() {
+            let segment = line(1, tip, [tip[0] + 1.0, tip[1], tip[2]]);
+            cut(grid.as_ref(), &segment, &cutter);
+        }
+    }
+    assert!(values(grid.as_ref()).iter().all(|&v| v == MATERIAL));
+}
+
+fn check_corner_plunge(voxel: f64) {
+    // A quarter of a plunge at the corner: pi * 1.5^2 * 1.5 / 4
+    let grid = block(voxel);
+    cut(grid.as_ref(), &line(1, [0.0, -3.0, 4.0], [0.0, -3.0, 0.5]), &flat(3.0));
+    assert_volume(grid.as_ref(), PI * 2.25 * 1.5 / 4.0, &flat(3.0));
+}
+
+#[test]
+fn a_cutter_partly_outside_cuts_the_part_inside_on_a_coarse_grid() {
+    check_corner_plunge(0.2);
+}
+
+#[test]
+#[ignore = "long"]
+fn a_cutter_partly_outside_cuts_the_part_inside() {
+    check_corner_plunge(0.1);
+}
+
+#[test]
+fn a_move_that_starts_far_outside_cuts_where_it_enters() {
+    let grid = block(0.2);
+    cut(grid.as_ref(), &line(1, [-50.0, 0.1, 1.0], [4.0, 0.1, 1.0]), &flat(1.0));
+    assert!(is_cut(value_at(grid.as_ref(), [0.1, 0.1, 1.5])));
+    assert!(is_cut(value_at(grid.as_ref(), [4.1, 0.1, 1.5])));
+    assert_eq!(value_at(grid.as_ref(), [5.1, 0.1, 1.5]), MATERIAL);
+}
+
+#[test]
+fn cut_voxels_hold_the_segment_id() {
+    let grid = block(0.2);
+    cut(grid.as_ref(), &line(7, [3.0, 0.0, 1.0], [5.0, 0.0, 1.0]), &flat(2.0));
+    let values = values(grid.as_ref());
+    assert!(values.contains(&7));
+    assert!(values.iter().all(|&v| v == 7 || v == MATERIAL));
+}
+
+#[test]
+fn the_earlier_id_wins_in_either_order() {
+    for order in [[3, 9], [9, 3]] {
+        let grid = block(0.2);
+        for id in order {
+            // Segment 3 is at x = 3.5, segment 9 at x = 4.5.
+            let x = if id == 3 { 3.5 } else { 4.5 };
+            cut(grid.as_ref(), &line(id, [x, 0.0, 3.0], [x, 0.0, 1.0]), &flat(2.0));
+        }
+        assert_eq!(value_at(grid.as_ref(), [4.1, 0.1, 1.5]), 3, "overlap, order {order:?}");
+        assert_eq!(value_at(grid.as_ref(), [2.7, 0.1, 1.5]), 3);
+        assert_eq!(value_at(grid.as_ref(), [5.3, 0.1, 1.5]), 9);
+    }
+}
+
+#[test]
+fn cutting_leaves_never_material_voxels_alone() {
+    let grid = rod(8.0, 8.0, 0.4);
+    let before = values(grid.as_ref());
+    cut(grid.as_ref(), &line(1, [1.0, 0.0, -10.0], [7.0, 0.0, -10.0]), &flat(20.0));
+    for (old, new) in before.into_iter().zip(values(grid.as_ref())) {
+        assert_eq!(new == NEVER, old == NEVER);
+    }
+}
+
+// no gaps
+
+/// A 1 mm segment along the middle of a grid.
+fn check_thin_cutter(grid: &dyn VoxelGrid, cutter: &CutterShape) {
+    let (from, to) = ([3.52, 0.03, 1.01], [4.52, 0.03, 1.01]);
+    cut(grid, &line(1, from, to), cutter);
+    assert_matches_oracle(grid, &samples(between(from, to), 1.0), cutter);
+}
+
+#[test]
+fn a_cutter_thinner_than_its_segment_leaves_no_gaps_in_a_narrow_block() {
+    let narrow = grid(StockShape::Box { x: 8.0, y: 1.2, z: 4.0 }, 0.1);
+    check_thin_cutter(narrow.as_ref(), &flat(0.4));
+}
+
+#[test]
+#[ignore = "long"]
+fn a_cutter_thinner_than_its_segment_leaves_no_gaps() {
+    for cutter in [flat(0.4), CutterShape::Ball { diameter: 0.4 }] {
+        check_thin_cutter(block(0.1).as_ref(), &cutter);
+    }
+}
+
+/// One 1 mm segment that only turns A, with a flat cutter 0.4 wide whose tip is
+/// 2 mm inside a rod of the given radius.
+fn check_turning_gaps(rod_radius: f64, voxel: f64) {
+    let tip = rod_radius - 2.0;
+    let sweep = (1.0 / rod_radius).to_degrees();
+    let pose = |t: f64| on_table(1.0, 0.0, tip, sweep * t);
+    let grid = rod(2.0, 2.0 * rod_radius, voxel);
+    for segment in (Motion { pose, count: 1, length: 1.0 }).segments() {
+        cut(grid.as_ref(), &segment, &flat(0.4));
+    }
+    let mut checked = 0;
+    for ([x, y, z], p) in voxels(grid.as_ref()) {
+        let radius = p[1].hypot(p[2]);
+        let angle = (-p[1]).atan2(p[2]).to_degrees();
+        let swept = (p[0] - 1.0).abs() < 0.18
+            && (tip + 0.1..rod_radius - 0.1).contains(&radius)
+            && (0.0..=sweep).contains(&angle);
+        if swept {
+            checked += 1;
+            assert!(is_cut(grid.get(x, y, z)), "gap at {p:?}");
+        }
+    }
+    assert!(checked > 50, "only {checked} voxels checked");
+}
+
+#[test]
+fn turning_leaves_no_gaps_on_a_small_rod() {
+    check_turning_gaps(5.0, 0.2);
+}
+
+#[test]
+#[ignore = "long"]
+fn turning_at_a_large_radius_leaves_no_gaps() {
+    check_turning_gaps(20.0, 0.1);
+}
+
+// touches
+
+/// X 0..6, Y -1.5..1.5, Z -2..2, with 0.1 mm voxels.
+fn short_block() -> Box<dyn VoxelGrid> {
+    grid(StockShape::Box { x: 6.0, y: 3.0, z: 4.0 }, 0.1)
+}
+
+/// A trench 2 wide and 1 deep through the whole block, cut by segment 2. Its
+/// floor voxels have centers at z = 0.95, its walls at y = +-1.05.
+fn trench() -> Box<dyn VoxelGrid> {
+    let grid = short_block();
+    cut(grid.as_ref(), &line(2, [-2.0, 0.0, 1.0], [10.0, 0.0, 1.0]), &flat(2.0));
+    grid
+}
+
+/// Segment `id`, moving along the middle of the block.
+fn pass(id: SegmentId, y: f64, z: f64) -> Segment {
+    line(id, [3.0, y, z], [5.0, y, z])
+}
+
+#[test]
+fn touches_uncut_material() {
+    let grid = short_block();
+    assert!(touches(grid.as_ref(), &pass(1, 0.0, 1.0), &flat(2.0), 0.0));
+}
+
+#[test]
+fn does_not_touch_material_removed_by_an_earlier_segment() {
+    let grid = trench();
+    assert!(!touches(grid.as_ref(), &pass(3, 0.0, 1.0), &flat(2.0), 0.0));
+}
+
+#[test]
+fn touches_material_removed_by_the_same_or_a_later_segment() {
+    let grid = trench();
+    for id in [1, 2] {
+        assert!(touches(grid.as_ref(), &pass(id, 0.0, 1.0), &flat(2.0), 0.0), "segment {id}");
+    }
+}
+
+#[test]
+fn margin_reaches_the_floor() {
+    // Floor 0.25 below the tip, walls 0.55 from the side.
+    let grid = trench();
+    let segment = pass(3, 0.0, 1.2);
+    assert!(touches(grid.as_ref(), &segment, &flat(1.0), 0.3));
+    assert!(!touches(grid.as_ref(), &segment, &flat(1.0), 0.2));
+    assert!(!touches(grid.as_ref(), &segment, &flat(1.0), 0.0));
+}
+
+#[test]
+fn margin_reaches_the_wall() {
+    // Wall 1.05 - 0.9 = 0.15 from the side, floor 0.55 below the tip.
+    let grid = trench();
+    for y in [0.4, -0.4] {
+        let segment = pass(3, y, 1.5);
+        assert!(touches(grid.as_ref(), &segment, &flat(1.0), 0.2), "y {y}");
+        assert!(!touches(grid.as_ref(), &segment, &flat(1.0), 0.1), "y {y}");
+        assert!(!touches(grid.as_ref(), &segment, &flat(1.0), 0.0), "y {y}");
+    }
+}
+
+#[test]
+fn margin_reaches_below_a_tip_above_the_stock() {
+    // The top voxel centers are at 1.95, 0.35 below the tip.
+    let grid = short_block();
+    let segment = pass(1, 0.05, 2.3);
+    assert!(touches(grid.as_ref(), &segment, &flat(1.0), 0.4));
+    assert!(!touches(grid.as_ref(), &segment, &flat(1.0), 0.3));
+}
+
+#[test]
+fn never_material_voxels_are_not_touched() {
+    // In the corner of the bounding box, outside the rod of radius 4.
+    let grid = rod(8.0, 8.0, 0.2);
+    let segment = line(1, [2.0, 3.6, 3.2], [6.0, 3.6, 3.2]);
+    assert!(!touches(grid.as_ref(), &segment, &flat(0.6), 0.0));
+}
+
+#[test]
+fn a_segment_outside_the_grid_touches_nothing() {
+    let grid = block(0.2);
+    for tip in [[20.0, 0.0, 0.0], [4.0, -20.0, 0.0], [1e12, 1e12, 1e12]] {
+        let segment = line(1, tip, [tip[0] + 1.0, tip[1], tip[2]]);
+        assert!(!touches(grid.as_ref(), &segment, &flat(2.0), 0.5), "{tip:?}");
+    }
+}
+
+#[test]
+fn touches_follows_a_curved_segment() {
+    // A rod of radius 4, tip at radius 4.3 through a quarter turn.
+    let pose = |t: f64| on_table(4.0, 0.0, 4.3, 90.0 * t);
+    let grid = rod(8.0, 8.0, 0.2);
+    for segment in (Motion { pose, count: 7, length: 6.8 }).segments() {
+        assert!(!touches(grid.as_ref(), &segment, &flat(1.0), 0.1));
+        assert!(touches(grid.as_ref(), &segment, &flat(1.0), 0.6));
+    }
+}
+
+#[test]
+fn touches_changes_nothing() {
+    let grid = trench();
+    let before = values(grid.as_ref());
+    for margin in [0.0, 0.5] {
+        touches(grid.as_ref(), &pass(1, 0.5, 0.0), &flat(2.0), margin);
+    }
+    assert_eq!(values(grid.as_ref()), before);
+}
