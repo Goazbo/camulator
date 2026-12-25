@@ -605,3 +605,65 @@ fn turn_length_feed_without_rotation_is_length_over_feed_and_axis_limits_hold() 
     // A at 3600 degrees/min
     assert_minutes(&m, HOME, axes(0.0, 0.0, 0.0, 360.0, 0.0), 0.0, Some(1e6), 0.1);
 }
+
+// feed_distance: what F applies to
+
+#[track_caller]
+fn assert_distance(m: &Machine, from: Axes, to: Axes, path_mm: f64, expected: f64) {
+    let got = m.feed_distance(&from, &to, path_mm);
+    assert!((got - expected).abs() < EPS, "got {got}, expected {expected}");
+}
+
+#[test]
+fn feed_distance_follows_the_feed_rule() {
+    let to = axes(30.0, 0.0, 0.0, 40.0, 0.0);
+    assert_distance(&with_rule(FeedRule::XyzOnly), HOME, to, 30.0, 30.0);
+    // sqrt(30^2 + 40^2)
+    assert_distance(&with_rule(FeedRule::DegreesAsMm), HOME, to, 30.0, 50.0);
+}
+
+#[test]
+fn feed_distance_of_a_rotary_only_move_is_the_combined_angle() {
+    for rule in RULES {
+        let to = axes(0.0, 0.0, 0.0, -30.0, 40.0);
+        assert_distance(&with_rule(rule), HOME, to, 0.0, 50.0);
+    }
+}
+
+#[test]
+fn feed_distance_of_an_arc_is_its_path() {
+    for rule in RULES {
+        assert_distance(&with_rule(rule), HOME, HOME, 20.0 * PI, 20.0 * PI);
+    }
+}
+
+#[test]
+fn feed_distance_under_turn_length_uses_the_radius_at_the_end() {
+    let m = with_rule(TURN_LENGTH);
+    // r = 10 at the end, 0 at the start: P = 20 pi + 30.
+    let to = axes(10.0, 6.0, 8.0, 90.0, 0.0);
+    assert_distance(&m, HOME, to, 10.0, (20.0 * PI + 30.0) / 4.0);
+    // The path is longer than the turn.
+    let to = axes(50.0, 6.0, 8.0, 90.0, 0.0);
+    assert_distance(&m, HOME, to, 50.0, 50.0);
+}
+
+#[test]
+fn feed_distance_of_a_rotary_only_turn_length_move_counts_at_most_the_degrees() {
+    let m = with_rule(TURN_LENGTH);
+    let turn = |z: f64| (axes(0.0, 0.0, z, 0.0, 0.0), axes(0.0, 0.0, z, 180.0, 0.0));
+    let (from, to) = turn(10.0);
+    assert_distance(&m, from, to, 0.0, (20.0 * PI + 30.0) / 2.0);
+    // P = 120 pi + 30 is over the cap of 360.
+    let (from, to) = turn(60.0);
+    assert_distance(&m, from, to, 0.0, 180.0);
+}
+
+#[test]
+fn feed_distance_ignores_the_axis_limits_and_nothing_has_none() {
+    for rule in RULES {
+        assert_distance(&with_rule(rule), HOME, axes(100.0, 0.0, 0.0, 0.0, 0.0), 100.0, 100.0);
+        assert_distance(&with_rule(rule), HOME, HOME, 0.0, 0.0);
+    }
+    assert_distance(&with_rule(TURN_LENGTH), HOME, HOME, 0.0, 0.0);
+}

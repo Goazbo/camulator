@@ -761,6 +761,7 @@ fn state_before_any_command_is_the_default() {
         absolute: true,
         inches: false,
         feed: None,
+        written_feed: None,
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
@@ -778,6 +779,7 @@ fn state_after_each_line_records_every_field() {
         absolute: false,
         inches: false,
         feed: Some(200.0),
+        written_feed: Some(200.0),
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
@@ -1315,4 +1317,70 @@ fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
     // 360 in/min = 9144 mm/min
     assert_close(&[p.moves[1].feed.unwrap()], &[9144.0]);
     assert_close(&[p.lines[1].state_after.feed.unwrap()], &[9144.0]);
+}
+
+// ---------------------------------------------------------------- what a move line says itself
+
+/// The stated axes of the last move, as letters.
+fn stated(text: &str) -> String {
+    let p = run(text);
+    let flags = last_move(&p).stated;
+    "XYZABC".chars().zip(flags).filter(|(_, stated)| *stated).map(|(letter, _)| letter).collect()
+}
+
+#[test]
+fn stated_lists_the_axis_words_of_a_g90_line_changed_or_not() {
+    assert_eq!(stated("G0 X10\n"), "X");
+    assert_eq!(stated("G0 X0 Y0 Z0\n"), "XYZ");
+    assert_eq!(stated("G0 X1\nG1 A0 C5 F10\n"), "AC");
+    assert_eq!(stated("F10\nG2 X10 I5\n"), "X");
+    // A full circle without axis words states nothing.
+    assert_eq!(stated("G0 X1 Y1\nF10\nG2 I5\n"), "");
+}
+
+#[test]
+fn nothing_is_stated_in_g91() {
+    assert_eq!(stated("G91\nG0 X10 Y0\n"), "");
+    assert_eq!(stated("G0 G91 X10\n"), "");
+    assert_eq!(stated("G91\nG90 G0 X10\n"), "X");
+}
+
+#[test]
+fn states_motion_tells_a_line_with_its_own_g_code_from_a_bare_one() {
+    let p = run("G0 X1\nX2\nG1 X3 F10\nX4\nN5 G01 X5\nG90 X6\n");
+    let stated: Vec<bool> = p.moves.iter().map(|m| m.states_motion).collect();
+    assert_eq!(stated, [true, false, true, false, true, false]);
+}
+
+#[test]
+fn a_bare_arc_line_does_not_state_its_motion() {
+    let p = run("F10\nG2 I5\nI5\n");
+    assert!(p.moves[0].states_motion);
+    assert!(!p.moves[1].states_motion);
+}
+
+#[test]
+fn a_g_code_on_an_earlier_mode_line_is_not_the_moves_own() {
+    let p = run("G1 F10\nX5\n");
+    assert!(!p.moves[0].states_motion);
+}
+
+/// (feed, written_feed) after the last line.
+fn feeds(text: &str) -> (Option<f64>, Option<f64>) {
+    let p = run(text);
+    (state(&p).feed, state(&p).written_feed)
+}
+
+#[test]
+fn written_feed_is_the_f_number_as_written() {
+    assert_eq!(feeds("G0 X1\n"), (None, None));
+    assert_eq!(feeds("F600\n"), (Some(600.0), Some(600.0)));
+    assert_eq!(feeds("G20\nF10\n"), (Some(254.0), Some(10.0)));
+    assert_eq!(feeds("G20 F10\n"), (Some(254.0), Some(10.0)));
+}
+
+#[test]
+fn a_unit_change_leaves_the_written_feed() {
+    assert_eq!(feeds("F600\nG20\n"), (Some(600.0), Some(600.0)));
+    assert_eq!(feeds("G20\nF10\nG21\n"), (Some(254.0), Some(10.0)));
 }

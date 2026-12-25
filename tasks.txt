@@ -89,7 +89,8 @@ PHASE 3 - FIRST USABLE VERSION
          external one within about a voxel. needs 1.5, 1.6
 [ ] 3.3  Measure speed and memory at 0.1 mm voxels; fix the slow parts.
 [ ] 3.4  Confirm the Z1 Pro profile on the machine: F rule, speed limits,
-         A direction, straight G0, what M6 does. (user)
+         A direction, straight G0, what M6 does, and whether the F formula
+         measures the radius from the G92 zero or the machine's. (user)
 [ ] 3.5  Large real files from Kiri:Moto, DeskProto and Makera Studio. (user
          supplies them)
 [ ] 3.6  Air-run an optimized 4 axis file well above the stock. (user)
@@ -116,6 +117,7 @@ needs 4.1
 
 LATER
 
+[ ] Tell the user which air was left because the position was not certain
 [ ] G93
 [ ] Skip relinks that are not faster
 [ ] Lower the feed at high load

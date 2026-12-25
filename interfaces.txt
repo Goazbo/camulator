@@ -168,8 +168,8 @@ impl Machine {
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<f64>) -> f64;
-    /// The distance F applies to, in mm, or in degrees when only rotary axes
-    /// move. Ignores the axis limits.
+    /// What F divides to give the time, in the unit of the feed rule. Ignores
+    /// the axis limits.
     pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64;
     /// Z in program coordinates that is `clearance` above the stock, using the
     /// largest radius when the program turns a rotary axis.
@@ -207,6 +207,8 @@ pub struct Move {
     pub tool: u32,
     /// Axes the line states in G90. Their position is certain afterwards.
     pub stated: [bool; 6],
+    /// Axes whose position was certain when the move started, see section 6.1.
+    pub certain: [bool; 6],
     /// Whether the line has its own G0-G3, or relies on the one in effect.
     pub states_motion: bool,
 }

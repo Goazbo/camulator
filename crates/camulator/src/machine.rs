@@ -167,9 +167,24 @@ impl Machine {
             Some(feed) => feed,
             None => return fastest,
         };
-        let degrees = self.rotary.iter().map(|axis| travel(axis.index)).fold(0.0, f64::hypot);
+        let distance = self.feed_distance(from, to, path_mm);
+        if distance == 0.0 {
+            fastest
+        } else {
+            fastest.max(distance / feed)
+        }
+    }
+
+    /// The distance F applies to, in mm, or in degrees when only rotary axes
+    /// move. Ignores the axis limits.
+    pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64 {
+        let degrees = self
+            .rotary
+            .iter()
+            .map(|axis| (to[axis.index] - from[axis.index]).abs())
+            .fold(0.0, f64::hypot);
         let rotary_only = path_mm == 0.0;
-        let distance = match self.feed_rule {
+        match self.feed_rule {
             FeedRule::XyzOnly | FeedRule::DegreesAsMm if rotary_only => degrees,
             FeedRule::XyzOnly => path_mm,
             FeedRule::DegreesAsMm => path_mm.hypot(degrees),
@@ -182,11 +197,6 @@ impl Machine {
                     path_mm.max(degrees * turn / 360.0)
                 }
             }
-        };
-        if distance == 0.0 {
-            fastest
-        } else {
-            fastest.max(distance / feed)
         }
     }
 

@@ -32,6 +32,10 @@ pub struct Move {
     pub feed: Option<f64>,
     /// T number in the spindle.
     pub tool: u32,
+    /// Axes the line states in G90. Their position is certain afterwards.
+    pub stated: [bool; 6],
+    /// Whether the line has its own G0-G3, or relies on the one in effect.
+    pub states_motion: bool,
 }
 
 /// What the controller remembers at a point in the program. The emitter
@@ -46,6 +50,9 @@ pub struct ControllerState {
     pub inches: bool,
     /// Always mm/min, also when the file is in inches.
     pub feed: Option<f64>,
+    /// The F number as written, for moves where it means degrees/min. It was
+    /// written in inches when it differs from `feed`.
+    pub written_feed: Option<f64>,
     /// Set by T. Not in the spindle until M6.
     pub selected_tool: u32,
     /// Set by M6.
@@ -577,8 +584,6 @@ fn without_bom(line: &str) -> &str {
 
 struct Interpreter {
     state: ControllerState,
-    /// The last F number as written, for moves where it means degrees/min.
-    written_feed: Option<f64>,
     mentioned: [bool; 6],
     drop_turns: Option<DropTurns>,
     ended: bool,
@@ -594,12 +599,12 @@ impl Interpreter {
                 absolute: true,
                 inches: false,
                 feed: None,
+                written_feed: None,
                 selected_tool: 0,
                 loaded_tool: 0,
                 position: start.map(Some),
                 shift: [0.0; 6],
             },
-            written_feed: None,
             mentioned,
             drop_turns,
             ended: false,
@@ -704,7 +709,7 @@ impl Interpreter {
         state.absolute = block.absolute.unwrap_or(state.absolute);
         state.plane = block.plane.unwrap_or(state.plane);
         if let Some(feed) = block.feed {
-            self.written_feed = Some(feed);
+            state.written_feed = Some(feed);
             state.feed = Some(if state.inches {
                 feed * MM_PER_INCH
             } else {
@@ -845,6 +850,8 @@ impl Interpreter {
             end,
             feed,
             tool: self.state.loaded_tool,
+            stated: block.axes.map(|word| self.state.absolute && word.is_some()),
+            states_motion: block.motion.is_some(),
         });
         self.state.position = target;
         Ok(Some(id))
@@ -858,7 +865,7 @@ impl Interpreter {
     ) -> std::result::Result<f64, String> {
         let only_rotary = motion == Motion::Linear && start[..3] == end[..3] && start != end;
         let feed = if only_rotary {
-            self.written_feed
+            self.state.written_feed
         } else {
             self.state.feed
         };

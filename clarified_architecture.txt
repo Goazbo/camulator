@@ -330,6 +330,13 @@ speed. A barrier in between, such as M8, or a move that is a barrier itself,
 changes nothing about this. If giving back reaches a G0, it stops there.
 [ASSUMED] default: 1 mm.
 
+New lines are absolute, so they are only right if the machine is where the
+program is assumed to be. An axis is certain once a line has stated it in G90,
+and no longer after M6, G28, G30 or G53, which may move the machine. A run is
+left as it is unless, at the start of its first move, every axis that its moves
+change is certain, and for a relink Z as well. Normally the first positioning
+lines take care of this.
+
 The edit goes from the start of the run's first segment to the end of its last.
 For the view, a line only partly covered by an edit is Split, a fully covered
 one MadeRapid or Deleted, and every other line Kept.
@@ -389,11 +396,13 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     and also every axis that a replaced line states in G90, even if unchanged:
     it may be the only line that brings the real machine there. In a relink, X,
     Y and rotary axes go on the travel line, and a stated Z means the line up to
-    clear_z is always written.
+    clear_z is always written. For a line that is split without a relink, the
+    first new line has them.
     Every new motion line has its G code. F is written only when it changes.
   - A split arc keeps its center and direction and is written with I J K. A
-    piece whose start and end would round to the same point, which would mean a
-    full circle, is written as G1.
+    tiny piece whose start and end round to the same point in the arc's plane
+    would be read as a full circle, so it is written as G1. A piece that is
+    nearly a full circle also has such ends, and stays an arc.
   - A kept piece of a split move moves at the speed it had. Under a feed rule
     where the piece's share of the feed distance is not its share of the move
     (turn length, with a changing radius), its F is scaled by the ratio, when

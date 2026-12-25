@@ -1,0 +1,1722 @@
+//! Tests for the emit module, written from clarified_architecture.txt section
+//! 6.3 and interfaces.txt. Plans are made by hand.
+//!
+//! The main check, `check`, is semantic: the output is parsed again and its
+//! moves and controller states are compared with what the original program and
+//! the plan require, within output rounding. A few exact texts pin the format:
+//! words separated by one space, in the order G, axes, F, and "0.5" not ".5".
+//! A kept line may gain a G2 or G3 in front of its words, and nothing else.
+
+use std::path::Path;
+
+use camulator::emit::emit;
+use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
+use camulator::geom::Axes;
+use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::optimize::{Cursor, Edit, Plan, Replacement};
+
+const ZERO: Axes = [0.0; 6];
+/// Coordinates may be off by the output rounding, also after many relative
+/// moves.
+const NEAR: f64 = 0.003;
+const PLUNGE_FEED: f64 = 150.0;
+
+// ---------------------------------------------------------------- fixtures
+
+fn table(index: usize) -> RotaryAxis {
+    RotaryAxis {
+        index,
+        direction: [1.0, 0.0, 0.0],
+        center: [0.0; 3],
+        reversed: false,
+        carries: Carries::Table,
+    }
+}
+
+fn machine() -> Machine {
+    Machine {
+        name: "test".into(),
+        notes: String::new(),
+        rotary: vec![table(3)],
+        max_rate: [3000.0, 3000.0, 1000.0, 3600.0, 3600.0, 3600.0],
+        feed_rule: FeedRule::DegreesAsMm,
+        rapid_is_straight: true,
+        decimals: 3,
+        dialect: Dialect::default(),
+    }
+}
+
+fn limited(limit: Option<usize>) -> Machine {
+    let mut machine = machine();
+    machine.rotary = vec![table(3), table(4), table(5)];
+    machine.dialect.max_line_length = limit;
+    machine
+}
+
+fn program_on(text: &str, machine: &Machine) -> Program {
+    parse(text, ZERO, &machine.dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+}
+
+fn program(text: &str) -> Program {
+    program_on(text, &machine())
+}
+
+fn edit(from: (u32, f64), to: (u32, f64), replacement: Replacement) -> Edit {
+    Edit {
+        from: Cursor {
+            move_id: from.0,
+            t: from.1,
+        },
+        to: Cursor {
+            move_id: to.0,
+            t: to.1,
+        },
+        replacement,
+    }
+}
+
+fn rapid(from: (u32, f64), to: (u32, f64)) -> Edit {
+    edit(from, to, Replacement::Rapid)
+}
+
+fn relink_at(from: (u32, f64), to: (u32, f64), clear_z: f64, plunge_from_z: f64) -> Edit {
+    let replacement = Replacement::Relink {
+        clear_z,
+        plunge_from_z,
+        plunge_feed: PLUNGE_FEED,
+    };
+    edit(from, to, replacement)
+}
+
+/// A relink with the heights the planner would choose: clear_z 10 or the higher
+/// end of the run, and a 1 mm plunge unless the run ends with a G0.
+fn relink(text: &str, from: (u32, f64), to: (u32, f64)) -> Edit {
+    let program = program(text);
+    let start = program.moves[from.0 as usize].at(from.1);
+    let last = &program.moves[to.0 as usize];
+    let end = last.at(to.1);
+    let clear = 10.0_f64.max(start[2]).max(end[2]);
+    let plunge = if last.motion == Motion::Rapid && to.1 == 1.0 {
+        end[2]
+    } else {
+        clear.min(end[2] + 1.0)
+    };
+    relink_at(from, to, clear, plunge)
+}
+
+fn emitted_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
+    let program = program_on(text, machine);
+    let plan = Plan {
+        edits: edits.to_vec(),
+    };
+    emit(&program, &plan, machine).unwrap_or_else(|e| panic!("{e} for {text:?}"))
+}
+
+fn emitted(text: &str, edits: &[Edit]) -> String {
+    emitted_on(text, edits, &machine())
+}
+
+// ---------------------------------------------------------------- the semantic check
+
+#[derive(Debug)]
+struct Want {
+    motion: Motion,
+    start: Axes,
+    end: Axes,
+    feed: Option<f64>,
+    /// Also right, for a piece whose speed is about 1% off.
+    or_feed: Option<f64>,
+    tool: u32,
+}
+
+impl Want {
+    fn of(m: &Move) -> Want {
+        Want::piece(m, 0.0, 1.0)
+    }
+
+    /// The part of a move from a to b.
+    fn piece(m: &Move, a: f64, b: f64) -> Want {
+        let motion = match m.motion {
+            Motion::Arc {
+                plane,
+                center,
+                sweep,
+            } => Motion::Arc {
+                plane,
+                center,
+                sweep: sweep * (b - a),
+            },
+            other => other,
+        };
+        Want {
+            motion,
+            start: m.at(a),
+            end: m.at(b),
+            feed: m.feed,
+            or_feed: m.feed,
+            tool: m.tool,
+        }
+    }
+
+    /// A kept part of a split move, with the F that keeps its speed.
+    fn kept(m: &Move, a: f64, b: f64, machine: &Machine) -> Want {
+        let mut want = Want::piece(m, a, b);
+        let whole = machine.feed_distance(&m.start, &m.end, m.path_mm()) * (b - a);
+        if let (Some(feed), true) = (m.feed, whole > 0.0) {
+            let path = m.path_mm() * (b - a);
+            let ratio = machine.feed_distance(&want.start, &want.end, path) / whole;
+            let off = (ratio - 1.0).abs();
+            if off > 0.0099 {
+                want.feed = Some(feed * ratio);
+                want.or_feed = want.feed;
+            }
+            if off < 0.0101 {
+                want.or_feed = m.feed;
+            }
+        }
+        want
+    }
+
+    /// Too small to matter: it goes nowhere after rounding.
+    fn is_nothing(&self) -> bool {
+        let still = (0..6).all(|i| (self.end[i] - self.start[i]).abs() < NEAR);
+        match self.motion {
+            Motion::Arc { sweep, .. } => still && sweep.abs() < 1.0,
+            _ => still,
+        }
+    }
+}
+
+/// The moves of the output, as the original program and the plan require.
+fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
+    let mut want = Vec::new();
+    for m in &program.moves {
+        let mut done = 0.0;
+        for e in edits
+            .iter()
+            .filter(|e| e.from.move_id <= m.id && m.id <= e.to.move_id)
+        {
+            let a = if e.from.move_id == m.id { e.from.t } else { 0.0 };
+            let b = if e.to.move_id == m.id { e.to.t } else { 1.0 };
+            if a > done {
+                want.push(Want::kept(m, done, a, machine));
+            }
+            done = b;
+            if e.to.move_id != m.id {
+                continue;
+            }
+            let start = program.moves[e.from.move_id as usize].at(e.from.t);
+            let end = m.at(e.to.t);
+            let mut step = |motion, start, end, feed| {
+                want.push(Want {
+                    motion,
+                    start,
+                    end,
+                    feed,
+                    or_feed: feed,
+                    tool: m.tool,
+                })
+            };
+            match e.replacement {
+                Replacement::Rapid => step(Motion::Rapid, start, end, None),
+                Replacement::Relink {
+                    clear_z,
+                    plunge_from_z,
+                    plunge_feed,
+                } => {
+                    let mut up = start;
+                    up[2] = clear_z;
+                    let mut over = end;
+                    over[2] = clear_z;
+                    let mut down = end;
+                    down[2] = plunge_from_z;
+                    step(Motion::Rapid, start, up, None);
+                    step(Motion::Rapid, up, over, None);
+                    step(Motion::Rapid, over, down, None);
+                    step(Motion::Linear, down, end, Some(plunge_feed));
+                }
+            }
+        }
+        if done == 0.0 {
+            want.push(Want::of(m));
+        } else if done < 1.0 {
+            want.push(Want::kept(m, done, 1.0, machine));
+        }
+    }
+    want.retain(|w| !w.is_nothing());
+    want
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < NEAR
+}
+
+fn near_axes(a: &Axes, b: &Axes) -> bool {
+    (0..6).all(|i| near(a[i], b[i]))
+}
+
+fn near_feed(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.01,
+        (a, b) => a == b,
+    }
+}
+
+fn same_motion(want: &Want, got: Motion) -> bool {
+    match (want.motion, got) {
+        // Ends that round to one point: written as G1.
+        (Motion::Arc { sweep, .. }, Motion::Linear) if sweep.abs() < 1.0 => {
+            (0..3).filter(|&i| near(want.start[i], want.end[i])).count() >= 2
+        }
+        (
+            Motion::Arc {
+                plane: p1,
+                center: c1,
+                sweep: s1,
+            },
+            Motion::Arc {
+                plane: p2,
+                center: c2,
+                sweep: s2,
+            },
+        ) => {
+            // The third coordinate of the center is just the start's level.
+            let normal = match p1 {
+                camulator::gcode::Plane::XY => 2,
+                camulator::gcode::Plane::ZX => 1,
+                camulator::gcode::Plane::YZ => 0,
+            };
+            p1 == p2
+                && (0..3).all(|i| i == normal || near(c1[i], c2[i]))
+                && (s1 - s2).abs() < 0.2
+        }
+        (a, b) => a == b,
+    }
+}
+
+fn same_position(a: &[Option<f64>; 6], b: &[Option<f64>; 6]) -> bool {
+    a.iter().zip(b).all(|pair| match pair {
+        (Some(a), Some(b)) => near(*a, *b),
+        (a, b) => a == b,
+    })
+}
+
+/// What the output controller remembers differently, if anything.
+fn state_difference(want: &ControllerState, got: &ControllerState) -> Option<String> {
+    let same = want.motion == got.motion
+        && want.plane == got.plane
+        && want.absolute == got.absolute
+        && want.inches == got.inches
+        && near_feed(want.feed, got.feed)
+        && near_feed(want.written_feed, got.written_feed)
+        && want.loaded_tool == got.loaded_tool
+        && want.selected_tool == got.selected_tool
+        && near_axes(&want.shift, &got.shift)
+        && same_position(&want.position, &got.position);
+    (!same).then(|| format!("wanted state {want:?}\ngot {got:?}"))
+}
+
+/// The line numbers each edit replaces.
+fn touched(program: &Program, edits: &[Edit]) -> Vec<bool> {
+    let mut touched = vec![false; program.lines.len()];
+    for e in edits {
+        let first = program.moves[e.from.move_id as usize].line as usize;
+        let last = program.moves[e.to.move_id as usize].line as usize;
+        touched[first..=last].iter_mut().for_each(|t| *t = true);
+    }
+    touched
+}
+
+/// The line with a G2 or G3 in front of its words, after a line number. Only a
+/// move line that relies on an arc mode may look like this.
+fn with_arc_code(program: &Program, line: &Line) -> Vec<String> {
+    let LineContent::Move { id, .. } = line.content else {
+        return Vec::new();
+    };
+    let code = match line.state_after.motion {
+        Some(code @ (2 | 3)) if !program.moves[id as usize].states_motion => code,
+        _ => return Vec::new(),
+    };
+    let text = &line.text;
+    let mut at = 0;
+    if text.starts_with('N') || text.starts_with('n') {
+        at = 1 + text[1..].len() - text[1..].trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        at = text.len() - text[at..].trim_start().len();
+    }
+    let (number, words) = text.split_at(at);
+    vec![
+        format!("{number}G{code} {words}"),
+        format!("{number}G{code}{words}"),
+    ]
+}
+
+fn is_kept_as(program: &Program, line: &Line, out: &str) -> bool {
+    line.text == out || with_arc_code(program, line).iter().any(|l| l == out)
+}
+
+/// A non-move line may see another motion mode than G2 or G3: that is only
+/// restored on the next line that relies on it.
+fn kept_state_difference(line: &Line, got: &ControllerState) -> Option<String> {
+    let mut want = line.state_after.clone();
+    let is_move = matches!(line.content, LineContent::Move { .. });
+    if !is_move && matches!(want.motion, Some(2 | 3)) {
+        want.motion = got.motion;
+    }
+    state_difference(&want, got)
+}
+
+/// Format rules for every line that is not in the input.
+fn assert_new_lines_are_well_formed(text: &str, out: &str, machine: &Machine) {
+    let old: Vec<&str> = text.split_inclusive('\n').collect();
+    let before = program_on(text, machine);
+    let coded: Vec<String> = before
+        .lines
+        .iter()
+        .flat_map(|l| with_arc_code(&before, l))
+        .collect();
+    for line in out.split_inclusive('\n') {
+        if old.contains(&line) {
+            continue;
+        }
+        let body = line.trim_end_matches(&['\r', '\n'][..]);
+        if coded.iter().any(|l| l == line) {
+            // An old line with a code in front: only its length is new.
+            if let Some(limit) = machine.dialect.max_line_length {
+                assert!(body.len() <= limit, "{} characters: {body:?}", body.len());
+            }
+            continue;
+        }
+        let arc = body.split(['G']).skip(1).any(|rest| {
+            let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            matches!(digits.as_str(), "2" | "3" | "02" | "03")
+        });
+        let goes = body.contains(['X', 'Y', 'Z', 'I', 'J', 'K', 'R']);
+        assert!(!arc || goes, "a bare arc code: {body:?}");
+        assert!(body.is_ascii(), "not ASCII: {body:?}");
+        assert!(!body.starts_with('N'), "line number: {body:?}");
+        if let Some(limit) = machine.dialect.max_line_length {
+            assert!(body.len() <= limit, "{} characters: {body:?}", body.len());
+        }
+        if body.starts_with('(') || body.starts_with(';') {
+            continue;
+        }
+        for (at, c) in body.char_indices() {
+            if !c.is_ascii_alphabetic() {
+                continue;
+            }
+            let number: String = body[at + 1..]
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-' || *c == '+')
+                .collect();
+            if number.contains('.') {
+                assert!(
+                    !number.ends_with('0') && !number.ends_with('.'),
+                    "trailing zero in {body:?}"
+                );
+            }
+            let negative_zero = number.starts_with('-') && number.parse::<f64>() == Ok(0.0);
+            assert!(!negative_zero, "-0 in {body:?}");
+        }
+    }
+}
+
+/// Parses the output and compares it with the original and the plan.
+#[track_caller]
+fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
+    let before = program_on(text, machine);
+    let out = emitted_on(text, edits, machine);
+    let after = parse(&out, ZERO, &machine.dialect)
+        .unwrap_or_else(|e| panic!("output does not parse: {e}\n{out}"));
+    let context = |what: &str| format!("{what}\ninput:\n{text}\noutput:\n{out}\nedits: {edits:?}");
+
+    let want = wanted(&before, edits, machine);
+    let got: Vec<Want> = after
+        .moves
+        .iter()
+        .map(Want::of)
+        .filter(|w| !w.is_nothing())
+        .collect();
+    for (i, (w, g)) in want.iter().zip(&got).enumerate() {
+        let same = same_motion(w, g.motion)
+            && near_axes(&w.start, &g.start)
+            && near_axes(&w.end, &g.end)
+            && (near_feed(w.feed, g.feed) || near_feed(w.or_feed, g.feed))
+            && w.tool == g.tool;
+        assert!(
+            same,
+            "{}",
+            context(&format!("move {i}: wanted {w:?}\ngot {g:?}"))
+        );
+    }
+    assert_eq!(want.len(), got.len(), "{}", context("number of moves"));
+
+    // Lines outside every edit are there unchanged, and mean what they meant.
+    let touched = touched(&before, edits);
+    let lines: Vec<&str> = after.lines.iter().map(|l| l.text.as_str()).collect();
+    let mut cursor = 0;
+    let mut i = 0;
+    while i < before.lines.len() {
+        if touched[i] {
+            i += 1;
+            continue;
+        }
+        let end = (i..before.lines.len())
+            .find(|&j| touched[j])
+            .unwrap_or(before.lines.len());
+        let block = &before.lines[i..end];
+        let fits = |at: &usize| {
+            *at + block.len() <= lines.len()
+                && block
+                    .iter()
+                    .zip(&lines[*at..])
+                    .all(|(line, out)| is_kept_as(&before, line, out))
+        };
+        let found = if i == 0 {
+            Some(0).filter(fits)
+        } else if end == before.lines.len() {
+            lines
+                .len()
+                .checked_sub(block.len())
+                .filter(|&at| at >= cursor)
+                .filter(fits)
+        } else {
+            // A new line may read like a kept one, such as "G90": prefer the
+            // place where the states agree.
+            let means_the_same = |at: &usize| {
+                block.iter().enumerate().all(|(k, line)| {
+                    kept_state_difference(line, &after.lines[at + k].state_after).is_none()
+                })
+            };
+            let places = || (cursor..lines.len()).filter(fits);
+            places().find(means_the_same).or_else(|| places().next())
+        };
+        let at = found.unwrap_or_else(|| {
+            panic!("{}", context(&format!("kept lines {i}..{end} are missing")))
+        });
+        for (k, line) in before.lines[i..end].iter().enumerate() {
+            if let Some(difference) = kept_state_difference(line, &after.lines[at + k].state_after) {
+                let place = format!("{difference}\nafter input line {}", i + k + 1);
+                panic!("{}", context(&place));
+            }
+        }
+        cursor = at + block.len();
+        i = end;
+    }
+    if let (Some(a), Some(b)) = (before.lines.last(), after.lines.last()) {
+        // With no later move to carry it, G2 or G3 is not restored.
+        let mut want = a.state_after.clone();
+        if matches!(want.motion, Some(2 | 3)) {
+            want.motion = b.state_after.motion;
+        }
+        if let Some(difference) = state_difference(&want, &b.state_after) {
+            panic!("{}", context(&format!("{difference}\nat the end")));
+        }
+    }
+
+    // Comments and mode-only lines inside an edit stay, in order.
+    let mut from = 0;
+    for (i, line) in before.lines.iter().enumerate() {
+        let stays = matches!(line.content, LineContent::Passive | LineContent::ModeOnly);
+        if touched[i] && stays {
+            let at = (from..lines.len()).find(|&at| lines[at] == line.text);
+            let at = at.unwrap_or_else(|| {
+                panic!("{}", context(&format!("line {} is lost", i + 1)))
+            });
+            from = at + 1;
+        }
+    }
+
+    assert_new_lines_are_well_formed(text, &out, machine);
+    out
+}
+
+#[track_caller]
+fn check(text: &str, edits: &[Edit]) -> String {
+    check_on(text, edits, &machine())
+}
+
+// ---------------------------------------------------------------- empty plan
+
+#[test]
+fn an_empty_plan_returns_the_input() {
+    for text in [
+        "",
+        "\n",
+        "G1 X10 F600\n",
+        "G1 X10 F600",
+        "G1 X10 F600\r\nG0  x1.500 Y-0\r\n",
+        "G1 X10 F600\r\nX20\nX30",
+        "(tête, Ø6 — 切削)\nN10 G01 X010.000 F600 ; å\n",
+        "\u{feff}G0 X1\n",
+        "G20\nG91\nG1 X1 F10\nM2\nnot gcode at all (\n",
+    ] {
+        assert_eq!(emitted(text, &[]), text);
+    }
+}
+
+#[test]
+fn an_empty_plan_does_not_shorten_long_lines() {
+    let text = "G0 X-100.000000 Y-100.000000 Z-100.000000 A-3600.000000 (long)\n";
+    assert_eq!(emitted_on(text, &[], &limited(Some(8))), text);
+}
+
+#[test]
+fn an_empty_plan_returns_every_test_data_file() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return;
+    };
+    let mut machine = machine();
+    machine.dialect = Dialect {
+        drop_turns: Some("G92.4 A0 S0".into()),
+        max_line_length: Some(63),
+    };
+    for entry in entries {
+        let path = entry.unwrap().path();
+        let gcode = path
+            .extension()
+            .map_or(false, |e| e == "nc" || e == "ngc" || e == "gcode");
+        if gcode {
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                emitted_on(&text, &[], &machine) == text,
+                "{} changed",
+                path.display()
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------- exact text
+
+#[test]
+fn a_rapid_in_the_middle_of_a_line() {
+    let out = emitted("G1 X10 F600\n", &[rapid((0, 0.25), (0, 0.75))]);
+    assert_eq!(out, "G1 X2.5 F600\nG0 X7.5\nG1 X10\n");
+}
+
+#[test]
+fn f_is_not_written_when_it_does_not_change() {
+    let out = emitted("F600\nG1 X10\n", &[rapid((0, 0.25), (0, 0.75))]);
+    assert_eq!(out, "F600\nG1 X2.5\nG0 X7.5\nG1 X10\n");
+}
+
+#[test]
+fn coordinates_are_written_with_the_g92_shift() {
+    // True X goes 10 to 20 and is called 0 to 10.
+    let out = emitted(
+        "G0 X10\nG92 X0\nG1 X10 F600\n",
+        &[rapid((1, 0.25), (1, 0.75))],
+    );
+    assert_eq!(out, "G0 X10\nG92 X0\nG1 X2.5 F600\nG0 X7.5\nG1 X10\n");
+}
+
+#[test]
+fn inch_files_get_two_more_decimals() {
+    let out = emitted("G20\nG1 X1 F10\n", &[rapid((0, 1.0 / 3.0), (0, 2.0 / 3.0))]);
+    assert_eq!(out, "G20\nG1 X0.33333 F10\nG0 X0.66667\nG1 X1\n");
+}
+
+#[test]
+fn mm_files_are_rounded_to_the_machine_decimals() {
+    let text = "G1 X10 F600\n";
+    let edits = [rapid((0, 1.0 / 3.0), (0, 2.0 / 3.0))];
+    assert_eq!(
+        emitted(text, &edits),
+        "G1 X3.333 F600\nG0 X6.667\nG1 X10\n"
+    );
+    let four = Machine {
+        decimals: 4,
+        ..machine()
+    };
+    assert_eq!(
+        emitted_on(text, &edits, &four),
+        "G1 X3.3333 F600\nG0 X6.6667\nG1 X10\n"
+    );
+}
+
+#[test]
+fn a_relink_with_the_feed_restored() {
+    let text = "G0 Z5\nG1 Z0 F100\nG1 X20 F600\nG1 X30\n";
+    let out = emitted(text, &[relink_at((2, 0.0), (2, 1.0), 10.0, 1.0)]);
+    assert_eq!(
+        out,
+        "G0 Z5\nG1 Z0 F100\nG0 Z10\nG0 X20\nG0 Z1\nG1 Z0 F150\nF600\nG1 X30\n"
+    );
+}
+
+#[test]
+fn a_relink_that_ends_at_a_g0_restores_motion_and_feed() {
+    // No plunge feed, so F600 of the deleted line must still be set.
+    let text = "G1 X10 F600\nG0 X20\nG1 Z-1\n";
+    let out = emitted(text, &[relink_at((0, 0.0), (1, 1.0), 10.0, 0.0)]);
+    assert_eq!(out, "G0 Z10\nG0 X20\nG0 Z0\nF600\nG1 Z-1\n");
+}
+
+#[test]
+fn steps_that_go_nowhere_are_left_out() {
+    // Only Z is stated and X Y stay: no travel line.
+    let text = "G1 Z-1 F100\nG1 Z-3\nG1 Z-2\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (2, 1.0), 5.0, 0.0)]);
+    assert_eq!(out, "G1 Z-1 F100\nG0 Z5\nG0 Z0\nG1 Z-2 F150\nF100\n");
+}
+
+#[test]
+fn a_stated_axis_is_written_although_it_ends_where_it_began() {
+    let text = "G1 Z-1 F100\nG1 X20\nG1 X0\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (2, 1.0), 5.0, 0.0)]);
+    assert_eq!(out, "G1 Z-1 F100\nG0 Z5\nG0 X0\nG0 Z0\nG1 Z-1 F150\nF100\n");
+}
+
+#[test]
+fn a_retreat_from_clear_z_is_left_out() {
+    let text = "G0 Z5\nG1 X20 F600\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 5.0, 5.0)]);
+    let new_moves = program(&out).moves;
+    // One travel; no up, no down, no plunge.
+    assert_eq!(new_moves.len(), 2, "{out}");
+    assert!(out.starts_with("G0 Z5\nG0 X20\n"), "{out}");
+}
+
+#[test]
+fn kept_lines_follow_the_new_lines_and_the_restore_comes_last() {
+    let text = "G1 X10 F600\n(mid)\nG1 X20 (lost)\n";
+    let out = emitted(text, &[relink_at((0, 0.0), (1, 1.0), 5.0, 1.0)]);
+    assert_eq!(out, "G0 Z5\nG0 X20\nG0 Z1\nG1 Z0 F150\n(mid)\nF600\n");
+}
+
+// ---------------------------------------------------------------- line endings
+
+#[test]
+fn new_lines_end_like_the_lines_they_replace() {
+    let out = emitted("G1 X10 F600\r\n", &[rapid((0, 0.25), (0, 0.75))]);
+    assert_eq!(out, "G1 X2.5 F600\r\nG0 X7.5\r\nG1 X10\r\n");
+    let out = emitted("F600\nG1 X10\r\nM5\n", &[rapid((0, 0.25), (0, 0.75))]);
+    assert_eq!(out, "F600\nG1 X2.5\r\nG0 X7.5\r\nG1 X10\r\nM5\n");
+}
+
+#[test]
+fn every_line_of_a_crlf_file_stays_crlf() {
+    let text = "G1 X10 F600\r\n(mid)\r\nG1 X20\r\nG1 X30\r\n";
+    let out = check(text, &[relink(text, (0, 0.5), (1, 1.0))]);
+    for line in out.split_inclusive('\n') {
+        assert!(line.ends_with("\r\n"), "{line:?} in {out:?}");
+    }
+}
+
+#[test]
+fn a_missing_final_newline_stays_missing() {
+    let text = "G1 X10 F600";
+    let out = emitted(text, &[rapid((0, 0.25), (0, 0.75))]);
+    assert_eq!(out, "G1 X2.5 F600\nG0 X7.5\nG1 X10");
+    for edit in [rapid((0, 0.0), (0, 1.0)), relink(text, (0, 0.0), (0, 1.0))] {
+        let out = check(text, &[edit]);
+        assert!(!out.ends_with('\n'), "{out:?}");
+    }
+}
+
+#[test]
+fn non_ascii_comments_survive_and_new_lines_are_ascii() {
+    let text = "(début)\nG1 X10 F600\n(tête Ø6)\nG1 X20 (ß, lost)\n(fin — 切)\n";
+    let out = check(text, &[relink(text, (0, 0.0), (1, 1.0))]);
+    for comment in ["(début)\n", "(tête Ø6)\n", "(fin — 切)\n"] {
+        assert!(out.contains(comment), "{out}");
+    }
+    assert!(!out.contains('ß'), "{out}");
+}
+
+// ---------------------------------------------------------------- the lines after an edit
+
+/// Relinks the given moves and checks the result.
+#[track_caller]
+fn check_relink(text: &str, first: u32, last: u32) -> String {
+    check(text, &[relink(text, (first, 0.0), (last, 1.0))])
+}
+
+#[test]
+fn bare_axis_words_after_a_relink_keep_their_motion_and_feed() {
+    check_relink("G1 X10 F600\nX20\nX30\nY5\n", 1, 1);
+    check_relink("G0 X10\nX20\nG1 X30 F300\nX40\n", 2, 2);
+}
+
+#[test]
+fn a_bare_arc_after_a_relinked_arc_is_still_an_arc() {
+    check_relink("G2 X10 I5 F600\nX20 I5\n", 0, 0);
+    check_relink("G3 X10 I5 F600\nX20 I5\n", 0, 0);
+}
+
+#[test]
+fn a_bare_move_after_a_g0_that_ended_a_run_is_still_a_g0() {
+    check_relink("G1 X10 F600\nG0 X20\nX30\n", 0, 1);
+}
+
+#[test]
+fn a_feed_set_on_a_deleted_mode_line_or_move_still_applies() {
+    check_relink("G1 X10 F600\nG1 F900\nX20\nX30\n", 0, 1);
+    check_relink("G1 X10 F600\nX20 F250\nX30\n", 0, 1);
+}
+
+#[test]
+fn a_distance_mode_set_on_a_deleted_line_still_applies() {
+    check_relink("G1 X10 F600\nG91 X5\nX5\nX5\n", 0, 1);
+    check_relink("G91\nG1 X10 F600\nG90 X25\nX30\n", 0, 1);
+}
+
+#[test]
+fn units_set_on_a_deleted_line_still_apply() {
+    check_relink("G1 X10 F600\nG20 X1 F20\nX2\nX3\n", 0, 1);
+    check_relink("G20\nG1 X1 F20\nG21 X40 F600\nX50\n", 0, 1);
+    check_relink("G1 X10 F600\nG20 X1\nX2\n", 0, 1);
+}
+
+#[test]
+fn a_plane_set_on_a_deleted_line_still_applies() {
+    // The last line is an arc in the plane the deleted line chose.
+    check_relink("G1 X10 F600\nG18 X20\nG2 X30 I5\n", 0, 1);
+    check_relink("G1 X10 F600\nG19 X20\nG2 Y10 J5\n", 0, 1);
+    check_relink("G18\nG1 X10 F600\nG17 X20\nG2 X30 I5\n", 0, 1);
+}
+
+#[test]
+fn modes_set_on_a_split_line_apply_to_every_piece() {
+    let text = "G1 X10 F600\nG91 G20 G1 X1 F10\nX1\n";
+    for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75)] {
+        check(text, &[rapid((1, from), (1, to))]);
+        check(text, &[relink(text, (1, from), (1, to))]);
+    }
+}
+
+#[test]
+fn mode_only_lines_inside_an_edit_stay_and_the_state_is_right_after_them() {
+    for line in [
+        "F100", "G1 F100", "G91", "G20", "G18", "G19", "G91 G20 F5", "N7 F80",
+    ] {
+        // The second move repeats every mode the line may have changed.
+        let text = format!("G1 X10 F600\n{line}\nG90 G21 G17 G1 X20 F500\nX30\n");
+        let out = check_relink(&text, 0, 1);
+        assert!(out.contains(&format!("{line}\n")), "{out}");
+    }
+}
+
+#[test]
+fn comments_inside_an_edit_stay_in_order() {
+    let text = "G1 X10 F600\n(one)\nG1 X20\n; two\n\nG1 X30\n(three)\nX40\n";
+    let out = check_relink(text, 0, 2);
+    let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("no {s:?} in {out}"));
+    assert!(at("(one)") < at("; two") && at("; two") < at("(three)"));
+}
+
+#[test]
+fn barrier_lines_around_an_edit_keep_their_place() {
+    let text = "T1 M6\nM3 S9000\nG1 X10 F600\nM8\nG1 X20\n(c)\nG1 X30\nM9\nG1 X40\nM5\nG4 P1\nM30\n";
+    let out = check(
+        text,
+        &[relink(text, (1, 0.0), (2, 1.0)), rapid((3, 0.0), (3, 0.5))],
+    );
+    let kept = ["T1 M6", "M3 S9000", "M8", "M9", "M5", "G4 P1", "M30"];
+    let places: Vec<usize> = kept
+        .iter()
+        .map(|line| out.find(&format!("{line}\n")).expect(line))
+        .collect();
+    assert!(places.windows(2).all(|w| w[0] < w[1]), "{out}");
+}
+
+#[test]
+fn everything_after_the_end_of_the_program_is_kept() {
+    let text = "G1 X10 F600\nM30\nG1 X99\ngarbage\n";
+    let out = check_relink(text, 0, 0);
+    assert!(out.ends_with("M30\nG1 X99\ngarbage\n"), "{out}");
+}
+
+#[test]
+fn a_line_after_drop_turns_keeps_its_place() {
+    let mut machine = machine();
+    machine.dialect.drop_turns = Some("G92.4 A0 S0".into());
+    let text = "G1 A725 F600\nG1 X5\nG92.4 A0 S0\nG1 X10 A10\nG1 X20 A20\n";
+    check_on(
+        text,
+        &[rapid((1, 0.0), (1, 1.0)), rapid((2, 0.5), (2, 1.0))],
+        &machine,
+    );
+}
+
+// ---------------------------------------------------------------- restoring F for rotary moves
+
+#[test]
+fn the_f_number_for_a_later_rotary_move_survives_a_unit_change() {
+    // F600 was given in mm. The turn after G20 takes the number 600 as
+    // degrees/min, so restoring "F23.622" in inches would slow it 25 times.
+    check_relink("G1 X10 F600\nG20\nG1 X1\nG1 A90\n", 1, 1);
+    check_relink("G20\nG1 X1 F20\nG21\nG1 X40\nG1 A90\n", 1, 1);
+}
+
+#[test]
+fn an_f_written_in_the_other_unit_is_restored_inside_that_unit() {
+    let text = "G1 X10 F600\nG20\nG1 X1\nG1 A90\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
+    // 10 mm = 0.3937 in, 1 mm = 0.03937 in, 150 mm/min = 5.90551 in/min.
+    assert_eq!(
+        out,
+        "G1 X10 F600\nG20\nG0 Z0.3937\nG0 X1\nG0 Z0.03937\nG1 Z0 F5.90551\n\
+         G21 F600\nG20\nG1 A90\n"
+    );
+    let text = "G20\nG1 X1 F20\nG21\nG1 X40\nG1 A90\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
+    assert!(out.ends_with("\nG20 F20\nG21\nG1 A90\n"), "{out}");
+}
+
+#[test]
+fn an_f_written_in_the_current_unit_is_restored_on_one_line() {
+    let text = "G20\nG1 X1 F20\nG1 X2\nG1 A90\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
+    assert!(out.ends_with("G1 Z0 F5.90551\nF20\nG1 A90\n"), "{out}");
+}
+
+// ---------------------------------------------------------------- G91, inches, G92
+
+const MODES: [(&str, &str); 8] = [
+    ("", ""),
+    ("", "G91\n"),
+    ("G20\n", ""),
+    ("G20\n", "G91\n"),
+    ("", "G92 X1 Y2 Z3\n"),
+    ("", "G92 X1 Y2 Z3\nG91\n"),
+    ("G20\n", "G92 X1 Y2 Z3\n"),
+    ("G20\n", "G92 X1 Y2 Z3\nG91\n"),
+];
+
+#[test]
+fn rapid_and_relink_in_every_combination_of_g91_inches_and_g92() {
+    for (units, modes) in MODES {
+        let text = format!(
+            "{units}G0 X1 Y1 Z1\n{modes}G1 X2 F20\nG1 X3 Y2\nG1 Z2\nG1 X4 Y3\nX5\nM5\n"
+        );
+        // Split at both ends, in the middle, and whole.
+        check(&text, &[relink(&text, (1, 0.5), (3, 1.0))]);
+        check(&text, &[relink(&text, (1, 0.0), (4, 0.25))]);
+        check(&text, &[rapid((2, 0.25), (2, 0.75))]);
+        check(&text, &[rapid((1, 0.0), (1, 0.5)), rapid((4, 0.5), (4, 1.0))]);
+        check(&text, &[relink(&text, (1, 0.0), (5, 1.0))]);
+    }
+}
+
+#[test]
+fn new_lines_in_a_g91_section_are_wrapped_in_g90_and_g91() {
+    let text = "G91\nG1 X10 F600\nG1 X10\nG1 X10\n";
+    let out = check(text, &[relink(text, (1, 0.0), (1, 1.0))]);
+    let new = &out[out.find("G1 X10 F600\n").unwrap()..];
+    let g90 = new.find("G90").expect("no G90");
+    let g91 = new.find("G91").expect("no G91");
+    assert!(g90 < g91, "{out}");
+    let inside = program(&out);
+    // Every move of the replacement is absolute.
+    for m in inside.moves.iter().skip(1).take(inside.moves.len() - 2) {
+        assert!(inside.lines[m.line as usize].state_after.absolute, "{out}");
+    }
+}
+
+#[test]
+fn a_rapid_in_a_g91_section_leaves_the_following_moves_in_place() {
+    // Ten thirds do not round evenly.
+    let text = format!("G91\nF600\n{}", "G1 X3.3333\n".repeat(10));
+    let edits: Vec<Edit> = (0..10)
+        .step_by(2)
+        .map(|m| rapid((m, 1.0 / 3.0), (m, 2.0 / 3.0)))
+        .collect();
+    check(&text, &edits);
+}
+
+#[test]
+fn a_cancelled_shift_does_not_reach_new_lines() {
+    let text = "G0 X10\nG92 X0\nG1 X5 F600\nG92.1\nG1 X30\n";
+    check(text, &[rapid((1, 0.5), (1, 1.0)), rapid((2, 0.5), (2, 1.0))]);
+}
+
+// ---------------------------------------------------------------- arcs
+
+/// A half circle of radius 5, a full circle and a helix in every plane, by
+/// I J K and by R.
+const ARCS: &[&str] = &[
+    "G2 X10 I5",
+    "G3 X10 I5",
+    "G2 X10 R5",
+    "G3 X10 R5",
+    "G2 X5 Y5 R-5",
+    "G3 X5 Y5 I0 J5",
+    "G2 I5",
+    "G3 J-5",
+    "G2 X10 Z4 I5",
+    "G3 Z-4 I5",
+    "G18 G2 X10 I5",
+    "G18 G3 X10 K0 I5",
+    "G18 G2 X10 R5",
+    "G18 G3 Z10 K5",
+    "G18 G2 K5",
+    "G18 G3 Z10 Y3 K5",
+    "G19 G2 Y10 J5",
+    "G19 G3 Y10 R5",
+    "G19 G2 Z10 K5",
+    "G19 G3 J5",
+    "G19 G2 Y10 X3 J5",
+];
+
+#[test]
+fn split_arcs_keep_their_center_direction_and_ends() {
+    for arc in ARCS {
+        for units in ["", "G20\n"] {
+            let text = format!("{units}{arc} F20\nG1 X1 Y1 Z1\n");
+            for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.1, 0.9), (0.0, 1.0)] {
+                check(&text, &[relink(&text, (0, from), (0, to))]);
+            }
+        }
+    }
+}
+
+#[test]
+fn split_arcs_in_g91_and_after_g92() {
+    for arc in ARCS {
+        let text = format!("G0 X3 Y4 Z5\nG92 X0 Y0 Z0\nG91\n{arc} F600\nG1 X1\n");
+        check(&text, &[relink(&text, (1, 0.3), (1, 0.6))]);
+    }
+}
+
+#[test]
+fn split_arcs_are_written_with_offsets_not_r() {
+    for arc in ["G2 X10 R5", "G18 G3 X10 R5", "G19 G2 Y10 R5"] {
+        let text = format!("{arc} F600\n");
+        let out = check(&text, &[relink(&text, (0, 0.25), (0, 0.75))]);
+        assert!(!out.contains('R'), "{out}");
+    }
+}
+
+#[test]
+fn an_arc_piece_too_short_to_write_does_not_become_a_full_circle() {
+    // After rounding, such a piece ends where it starts, which an I J K arc
+    // reads as a whole turn.
+    let text = "G2 I5 F600\n";
+    for edit in [
+        relink(text, (0, 1e-7), (0, 1.0)),
+        relink(text, (0, 0.0), (0, 1.0 - 1e-7)),
+        relink(text, (0, 0.5), (0, 0.5 + 1e-7)),
+    ] {
+        let out = emitted(text, &[edit.clone()]);
+        let swept: f64 = program(&out)
+            .moves
+            .iter()
+            .map(|m| match m.motion {
+                Motion::Arc { sweep, .. } => sweep.abs(),
+                _ => 0.0,
+            })
+            .sum();
+        // What is left of the circle is what the edit does not cover.
+        let kept = 360.0 * (edit.from.t + 1.0 - edit.to.t);
+        assert!((swept - kept).abs() < 1.0, "{swept} degrees:\n{out}");
+    }
+}
+
+#[test]
+fn an_arc_piece_that_is_almost_a_full_circle_stays_an_arc() {
+    // Its ends also round to one point, but G1 would drop the circle.
+    let text = "G2 I5 F600\n";
+    check(text, &[relink(text, (0, 0.0), (0, 1e-7))]);
+    check(text, &[relink(text, (0, 1.0 - 1e-7), (0, 1.0))]);
+}
+
+#[test]
+fn a_tiny_piece_of_a_steep_helix_is_a_g1_not_a_full_circle() {
+    // Radius 0.01: after 0.001 of the turn the plane position still rounds to
+    // the start, but Z is 0.1 down.
+    let text = "G2 I0.01 Z-100 F600\n";
+    let out = check(text, &[relink(text, (0, 0.001), (0, 0.5))]);
+    let first = &program(&out).moves[0];
+    assert_eq!(first.motion, Motion::Linear, "{out}");
+    assert!(near(first.end[2], -0.1), "{out}");
+}
+
+// ---------------------------------------------------------------- rotary
+
+#[test]
+fn rotary_words_are_split_like_the_others_and_never_converted() {
+    for units in ["", "G20\n"] {
+        let text = format!(
+            "{units}G0 X0 A10\nG1 X2 A370 F20\nG1 A720\nG1 X4 A-90\nG1 X5\n"
+        );
+        for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.0, 1.0)] {
+            for m in 1..3 {
+                check(&text, &[rapid((m, from), (m, to))]);
+                check(&text, &[relink(&text, (m, from), (m, to))]);
+            }
+        }
+        check(&text, &[relink(&text, (1, 0.5), (3, 0.5))]);
+    }
+}
+
+#[test]
+fn two_edits_that_touch_are_both_written() {
+    let text = "G1 X10 F600\n";
+    check(
+        text,
+        &[rapid((0, 0.0), (0, 0.5)), relink(text, (0, 0.5), (0, 1.0))],
+    );
+}
+
+// ---------------------------------------------------------------- numbers and line length
+
+#[test]
+fn zero_is_never_negative_and_numbers_have_no_trailing_zeros() {
+    // The split point is a hair below zero.
+    let text = "G0 X-10 Y-10\nG1 X10 Y10 F600.50\n";
+    let out = check(text, &[rapid((1, 0.0), (1, 0.499999999))]);
+    assert!(!out.contains("-0 ") && !out.contains("-0\n"), "{out}");
+    let text = "G1 X0.5 Y100 Z10.05 F600.000\n";
+    check(text, &[rapid((0, 0.0), (0, 1.0))]);
+    check(text, &[relink(text, (0, 0.0), (0, 1.0))]);
+}
+
+const LONG: &str = "G20\n\
+    G0 X-12.345 Y-12.345 Z-12.345 A-3600.125 B-3600.125 C-3600.125\n\
+    G1 X-23.4567 Y-23.4567 Z-23.4567 A-7200.125 B-7200.125 C-7200.125 F10\n\
+    G1 X1\n";
+
+#[test]
+fn six_axes_in_inches_fit_in_63_characters() {
+    // With spaces the G0 is too long; without them it fits. A G1 piece fits
+    // only if its F goes on a line of its own. `check_on` measures new lines.
+    let machine = limited(Some(63));
+    check_on(LONG, &[rapid((1, 0.0), (1, 1.0))], &machine);
+    check_on(LONG, &[rapid((1, 0.5), (1, 1.0))], &machine);
+    check_on(LONG, &[rapid((1, 0.0), (1, 0.5))], &machine);
+    check_on(LONG, &[relink_at((1, 0.0), (1, 1.0), 10.0, 10.0)], &machine);
+}
+
+#[test]
+fn without_a_limit_long_lines_are_fine() {
+    check_on(LONG, &[rapid((1, 0.5), (1, 1.0))], &limited(None));
+}
+
+#[test]
+fn a_line_that_cannot_be_made_short_enough_is_an_error() {
+    let machine = limited(Some(12));
+    let program = program_on(LONG, &machine);
+    let plan = Plan {
+        edits: vec![rapid((1, 0.0), (1, 1.0))],
+    };
+    let error = emit(&program, &plan, &machine).expect_err("a line over the limit");
+    assert!(!error.message.is_empty());
+}
+
+#[test]
+fn short_new_lines_pass_a_small_limit() {
+    let mut machine = machine();
+    machine.dialect.max_line_length = Some(12);
+    check_on(
+        "G1 X10 F600\nG1 X20\n",
+        &[rapid((0, 0.25), (0, 0.75))],
+        &machine,
+    );
+}
+
+// ---------------------------------------------------------------- stated axes
+
+/// Where a machine might really be when the program starts.
+const ELSEWHERE: Axes = [37.0, -41.0, 23.0, 77.0, 0.0, 0.0];
+
+/// The output must bring a machine that is not where the user said to the same
+/// places as the original, on every axis the original has stated by then. Only
+/// for G90 programs without G92 or arcs.
+#[track_caller]
+fn check_from_elsewhere(text: &str, edits: &[Edit]) {
+    let out = check(text, edits);
+    let machine = machine();
+    let parsed = |text: &str| parse(text, ELSEWHERE, &machine.dialect).unwrap();
+    let (before, after) = (parsed(text), parsed(&out));
+    let replaced = touched(&before, edits);
+    let mut stated = [false; 6];
+    let mut at = 0;
+    for (i, line) in before.lines.iter().enumerate() {
+        if let LineContent::Move { id, .. } = line.content {
+            let flags = before.moves[id as usize].stated;
+            (0..6).for_each(|axis| stated[axis] |= flags[axis]);
+        }
+        let last = i + 1 == before.lines.len();
+        let got = if last {
+            after.lines.last().unwrap()
+        } else if replaced[i] {
+            continue;
+        } else {
+            at += after.lines[at..]
+                .iter()
+                .position(|l| l.text == line.text)
+                .unwrap_or_else(|| panic!("line {} is gone:\n{out}", i + 1));
+            &after.lines[at]
+        };
+        for axis in (0..6).filter(|&axis| stated[axis]) {
+            let want = line.state_after.position[axis].unwrap();
+            let got = got.state_after.position[axis].unwrap();
+            assert!(
+                near(want, got),
+                "axis {axis} after line {}: {want} became {got}\n{out}",
+                i + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn a_replaced_line_may_be_the_only_one_that_brings_the_machine_there() {
+    // Y0 and A0 change nothing from the assumed start.
+    let text = "G1 X10 Y0 Z0 A0 F600\nG1 X20 Y0\nM5\nG1 X30\n";
+    check_from_elsewhere(text, &[relink(text, (0, 0.0), (1, 1.0))]);
+    check_from_elsewhere(text, &[relink(text, (0, 0.0), (0, 1.0))]);
+    check_from_elsewhere(text, &[relink(text, (0, 0.5), (1, 0.5))]);
+    check_from_elsewhere(text, &[rapid((0, 0.0), (0, 1.0))]);
+    check_from_elsewhere(text, &[rapid((0, 0.0), (0, 0.5))]);
+    check_from_elsewhere(text, &[rapid((0, 0.5), (0, 1.0))]);
+}
+
+#[test]
+fn a_stated_z_at_clear_z_is_still_written() {
+    let text = "G0 X5 Y7 Z10\nG1 X25 Y7 Z10 F600\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 10.0)]);
+    assert_eq!(out, "G0 X5 Y7 Z10\nG0 Z10\nG0 X25 Y7\nG1 F600\n");
+}
+
+#[test]
+fn stated_rotary_axes_go_on_the_travel_line() {
+    let text = "G0 A30\nG1 X10 A30 F600\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
+    assert!(out.contains("\nG0 X10 A30\n"), "{out}");
+}
+
+#[test]
+fn a_rapid_writes_the_stated_axes_too() {
+    let text = "G0 X0 Y0\nG1 X10 Y0 F600\n";
+    let out = emitted(text, &[rapid((1, 0.0), (1, 1.0))]);
+    assert_eq!(out, "G0 X0 Y0\nG0 X10 Y0\nG1 F600\n");
+}
+
+#[test]
+fn stated_axes_are_written_with_the_g92_shift() {
+    let text = "G0 Y5\nG92 Y1\nG1 X10 Y1 F600\n";
+    let out = emitted(text, &[rapid((1, 0.0), (1, 1.0))]);
+    assert_eq!(out, "G0 Y5\nG92 Y1\nG0 X10 Y1\nG1 F600\n");
+}
+
+#[test]
+fn axis_words_in_g91_state_nothing() {
+    let text = "G91\nG1 X10 Y0 F600\nG1 X10 Y0\nG90\n";
+    for edit in [rapid((0, 0.0), (0, 1.0)), relink(text, (0, 0.0), (1, 1.0))] {
+        let out = check(text, &[edit]);
+        assert!(!out.replace("X10 Y0 F600\n", "").contains("G0 Y"), "{out}");
+        let travel = out.lines().filter(|l| l.starts_with("G0 X"));
+        travel.for_each(|l| assert!(!l.contains('Y'), "{out}"));
+    }
+}
+
+// ---------------------------------------------------------------- no bare G2 or G3
+
+/// Relinks the first move, an arc.
+fn after_an_arc(rest: &str) -> String {
+    let text = format!("G2 X10 I5 F600\n{rest}");
+    check(&text, &[relink_at((0, 0.0), (0, 1.0), 10.0, 1.0)])
+}
+
+const ARC_RELINKED: &str = "G0 Z10\nG0 X10\nG0 Z1\nG1 Z0 F150\nF600\n";
+
+fn after_the_relink(rest: &str) -> String {
+    let out = after_an_arc(rest);
+    let tail = out.strip_prefix(ARC_RELINKED);
+    tail.unwrap_or_else(|| panic!("{out}")).to_string()
+}
+
+#[test]
+fn the_next_line_that_relies_on_the_arc_mode_gets_the_code() {
+    assert_eq!(after_the_relink("X20 I5\nX30 I5\n"), "G2 X20 I5\nX30 I5\n");
+    assert_eq!(after_the_relink("I5\n"), "G2 I5\n");
+    let text = "G3 X10 I5 F600\nX20 I5\n";
+    let out = check(text, &[relink_at((0, 0.0), (0, 1.0), 10.0, 1.0)]);
+    assert!(out.ends_with("\nF600\nG3 X20 I5\n"), "{out}");
+}
+
+#[test]
+fn the_code_goes_after_a_line_number() {
+    assert_eq!(after_the_relink("N7 X20 I5 (c)\n"), "N7 G2 X20 I5 (c)\n");
+}
+
+#[test]
+fn the_rest_of_the_line_and_its_ending_are_unchanged() {
+    assert_eq!(
+        after_the_relink("x20.000  i5 ; é\r\n"),
+        "G2 x20.000  i5 ; é\r\n"
+    );
+}
+
+#[test]
+fn a_next_line_with_its_own_motion_is_left_alone() {
+    for line in [
+        "G1 X30\n",
+        "G01 X030.0  (c)\n",
+        "N5 G3 X20 I5\n",
+        "G0 X0\n",
+        "G2 X20 I5\n",
+    ] {
+        let rest = format!("{line}X40 I10\n");
+        assert_eq!(after_the_relink(&rest), rest, "{line}");
+    }
+}
+
+#[test]
+fn without_a_later_move_no_arc_code_is_written() {
+    for rest in ["", "M5\n", "(end)\nM30\nX20 I5\n"] {
+        assert_eq!(after_the_relink(rest), rest);
+    }
+}
+
+#[test]
+fn passive_mode_and_barrier_lines_before_it_are_unchanged() {
+    assert_eq!(
+        after_the_relink("(c)\n\nF500\nM8\nG17\nX20 I5\n"),
+        "(c)\n\nF500\nM8\nG17\nG2 X20 I5\n"
+    );
+}
+
+#[test]
+fn a_mode_line_that_changes_the_motion_needs_no_code() {
+    assert_eq!(after_the_relink("G1\nX30\n"), "G1\nX30\n");
+    assert_eq!(after_the_relink("G3\nX20 I5\n"), "G3\nX20 I5\n");
+}
+
+#[test]
+fn a_move_line_with_another_command_gets_the_code_too() {
+    assert_eq!(after_the_relink("X20 I5 M8\n"), "G2 X20 I5 M8\n");
+}
+
+#[test]
+fn an_inserted_code_respects_the_line_length() {
+    let text = "G2 X10 I5 F600\nX20.000 I5.000\n";
+    let edits = [relink_at((0, 0.0), (0, 1.0), 10.0, 1.0)];
+    let limit = |max| {
+        let mut machine = machine();
+        machine.dialect.max_line_length = Some(max);
+        machine
+    };
+    // 14 characters, 17 with "G2 ", 16 with "G2".
+    let out = check_on(text, &edits, &limit(17));
+    assert!(out.ends_with("\nG2 X20.000 I5.000\n"), "{out}");
+    let out = check_on(text, &edits, &limit(16));
+    assert!(out.ends_with("\nG2X20.000 I5.000\n"), "{out}");
+    assert_refused_on(text, edits.to_vec(), &limit(15));
+}
+
+// ---------------------------------------------------------------- speed of split pieces
+
+fn turn_length() -> Machine {
+    Machine {
+        feed_rule: FeedRule::TurnLength {
+            extra: 30.0,
+            min_radius: 1.0,
+            rotary_only_max: 360.0,
+        },
+        ..machine()
+    }
+}
+
+/// Each kept piece of the split move takes its part of the move's time.
+#[track_caller]
+fn assert_pieces_keep_their_time(text: &str, edit: Edit) {
+    let machine = turn_length();
+    let out = check_on(text, &[edit.clone()], &machine);
+    let before = program_on(text, &machine);
+    let after = program_on(&out, &machine);
+    let whole = &before.moves[edit.from.move_id as usize];
+    let minutes = |m: &Move| machine.duration(&m.start, &m.end, m.path_mm(), m.feed);
+    for (a, b) in [(0.0, edit.from.t), (edit.to.t, 1.0)] {
+        if b <= a {
+            continue;
+        }
+        let (start, end) = (whole.at(a), whole.at(b));
+        let piece = after
+            .moves
+            .iter()
+            .find(|m| near_axes(&m.start, &start) && near_axes(&m.end, &end))
+            .unwrap_or_else(|| panic!("no piece {a}..{b}:\n{out}"));
+        let want = minutes(whole) * (b - a);
+        let got = minutes(piece);
+        assert!(
+            (got / want - 1.0).abs() < 0.0102,
+            "piece {a}..{b} takes {got}, not {want}:\n{out}"
+        );
+    }
+}
+
+/// Radius 10 to 30, and back, over two turns.
+const WIDENING: &str = "G0 Z10\nG1 X10 Z30 A720 F600\nG1 X20\n";
+const NARROWING: &str = "G0 Z30\nG1 X10 Z10 A720 F600\nG1 X20\n";
+
+#[test]
+fn split_pieces_keep_their_speed_while_the_radius_changes() {
+    for text in [WIDENING, NARROWING] {
+        for (from, to) in [(0.5, 1.0), (0.0, 0.5), (0.25, 0.75)] {
+            assert_pieces_keep_their_time(text, relink(text, (1, from), (1, to)));
+            assert_pieces_keep_their_time(text, rapid((1, from), (1, to)));
+        }
+        let inches = format!("G20\n{text}");
+        assert_pieces_keep_their_time(&inches, rapid((1, 0.25), (1, 0.75)));
+    }
+}
+
+#[test]
+fn the_scaled_f_is_written_and_the_old_one_restored() {
+    // The head ends at radius 20: P = 155.664 for one turn. The whole move has
+    // two turns of P = 218.496. F = 600 * (155.664 / 436.991) / 0.5 = 427.459.
+    let out = check_on(WIDENING, &[rapid((1, 0.5), (1, 1.0))], &turn_length());
+    assert!(out.contains(" F427.459\n"), "{out}");
+    assert!(out.contains("F600\nG1 X20\n"), "{out}");
+}
+
+#[test]
+fn a_speed_within_1_percent_is_left_alone() {
+    let text = "G0 Z10\nG1 X10 Z10.1 A720 F600\n";
+    let out = check_on(text, &[rapid((1, 0.5), (1, 1.0))], &turn_length());
+    assert_eq!(out.matches('F').count(), 1, "{out}");
+}
+
+#[test]
+fn f_is_not_scaled_under_the_other_feed_rules() {
+    for rule in [FeedRule::XyzOnly, FeedRule::DegreesAsMm] {
+        let machine = Machine {
+            feed_rule: rule,
+            ..machine()
+        };
+        for text in [WIDENING, NARROWING] {
+            let out = check_on(text, &[rapid((1, 0.25), (1, 0.75))], &machine);
+            assert_eq!(out.matches('F').count(), 1, "{out}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------- bad plans
+
+const THREE: &str = "G1 X10 F600\nG1 X20\nG1 X30\n";
+
+#[track_caller]
+fn assert_refused_on(text: &str, edits: Vec<Edit>, machine: &Machine) {
+    let program = program_on(text, machine);
+    let plan = Plan { edits };
+    match emit(&program, &plan, machine) {
+        Ok(out) => panic!("accepted {:?}:\n{out}", plan.edits),
+        Err(e) => assert!(!e.message.is_empty()),
+    }
+}
+
+#[track_caller]
+fn assert_refused(text: &str, edits: Vec<Edit>) {
+    assert_refused_on(text, edits, &machine());
+}
+
+fn any_relink(from: (u32, f64), to: (u32, f64)) -> Edit {
+    relink_at(from, to, 10.0, 1.0)
+}
+
+#[test]
+fn overlapping_edits_are_errors() {
+    for (a, b) in [
+        (((0, 0.0), (0, 0.6)), ((0, 0.4), (0, 1.0))),
+        (((0, 0.0), (1, 0.5)), ((1, 0.25), (2, 1.0))),
+        (((0, 0.0), (2, 1.0)), ((1, 0.0), (1, 1.0))),
+        (((1, 0.0), (1, 1.0)), ((1, 0.0), (1, 1.0))),
+    ] {
+        assert_refused(THREE, vec![any_relink(a.0, a.1), any_relink(b.0, b.1)]);
+    }
+}
+
+#[test]
+fn edits_out_of_order_are_errors() {
+    assert_refused(
+        THREE,
+        vec![rapid((1, 0.0), (1, 1.0)), rapid((0, 0.0), (0, 1.0))],
+    );
+    assert_refused(
+        THREE,
+        vec![rapid((0, 0.5), (0, 1.0)), rapid((0, 0.0), (0, 0.25))],
+    );
+}
+
+#[test]
+fn an_edit_that_ends_before_it_starts_is_an_error() {
+    assert_refused(THREE, vec![rapid((0, 0.75), (0, 0.25))]);
+    assert_refused(THREE, vec![any_relink((2, 0.0), (0, 1.0))]);
+}
+
+#[test]
+fn t_outside_0_to_1_is_an_error() {
+    for t in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
+        assert_refused(THREE, vec![any_relink((0, t), (1, 1.0))]);
+        assert_refused(THREE, vec![any_relink((0, 0.0), (1, t))]);
+    }
+}
+
+#[test]
+fn an_unknown_move_is_an_error() {
+    assert_refused(THREE, vec![any_relink((3, 0.0), (3, 1.0))]);
+    assert_refused(THREE, vec![any_relink((0, 0.0), (99, 1.0))]);
+    assert_refused("", vec![any_relink((0, 0.0), (0, 1.0))]);
+}
+
+#[test]
+fn an_edit_across_a_barrier_line_is_an_error() {
+    for barrier in [
+        "M5", "M6", "T2", "S100", "G4 P1", "G54", "G92 X0", "G92.1", "G61", "%",
+    ] {
+        let text = format!("G1 X10 F600\n{barrier}\nG1 X20\n");
+        assert_refused(&text, vec![any_relink((0, 0.0), (1, 1.0))]);
+    }
+    assert_refused(
+        "G1 X10 F600\nG28\nG0 X0 Y0 Z0\nG1 X20\n",
+        vec![any_relink((0, 0.0), (1, 1.0))],
+    );
+}
+
+#[test]
+fn an_edit_of_a_move_with_another_command_is_an_error() {
+    let text = "G1 X10 F600\nG1 X20 M5\nG1 X30\n";
+    assert_refused(text, vec![rapid((1, 0.0), (1, 1.0))]);
+    assert_refused(text, vec![rapid((1, 0.25), (1, 0.75))]);
+    assert_refused(text, vec![any_relink((0, 0.0), (1, 0.5))]);
+    assert_refused(text, vec![any_relink((1, 0.5), (2, 1.0))]);
+    assert_refused(text, vec![any_relink((0, 0.0), (2, 1.0))]);
+}
+
+#[test]
+fn a_rapid_over_several_moves_is_an_error() {
+    assert_refused(THREE, vec![rapid((0, 0.0), (1, 1.0))]);
+}
+
+#[test]
+fn a_rapid_along_an_arc_is_an_error() {
+    assert_refused("G2 X10 I5 F600\n", vec![rapid((0, 0.0), (0, 1.0))]);
+}
+
+#[test]
+fn a_rapid_on_a_machine_with_a_crooked_g0_is_an_error() {
+    let machine = Machine {
+        rapid_is_straight: false,
+        ..machine()
+    };
+    assert_refused_on(THREE, vec![rapid((0, 0.0), (0, 1.0))], &machine);
+}
+
+// ---------------------------------------------------------------- random programs
+
+/// xorshift64.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    fn chance(&mut self, one_in: u64) -> bool {
+        self.below(one_in) == 0
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+fn number(value: f64) -> String {
+    format!("{value:.6}")
+}
+
+/// One random line, given the state of the program so far.
+fn random_line(random: &mut Random, state: &ControllerState) -> String {
+    use camulator::gcode::Plane;
+    let unit = if state.inches { 25.4 } else { 1.0 };
+    let small = if state.inches { 0.25 } else { 2.0 };
+    // What the program would have to write to stay where it is.
+    let written = |axis: usize| {
+        let scale = if axis < 3 { unit } else { 1.0 };
+        (state.position[axis].unwrap() - state.shift[axis]) / scale
+    };
+    match random.below(12) {
+        0 => format!("(comment {})", random.below(100)),
+        1 => random
+            .pick(&["G90", "G91", "G17", "G18", "G19"])
+            .to_string(),
+        2 if random.chance(2) => (if state.inches { "G21" } else { "G20" }).to_string(),
+        2 if state.inches => format!("G21 F{}", 300 + random.below(600)),
+        2 => format!("G20 F{}", 10 + random.below(30)),
+        3 => {
+            let letter = random.pick(&['X', 'Y', 'Z', 'A']);
+            format!("G92 {letter}{}", random.below(9) as i64 - 4)
+        }
+        4 => "M5".to_string(),
+        5 | 6 => {
+            let (normal, u, v) = match state.plane {
+                Plane::XY => (2, 0, 1),
+                Plane::ZX => (1, 2, 0),
+                Plane::YZ => (0, 1, 2),
+            };
+            let letters = ['X', 'Y', 'Z'];
+            let offsets = ['I', 'J', 'K'];
+            let radius = small * (1 + random.below(3)) as f64;
+            let code: u8 = match state.motion {
+                Some(code @ (2 | 3)) if !random.chance(4) => code,
+                _ => random.pick(&[2, 3]),
+            };
+            // Half a turn or a full one around a center along u.
+            let mut line = format!("{}{}", offsets[u], number(radius));
+            if state.motion != Some(code) || random.chance(3) {
+                line = format!("G{code} {line}");
+            }
+            let half = !random.chance(4);
+            let mut to = |axis: usize, delta: f64| {
+                let value = if state.absolute {
+                    written(axis) + delta
+                } else {
+                    delta
+                };
+                line.push_str(&format!(" {}{}", letters[axis], number(value)));
+            };
+            if half {
+                to(u, 2.0 * radius);
+                to(v, 0.0);
+            }
+            if random.chance(3) {
+                to(normal, small);
+            }
+            line
+        }
+        7 => {
+            let turn = 30.0 * (random.below(9) as f64 - 4.0);
+            format!("G1 A{turn}")
+        }
+        _ => {
+            let mode: u8 = if random.chance(4) { 0 } else { 1 };
+            let mut line = String::new();
+            if state.motion != Some(mode) || random.chance(2) {
+                line = format!("G{mode} ");
+            }
+            let first = random.below(3) as usize;
+            for axis in 0..4 {
+                if axis == first || random.chance(3) {
+                    let step = small * (random.below(9) as f64 - 4.0);
+                    let step = if axis == 3 { step * 15.0 } else { step };
+                    let value = if state.absolute {
+                        written(axis) + step
+                    } else {
+                        step
+                    };
+                    line.push_str(&format!("{}{} ", ['X', 'Y', 'Z', 'A'][axis], number(value)));
+                }
+            }
+            line.trim_end().to_string()
+        }
+    }
+}
+
+fn random_program(random: &mut Random) -> String {
+    let mut text = String::from("G1 X1 F600\n");
+    for i in 0..30 {
+        let state = program(&text).lines.last().unwrap().state_after.clone();
+        let mut line = random_line(random, &state);
+        if !line.starts_with('(') && random.chance(5) {
+            line = format!("N{} {line}", i * 10);
+        }
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+/// A valid plan: edits of editable moves with no barrier between them.
+fn random_plan(random: &mut Random, program: &Program) -> Vec<Edit> {
+    let editable = |i: usize| {
+        let line = &program.lines[program.moves[i].line as usize];
+        matches!(
+            line.content,
+            LineContent::Move {
+                has_other_commands: false,
+                ..
+            }
+        )
+    };
+    let joined = |i: usize| {
+        let between = program.moves[i].line as usize + 1..program.moves[i + 1].line as usize;
+        program.lines[between]
+            .iter()
+            .all(|l| l.content != LineContent::Barrier)
+    };
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < program.moves.len() {
+        if !editable(i) || !random.chance(3) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j + 1 < program.moves.len() && editable(j + 1) && joined(j) && !random.chance(3) {
+            j += 1;
+        }
+        let (first, last) = (&program.moves[i], &program.moves[j]);
+        // A G0 is taken whole, as the planner does.
+        let from = if first.motion == Motion::Rapid {
+            0.0
+        } else {
+            random.pick(&[0.0, 0.25, 0.5])
+        };
+        let mut to = if last.motion == Motion::Rapid {
+            1.0
+        } else {
+            random.pick(&[0.5, 0.75, 1.0])
+        };
+        if i == j && to <= from {
+            to = 1.0;
+        }
+        let (start, end) = (first.at(from), last.at(to));
+        let from = (first.id, from);
+        if i == j && first.motion == Motion::Linear && random.chance(2) {
+            edits.push(rapid(from, (last.id, to)));
+        } else {
+            let clear = 50.0_f64.max(start[2]).max(end[2]);
+            let plunge = if last.motion == Motion::Rapid {
+                end[2]
+            } else {
+                clear.min(end[2] + 1.0)
+            };
+            edits.push(relink_at(from, (last.id, to), clear, plunge));
+        }
+        i = j + 1;
+    }
+    edits
+}
+
+fn random_round_trips(seed: u64, machine: &Machine) {
+    let mut random = Random(seed);
+    let mut edits_made = 0;
+    for _ in 0..300 {
+        let text = random_program(&mut random);
+        let edits = random_plan(&mut random, &program(&text));
+        edits_made += edits.len();
+        check_on(&text, &edits, machine);
+    }
+    assert!(
+        edits_made > 500,
+        "only {edits_made} edits: the generator is too weak"
+    );
+}
+
+#[test]
+fn random_programs_and_plans_survive_the_round_trip() {
+    random_round_trips(0x1234_5678_9abc_def1, &machine());
+}
+
+#[test]
+fn random_programs_survive_under_the_turn_length_rule() {
+    random_round_trips(0x0fed_cba9_8765_4321, &turn_length());
+}
