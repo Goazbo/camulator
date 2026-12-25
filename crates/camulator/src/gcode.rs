@@ -95,7 +95,15 @@ pub struct Program {
 }
 
 pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
-    let mut interpreter = Interpreter::new(start, mentioned_axes(text));
+    let drop_turns = dialect.drop_turns.as_deref().map(DropTurns::read);
+    let drop_turns = drop_turns
+        .transpose()
+        .map_err(|message| Error {
+            message: format!("drop_turns setting: {message}"),
+            line: None,
+        })?;
+    let mentioned = mentioned_axes(text, drop_turns.as_ref());
+    let mut interpreter = Interpreter::new(start, mentioned, drop_turns);
     for (index, line) in text.split_inclusive('\n').enumerate() {
         interpreter.run_line(index as LineId, line)?;
     }
@@ -280,14 +288,64 @@ impl<'a> Scanner<'a> {
 
 // ---------------------------------------------------------------- words
 
+/// The words of a line other than its line number, in a fixed order, so that
+/// two ways of writing the same command compare equal.
+#[derive(PartialEq)]
+struct Words(Vec<(u8, f64)>);
+
+impl Words {
+    /// The flag is true when a comment was left unclosed.
+    fn read(text: &str) -> std::result::Result<(Words, bool), String> {
+        let mut words = Vec::new();
+        let mut scanner = Scanner::new(text);
+        while let Some(token) = scanner.next_token()? {
+            match token {
+                Token::Word(b'N', _) => {}
+                Token::Word(letter, value) => words.push((letter, value)),
+                Token::Percent => words.push((b'%', 0.0)),
+            }
+        }
+        words.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        Ok((Words(words), scanner.unclosed_comment))
+    }
+}
+
+/// The machine's command for dropping whole turns.
+struct DropTurns {
+    words: Words,
+}
+
+impl DropTurns {
+    fn read(setting: &str) -> std::result::Result<DropTurns, String> {
+        let (words, _) = Words::read(setting)?;
+        let drop_turns = DropTurns { words };
+        if drop_turns.axes().next().is_none() {
+            return Err(format!("{setting:?} names no rotary axis"));
+        }
+        Ok(drop_turns)
+    }
+
+    /// The rotary axes the command names.
+    fn axes(&self) -> impl Iterator<Item = usize> + '_ {
+        (3..6).filter(|&axis| self.words.0.iter().any(|w| w.0 == AXIS_LETTERS[axis]))
+    }
+
+    /// Whether the line is this command, and then whether it has an unclosed
+    /// comment.
+    fn matches(&self, line: &str) -> Option<bool> {
+        match Words::read(line) {
+            Ok((words, unclosed)) if words == self.words => Some(unclosed),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum G92 {
     /// G92: rename the current position.
     Set,
     /// G92.1 and G92.2.
     Clear,
-    /// G92.4, which drops whole turns of A.
-    Unwind,
 }
 
 /// The words of one line, sorted by what they do.
@@ -310,9 +368,6 @@ struct Block {
     machine_coords: bool,
     dwell: bool,
     g92: Option<G92>,
-    spindle_speed: Option<f64>,
-    /// Words and % signs, not counting the line number.
-    words: usize,
     /// One bit for each letter seen, other than G and M.
     letters: u32,
     cancel_motion: bool,
@@ -329,9 +384,6 @@ impl Block {
         let mut block = Block::default();
         let mut scanner = Scanner::new(text);
         while let Some(token) = scanner.next_token()? {
-            if !matches!(token, Token::Word(b'N', _)) {
-                block.words += 1;
-            }
             match token {
                 Token::Percent => block.other = true,
                 Token::Word(letter, value) => block.add(letter, value)?,
@@ -351,14 +403,6 @@ impl Block {
             Some(G92::Set) if !self.has_axes() => Err("G92 without axis words".into()),
             Some(G92::Set) if self.motion.is_some() || self.home || self.dwell => {
                 Err("G92 together with another use of the axis words".into())
-            }
-            // Exactly "G92.4 A0 S0".
-            Some(G92::Unwind)
-                if !(self.words == 3
-                    && self.axes[3] == Some(0.0)
-                    && self.spindle_speed == Some(0.0)) =>
-            {
-                Err("G92.4 is only supported as G92.4 A0 S0".into())
             }
             _ => Ok(()),
         }
@@ -393,10 +437,6 @@ impl Block {
                 }
                 self.other = true;
                 self.tool = Some(value as u32);
-            }
-            b'S' => {
-                self.spindle_speed = Some(value);
-                self.other = true;
             }
             b'P' => {
                 self.turns = Some(value);
@@ -437,17 +477,17 @@ impl Block {
                 self.cancel_motion = true;
                 self.other = true;
             }
-            920..=922 | 924 => {
-                let kind = match code {
-                    920 => G92::Set,
-                    924 => G92::Unwind,
-                    _ => G92::Clear,
+            920..=922 => {
+                let kind = if code == 920 {
+                    G92::Set
+                } else {
+                    G92::Clear
                 };
                 self.other = true;
                 return set_mode(&mut self.g92, kind, "G92");
             }
             400 | 430 | 490 | 540 | 911 | 940 => self.other = true,
-            100 | 410 | 411 | 420 | 421 | 550 | 560 | 570 | 580 | 590 | 901 | 923 | 925..=929 | 930 | 950 => {
+            100 | 410 | 411 | 420 | 421 | 550 | 560 | 570 | 580 | 590 | 901 | 923..=929 | 930 | 950 => {
                 return Err(format!("G{value} is not supported"))
             }
             810..=890 if code % 10 == 0 => {
@@ -481,7 +521,7 @@ impl Block {
 
     /// False when the line's axis words are not a destination.
     fn axes_are_targets(&self) -> bool {
-        !self.home && !self.dwell && !matches!(self.g92, Some(G92::Set | G92::Unwind))
+        !self.home && !self.dwell && !matches!(self.g92, Some(G92::Set))
     }
 
     fn has_center(&self) -> bool {
@@ -506,11 +546,15 @@ fn set_mode<T>(slot: &mut Option<T>, value: T, kind: &str) -> std::result::Resul
 }
 
 /// The axes that some G0-G3 line names. Only these can become unknown.
-fn mentioned_axes(text: &str) -> [bool; 6] {
+fn mentioned_axes(text: &str, drop_turns: Option<&DropTurns>) -> [bool; 6] {
     let mut mentioned = [false; 6];
     for line in text.split_inclusive('\n') {
         // A line that cannot be read is reported by the main pass.
-        let Ok(block) = Block::read(without_bom(line)) else {
+        let line = without_bom(line);
+        if drop_turns.is_some_and(|d| d.matches(line).is_some()) {
+            continue;
+        }
+        let Ok(block) = Block::read(line) else {
             continue;
         };
         if block.axes_are_targets() {
@@ -536,12 +580,13 @@ struct Interpreter {
     /// The last F number as written, for moves where it means degrees/min.
     written_feed: Option<f64>,
     mentioned: [bool; 6],
+    drop_turns: Option<DropTurns>,
     ended: bool,
     program: Program,
 }
 
 impl Interpreter {
-    fn new(start: Axes, mentioned: [bool; 6]) -> Self {
+    fn new(start: Axes, mentioned: [bool; 6], drop_turns: Option<DropTurns>) -> Self {
         Interpreter {
             state: ControllerState {
                 motion: None,
@@ -556,6 +601,7 @@ impl Interpreter {
             },
             written_feed: None,
             mentioned,
+            drop_turns,
             ended: false,
             program: Program {
                 lines: Vec::new(),
@@ -585,6 +631,14 @@ impl Interpreter {
     }
 
     fn interpret(&mut self, id: LineId, code: &str) -> std::result::Result<LineContent, String> {
+        let dropped = self.drop_turns.as_ref().and_then(|d| d.matches(code));
+        if let Some(unclosed_comment) = dropped {
+            if unclosed_comment {
+                self.warn(id, "unclosed comment".into());
+            }
+            self.drop_whole_turns();
+            return Ok(LineContent::Barrier);
+        }
         let block = Block::read(code)?;
         self.check_unknown_codes(id, &block)?;
         if block.unclosed_comment {
@@ -702,16 +756,25 @@ impl Interpreter {
                 }
             }
             G92::Clear => self.state.shift = [0.0; 6],
-            G92::Unwind => {
-                if let Some(a) = self.state.position[3] {
-                    let seen = a - self.state.shift[3];
-                    if seen.abs() > 360.0 {
-                        self.state.shift[3] = a - seen % 360.0;
-                    }
-                }
-            }
         }
         Ok(())
+    }
+
+    /// Where the program sees a named axis beyond one turn, only the shift
+    /// changes, leaving the remainder. An unknown axis is left alone.
+    fn drop_whole_turns(&mut self) {
+        let Some(drop_turns) = &self.drop_turns else {
+            return;
+        };
+        for axis in drop_turns.axes() {
+            let Some(position) = self.state.position[axis] else {
+                continue;
+            };
+            let seen = position - self.state.shift[axis];
+            if seen.abs() > 360.0 {
+                self.state.shift[axis] = position - seen % 360.0;
+            }
+        }
     }
 
     /// A written axis word in mm or degrees. Rotary words are degrees in
