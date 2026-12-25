@@ -34,6 +34,8 @@ pub struct Move {
     pub tool: u32,
     /// Axes the line states in G90. Their position is certain afterwards.
     pub stated: [bool; 6],
+    /// Axes whose position was certain when the move started, see section 6.1.
+    pub certain: [bool; 6],
     /// Whether the line has its own G0-G3, or relies on the one in effect.
     pub states_motion: bool,
 }
@@ -585,6 +587,8 @@ fn without_bom(line: &str) -> &str {
 struct Interpreter {
     state: ControllerState,
     mentioned: [bool; 6],
+    /// Axes stated in G90 since the machine last may have moved by itself.
+    certain: [bool; 6],
     drop_turns: Option<DropTurns>,
     ended: bool,
     program: Program,
@@ -606,6 +610,7 @@ impl Interpreter {
                 shift: [0.0; 6],
             },
             mentioned,
+            certain: [false; 6],
             drop_turns,
             ended: false,
             program: Program {
@@ -662,11 +667,20 @@ impl Interpreter {
         if block.home {
             self.forget_position(&block);
         }
+        if block.change_tool || block.home {
+            self.certain = [false; 6];
+        }
         let move_id = if moves {
             self.run_motion(id, &block)?
         } else {
             None
         };
+
+        if moves && self.state.absolute {
+            for (certain, word) in self.certain.iter_mut().zip(block.axes) {
+                *certain |= word.is_some();
+            }
+        }
 
         let other = block.other || block.home || (block.has_center() && !(moves && arc_mode));
         Ok(match move_id {
@@ -851,6 +865,7 @@ impl Interpreter {
             feed,
             tool: self.state.loaded_tool,
             stated: block.axes.map(|word| self.state.absolute && word.is_some()),
+            certain: self.certain,
             states_motion: block.motion.is_some(),
         });
         self.state.position = target;
@@ -863,7 +878,9 @@ impl Interpreter {
         start: &Axes,
         end: &Axes,
     ) -> std::result::Result<f64, String> {
-        let only_rotary = motion == Motion::Linear && start[..3] == end[..3] && start != end;
+        // Unit conversions leave a restated position a hair off.
+        let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
+        let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && (3..6).any(goes);
         let feed = if only_rotary {
             self.state.written_feed
         } else {

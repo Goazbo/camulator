@@ -73,12 +73,12 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
          check: a repeated pass in open air is Air, one beside a wall is
          Contact, and Air with margin 0; a finishing cut thinner than a voxel
          is not Air; volumes add up to the material removed.
-[ ] 2.11 optimize. needs 2.10
+[x] 2.11 optimize. needs 2.10
          check: exact plans for: nothing to do, air in one line, air over
          several lines, air in an arc, air on both sides of M6, air at the
          end of the program, tilting head refused, table axis not along X
          refused.
-[ ] 2.12 emit. needs 2.5; can be tested with handmade plans
+[x] 2.12 emit. needs 2.5; can be tested with handmade plans
          check: empty plan is byte identical; parsing the output gives the
          planned positions, feeds and modes, in G90 and G91, mm and inches,
          and after G92.

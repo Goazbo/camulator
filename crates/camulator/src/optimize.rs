@@ -1,11 +1,13 @@
 //! Decides what to change; produces an edit plan, not text.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::Analysis;
-use crate::gcode::Program;
-use crate::geom::{MoveId, Result};
-use crate::machine::Machine;
+use crate::analysis::{Analysis, Class};
+use crate::gcode::{LineContent, Motion, Move, Plane, Program};
+use crate::geom::{Axes, Error, LineId, MoveId, Result};
+use crate::machine::{Carries, Machine};
 use crate::segment::Segment;
 use crate::stock::Stock;
 
@@ -65,10 +67,292 @@ pub fn plan(
     stock: &Stock,
     settings: &OptimizeSettings,
 ) -> Result<Plan> {
-    todo!()
+    check_settings(settings)?;
+    if analysis.results.len() != segments.len() {
+        return fail("the analysis does not belong to these segments");
+    }
+    let planner = Planner {
+        program,
+        segments,
+        machine,
+        settings,
+        joinable: joinable(program, segments, analysis),
+        blocked_before: blocked_before(program),
+        clear_z: machine.clearance_z(stock, settings.clearance, program.rotates()),
+    };
+    let mut edits = Vec::new();
+    let mut at = 0;
+    while at < segments.len() {
+        // A run starts with a feed segment.
+        if !planner.joinable[at] || segments[at].rapid {
+            at += 1;
+            continue;
+        }
+        let end = planner.run_end(at);
+        edits.extend(planner.edit(at, planner.lead_in(at, end))?);
+        at = end;
+    }
+    Ok(Plan { edits })
 }
 
 /// One entry per program line.
 pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate> {
-    todo!()
+    // For each line with an edit: how much of its move is covered, and whether
+    // any of that is relinked.
+    let mut covered = vec![(0.0, false); program.lines.len()];
+    for edit in &plan.edits {
+        let relink = matches!(edit.replacement, Replacement::Relink { .. });
+        for id in edit.from.move_id..=edit.to.move_id {
+            let Some(m) = program.moves.get(id as usize) else {
+                break;
+            };
+            let from = if id == edit.from.move_id { edit.from.t } else { 0.0 };
+            let to = if id == edit.to.move_id { edit.to.t } else { 1.0 };
+            if let Some((length, relinked)) = covered.get_mut(m.line as usize) {
+                *length += (to - from).max(0.0);
+                *relinked |= relink;
+            }
+        }
+    }
+    covered
+        .into_iter()
+        .map(|(length, relinked)| {
+            if length <= 0.0 {
+                LineFate::Kept
+            } else if length < 1.0 - SAME {
+                LineFate::Split
+            } else if relinked {
+                LineFate::Deleted
+            } else {
+                LineFate::MadeRapid
+            }
+        })
+        .collect()
+}
+
+/// Positions and lengths closer than this differ only by rounding.
+const SAME: f64 = 1e-9;
+
+struct Planner<'a> {
+    program: &'a Program,
+    segments: &'a [Segment],
+    machine: &'a Machine,
+    settings: &'a OptimizeSettings,
+    /// Per segment: it may be part of a run.
+    joinable: Vec<bool>,
+    blocked_before: Vec<usize>,
+    /// The clearance plane, in program coordinates.
+    clear_z: f64,
+}
+
+impl Planner<'_> {
+    /// The first segment after the run that starts at `from`.
+    fn run_end(&self, from: usize) -> usize {
+        let mut end = from + 1;
+        while end < self.segments.len() && self.joinable[end] && !self.barrier_before(end) {
+            end += 1;
+        }
+        end
+    }
+
+    /// Is there a line that air is not joined across between this segment and
+    /// the one before it?
+    fn barrier_before(&self, segment: usize) -> bool {
+        let last = self.segments[segment - 1].line as usize;
+        let next = self.segments[segment].line as usize;
+        next > last + 1 && self.blocked_before[next] > self.blocked_before[last + 1]
+    }
+
+    /// The end of the run once the lead-in has been given back.
+    fn lead_in(&self, from: usize, end: usize) -> usize {
+        if !self.segments.get(end).is_some_and(|next| !next.rapid) {
+            return end;
+        }
+        let mut end = end;
+        let mut length = 0.0;
+        while end > from && length + SAME < self.settings.lead_in && !self.segments[end - 1].rapid {
+            end -= 1;
+            length += self.segments[end].length;
+        }
+        end
+    }
+
+    /// What to do with the run of segments `from..end`, if anything.
+    fn edit(&self, from: usize, end: usize) -> Result<Option<Edit>> {
+        let run = &self.segments[from..end];
+        let (Some(first), Some(last)) = (run.first(), run.last()) else {
+            return Ok(None);
+        };
+        let feed_travel: f64 = run.iter().filter(|s| !s.rapid).map(|s| s.length).sum();
+        if feed_travel + SAME < self.settings.min_air_run {
+            return Ok(None);
+        }
+        let from = Cursor {
+            move_id: first.move_id,
+            t: first.t0,
+        };
+        let to = Cursor {
+            move_id: last.move_id,
+            t: last.t1,
+        };
+        let moves = self
+            .program
+            .moves
+            .get(from.move_id as usize..=to.move_id as usize);
+        let Some(moves @ [start, ..]) = moves else {
+            return fail("a segment names a move that does not exist");
+        };
+        let straight = moves.len() == 1 && start.motion == Motion::Linear;
+        let rapid = straight && self.machine.rapid_is_straight;
+        if !is_certain(moves, !rapid) {
+            return Ok(None);
+        }
+        let replacement = if rapid {
+            Replacement::Rapid
+        } else {
+            self.relink(start.at(from.t), moves[moves.len() - 1].at(to.t), last.rapid)?
+        };
+        Ok(Some(Edit {
+            from,
+            to,
+            replacement,
+        }))
+    }
+
+    fn relink(&self, start: Axes, end: Axes, ends_with_g0: bool) -> Result<Replacement> {
+        check_retreat(self.machine)?;
+        let clear_z = self.clear_z.max(start[2]).max(end[2]);
+        let plunge_from_z = if ends_with_g0 {
+            end[2]
+        } else {
+            clear_z.min(end[2] + self.settings.plunge_gap)
+        };
+        Ok(Replacement::Relink {
+            clear_z,
+            plunge_from_z,
+            plunge_feed: self.settings.plunge_feed,
+        })
+    }
+}
+
+/// New lines are absolute, so the axes they move, and Z for a relink, must have
+/// been certain before the first of the replaced moves.
+fn is_certain(moves: &[Move], relink: bool) -> bool {
+    let Some(first) = moves.first() else {
+        return true;
+    };
+    let mut needed = [false, false, relink, false, false, false];
+    for m in moves {
+        for (axis, needed) in needed.iter_mut().enumerate() {
+            *needed |= (m.end[axis] - m.start[axis]).abs() > SAME;
+        }
+        // A full circle moves although it ends where it starts.
+        if let Motion::Arc { plane, .. } = m.motion {
+            let in_plane = match plane {
+                Plane::XY => [0, 1],
+                Plane::ZX => [2, 0],
+                Plane::YZ => [1, 2],
+            };
+            in_plane.iter().for_each(|&axis| needed[axis] = true);
+        }
+    }
+    needed
+        .iter()
+        .zip(first.certain)
+        .all(|(&needed, certain)| certain || !needed)
+}
+
+/// Retreating upward is only known to be clear when every rotary axis is a
+/// table along X.
+fn check_retreat(machine: &Machine) -> Result<()> {
+    let along_x = |d: [f64; 3]| d[1].hypot(d[2]) <= SAME * d[0].abs();
+    let safe = machine
+        .rotary
+        .iter()
+        .all(|axis| axis.carries == Carries::Table && along_x(axis.direction));
+    if safe {
+        Ok(())
+    } else {
+        fail("air can only be relinked when every rotary axis is a table along X")
+    }
+}
+
+fn check_settings(settings: &OptimizeSettings) -> Result<()> {
+    let values = [
+        ("minimum air run", settings.min_air_run),
+        ("lead-in", settings.lead_in),
+        ("clearance", settings.clearance),
+        ("plunge gap", settings.plunge_gap),
+        ("plunge feed", settings.plunge_feed),
+    ];
+    for (name, value) in values {
+        if !(value.is_finite() && value >= 0.0) {
+            return fail(&format!("the {name} must be zero or more, not {value}"));
+        }
+    }
+    if settings.plunge_feed == 0.0 {
+        return fail("the plunge feed must be more than zero");
+    }
+    Ok(())
+}
+
+/// A line that air is not joined across, and whose move is never edited.
+fn is_blocking(content: LineContent) -> bool {
+    matches!(
+        content,
+        LineContent::Barrier
+            | LineContent::Move {
+                has_other_commands: true,
+                ..
+            }
+    )
+}
+
+/// How many blocking lines come before each line.
+fn blocked_before(program: &Program) -> Vec<usize> {
+    let mut count = 0;
+    program
+        .lines
+        .iter()
+        .map(|line| {
+            let before = count;
+            count += usize::from(is_blocking(line.content));
+            before
+        })
+        .collect()
+}
+
+/// Which segments are air, or a G0 that cuts nothing, on a line that may be
+/// edited.
+fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec<bool> {
+    let rapid_cuts: HashSet<_> = analysis.rapid_cuts.iter().collect();
+    // A G0 that cuts anywhere stays as it is: split, it might take another path.
+    let cutting_rapids: HashSet<MoveId> = segments
+        .iter()
+        .zip(&analysis.results)
+        .filter(|(s, result)| s.rapid && (result.class != Class::Air || rapid_cuts.contains(&s.id)))
+        .map(|(s, _)| s.move_id)
+        .collect();
+    let editable = |line: LineId| {
+        program
+            .lines
+            .get(line as usize)
+            .is_some_and(|line| !is_blocking(line.content))
+    };
+    segments
+        .iter()
+        .zip(&analysis.results)
+        .map(|(segment, result)| {
+            result.class == Class::Air
+                && !cutting_rapids.contains(&segment.move_id)
+                && editable(segment.line)
+        })
+        .collect()
+}
+
+fn fail<T>(message: &str) -> Result<T> {
+    Err(Error {
+        message: message.to_string(),
+        line: None,
+    })
 }

@@ -9,11 +9,14 @@
 
 use std::path::Path;
 
+use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::emit::emit;
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
-use camulator::geom::Axes;
+use camulator::geom::{Axes, Pose};
 use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
-use camulator::optimize::{Cursor, Edit, Plan, Replacement};
+use camulator::optimize::{plan, Cursor, Edit, OptimizeSettings, Plan, Replacement};
+use camulator::segment::{Path as Cut, Segment};
+use camulator::stock::{Stock, StockShape, ZZero};
 
 const ZERO: Axes = [0.0; 6];
 /// Coordinates may be off by the output rounding, also after many relative
@@ -262,6 +265,23 @@ fn near_feed(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
+/// Is the speed right? Where rounding took a hair of XYZ travel out of a turn, F
+/// means something else, so the times must agree. Such a move may take longer
+/// if its F is unchanged.
+fn same_speed(want: &Want, got: &Want, machine: &Machine) -> bool {
+    let same_feed = near_feed(want.feed, got.feed) || near_feed(want.or_feed, got.feed);
+    let path = |w: &Want| (0..3).map(|i| w.end[i] - w.start[i]).fold(0.0, f64::hypot);
+    let turns = (3..6).any(|i| (got.end[i] - got.start[i]).abs() > 1e-6);
+    let lost_travel = want.motion == Motion::Linear && path(want) > 1e-6 && path(got) <= 1e-6;
+    let (Some(want_feed), Some(got_feed), true) = (want.feed, got.feed, lost_travel && turns)
+    else {
+        return same_feed;
+    };
+    let wanted = machine.feed_distance(&want.start, &want.end, path(want)) / want_feed;
+    let ratio = machine.feed_distance(&got.start, &got.end, 0.0) / got_feed / wanted;
+    ratio > 0.99 && (ratio < 1.01 || same_feed)
+}
+
 fn same_motion(want: &Want, got: Motion) -> bool {
     match (want.motion, got) {
         // Ends that round to one point: written as G1.
@@ -286,9 +306,15 @@ fn same_motion(want: &Want, got: Motion) -> bool {
                 camulator::gcode::Plane::ZX => 1,
                 camulator::gcode::Plane::YZ => 0,
             };
+            // On a tiny arc, rounding alone turns the ends noticeably.
+            let radius = (0..3)
+                .filter(|&i| i != normal)
+                .map(|i| want.start[i] - c1[i])
+                .fold(0.0, f64::hypot);
+            let tolerance = 0.2 + (0.0006 / radius).to_degrees();
             p1 == p2
                 && (0..3).all(|i| i == normal || near(c1[i], c2[i]))
-                && (s1 - s2).abs() < 0.2
+                && (s1 - s2).abs() < tolerance
         }
         (a, b) => a == b,
     }
@@ -437,19 +463,27 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
         .map(Want::of)
         .filter(|w| !w.is_nothing())
         .collect();
-    for (i, (w, g)) in want.iter().zip(&got).enumerate() {
-        let same = same_motion(w, g.motion)
+    let same = |w: &Want, g: &Want| {
+        same_motion(w, g.motion)
             && near_axes(&w.start, &g.start)
             && near_axes(&w.end, &g.end)
-            && (near_feed(w.feed, g.feed) || near_feed(w.or_feed, g.feed))
-            && w.tool == g.tool;
-        assert!(
-            same,
-            "{}",
-            context(&format!("move {i}: wanted {w:?}\ngot {g:?}"))
-        );
+            && same_speed(w, g, machine)
+            && w.tool == g.tool
+    };
+    // A move at the limit of the output's rounding may be on one side only.
+    let slight = |w: &Want| {
+        !matches!(w.motion, Motion::Arc { .. })
+            && (0..6).all(|i| (w.end[i] - w.start[i]).abs() < 2.0 * NEAR)
+    };
+    let (mut i, mut j) = (0, 0);
+    while i < want.len() || j < got.len() {
+        match (want.get(i), got.get(j)) {
+            (Some(w), Some(g)) if same(w, g) => (i, j) = (i + 1, j + 1),
+            (Some(w), _) if slight(w) => i += 1,
+            (_, Some(g)) if slight(g) => j += 1,
+            (w, g) => panic!("{}", context(&format!("move {i}: wanted {w:?}\ngot {g:?}"))),
+        }
     }
-    assert_eq!(want.len(), got.len(), "{}", context("number of moves"));
 
     // Lines outside every edit are there unchanged, and mean what they meant.
     let touched = touched(&before, edits);
@@ -1132,33 +1166,61 @@ fn check_from_elsewhere(text: &str, edits: &[Edit]) {
     let parsed = |text: &str| parse(text, ELSEWHERE, &machine.dialect).unwrap();
     let (before, after) = (parsed(text), parsed(&out));
     let replaced = touched(&before, edits);
-    let mut stated = [false; 6];
+    // The axes stated up to and including each line.
+    let stated: Vec<[bool; 6]> = before
+        .lines
+        .iter()
+        .scan([false; 6], |stated, line| {
+            if let LineContent::Move { id, .. } = line.content {
+                let flags = before.moves[id as usize].stated;
+                (0..6).for_each(|axis| stated[axis] |= flags[axis]);
+            }
+            Some(*stated)
+        })
+        .collect();
+    let wrong = |line: usize, got: &ControllerState| {
+        (0..6).filter(|&axis| stated[line][axis]).find_map(|axis| {
+            let want = before.lines[line].state_after.position[axis].unwrap();
+            let got = got.position[axis].unwrap();
+            let message = format!("axis {axis} after line {}: {want} became {got}", line + 1);
+            (!near(want, got)).then_some(message)
+        })
+    };
+    // Each stretch of lines outside every edit, found again in the output.
     let mut at = 0;
-    for (i, line) in before.lines.iter().enumerate() {
-        if let LineContent::Move { id, .. } = line.content {
-            let flags = before.moves[id as usize].stated;
-            (0..6).for_each(|axis| stated[axis] |= flags[axis]);
-        }
-        let last = i + 1 == before.lines.len();
-        let got = if last {
-            after.lines.last().unwrap()
-        } else if replaced[i] {
+    let mut i = 0;
+    while i < before.lines.len() {
+        if replaced[i] {
+            i += 1;
             continue;
-        } else {
-            at += after.lines[at..]
-                .iter()
-                .position(|l| l.text == line.text)
-                .unwrap_or_else(|| panic!("line {} is gone:\n{out}", i + 1));
-            &after.lines[at]
+        }
+        let end = (i..before.lines.len())
+            .find(|&j| replaced[j])
+            .unwrap_or(before.lines.len());
+        let block = &before.lines[i..end];
+        let places = || {
+            (at..after.lines.len()).filter(|&at| {
+                let out = after.lines[at..].iter().map(|l| &l.text);
+                out.len() >= block.len() && block.iter().map(|l| &l.text).zip(out).all(|(a, b)| a == b)
+            })
         };
-        for axis in (0..6).filter(|&axis| stated[axis]) {
-            let want = line.state_after.position[axis].unwrap();
-            let got = got.state_after.position[axis].unwrap();
-            assert!(
-                near(want, got),
-                "axis {axis} after line {}: {want} became {got}\n{out}",
-                i + 1
-            );
+        let differs = |at: usize| {
+            (i..end).find_map(|line| wrong(line, &after.lines[at + line - i].state_after))
+        };
+        // A new line may read like a kept one: prefer where the positions agree.
+        let found = places()
+            .find(|&at| differs(at).is_none())
+            .or_else(|| places().next())
+            .unwrap_or_else(|| panic!("lines {}..{end} are gone:\n{out}", i + 1));
+        if let Some(difference) = differs(found) {
+            panic!("{difference}\n{out}");
+        }
+        at = found + block.len();
+        i = end;
+    }
+    if let (Some(line), Some(got)) = (before.lines.len().checked_sub(1), after.lines.last()) {
+        if let Some(difference) = wrong(line, &got.state_after) {
+            panic!("at the end, {difference}\n{out}");
         }
     }
 }
@@ -1173,6 +1235,19 @@ fn a_replaced_line_may_be_the_only_one_that_brings_the_machine_there() {
     check_from_elsewhere(text, &[rapid((0, 0.0), (0, 1.0))]);
     check_from_elsewhere(text, &[rapid((0, 0.0), (0, 0.5))]);
     check_from_elsewhere(text, &[rapid((0, 0.5), (0, 1.0))]);
+}
+
+#[test]
+fn the_first_new_line_of_a_split_line_carries_the_stated_axes() {
+    let text = "G0 X0 Y0\nG1 X10 Y0 F600\n";
+    for ((from, to), lines) in [
+        ((0.25, 0.75), "G1 X2.5 Y0 F600\nG0 X7.5\nG1 X10\n"),
+        ((0.0, 0.5), "G0 X5 Y0\nG1 X10 F600\n"),
+        ((0.5, 1.0), "G1 X5 Y0 F600\nG0 X10\nG1\n"),
+    ] {
+        let out = emitted(text, &[rapid((1, from), (1, to))]);
+        assert_eq!(out, format!("G0 X0 Y0\n{lines}"));
+    }
 }
 
 #[test]
@@ -1369,9 +1444,9 @@ fn split_pieces_keep_their_speed_while_the_radius_changes() {
 #[test]
 fn the_scaled_f_is_written_and_the_old_one_restored() {
     // The head ends at radius 20: P = 155.664 for one turn. The whole move has
-    // two turns of P = 218.496. F = 600 * (155.664 / 436.991) / 0.5 = 427.459.
+    // two turns of P = 218.496. F = 600 * (155.6637 / 436.9911) / 0.5 = 427.4605.
     let out = check_on(WIDENING, &[rapid((1, 0.5), (1, 1.0))], &turn_length());
-    assert!(out.contains(" F427.459\n"), "{out}");
+    assert!(out.contains(" F427.461\n"), "{out}");
     assert!(out.contains("F600\nG1 X20\n"), "{out}");
 }
 
@@ -1635,7 +1710,7 @@ fn random_program(random: &mut Random) -> String {
 }
 
 /// A valid plan: edits of editable moves with no barrier between them.
-fn random_plan(random: &mut Random, program: &Program) -> Vec<Edit> {
+fn random_plan(random: &mut Random, program: &Program, machine: &Machine) -> Vec<Edit> {
     let editable = |i: usize| {
         let line = &program.lines[program.moves[i].line as usize];
         matches!(
@@ -1680,7 +1755,8 @@ fn random_plan(random: &mut Random, program: &Program) -> Vec<Edit> {
         }
         let (start, end) = (first.at(from), last.at(to));
         let from = (first.id, from);
-        if i == j && first.motion == Motion::Linear && random.chance(2) {
+        let straight = i == j && first.motion == Motion::Linear;
+        if straight && machine.rapid_is_straight && random.chance(2) {
             edits.push(rapid(from, (last.id, to)));
         } else {
             let clear = 50.0_f64.max(start[2]).max(end[2]);
@@ -1696,27 +1772,280 @@ fn random_plan(random: &mut Random, program: &Program) -> Vec<Edit> {
     edits
 }
 
-fn random_round_trips(seed: u64, machine: &Machine) {
-    let mut random = Random(seed);
-    let mut edits_made = 0;
-    for _ in 0..300 {
-        let text = random_program(&mut random);
-        let edits = random_plan(&mut random, &program(&text));
-        edits_made += edits.len();
-        check_on(&text, &edits, machine);
+fn random_round_trips(seeds: std::ops::Range<u64>, programs: usize, machine: &Machine) {
+    let (mut edits_made, mut tried, mut refused) = (0, 0, 0);
+    for seed in seeds {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for _ in 0..programs {
+            let text = random_program(&mut random);
+            let edits = random_plan(&mut random, &program(&text), machine);
+            edits_made += edits.len();
+            tried += 1;
+            // These programs have more decimals than the output, so emit may
+            // rightly refuse: see the message.
+            let plan = Plan {
+                edits: edits.clone(),
+            };
+            match emit(&program_on(&text, machine), &plan, machine) {
+                Err(e) if e.message.starts_with("rounding the position") => refused += 1,
+                _ => {
+                    check_on(&text, &edits, machine);
+                }
+            }
+        }
     }
     assert!(
-        edits_made > 500,
+        edits_made > tried,
         "only {edits_made} edits: the generator is too weak"
     );
+    println!("{refused} of {tried} programs refused");
+    assert!(refused * 20 <= tried, "{refused} of {tried} programs refused");
+}
+
+/// The shipped Z1 profile: a crooked G0, turn length and a line limit.
+fn z1() -> Machine {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines/makera-z1-pro.json");
+    Machine::load(&path).unwrap()
 }
 
 #[test]
 fn random_programs_and_plans_survive_the_round_trip() {
-    random_round_trips(0x1234_5678_9abc_def1, &machine());
+    random_round_trips(0..1, 20, &machine());
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_programs_and_plans_survive_the_round_trip() {
+    random_round_trips(0..300, 100, &machine());
 }
 
 #[test]
 fn random_programs_survive_under_the_turn_length_rule() {
-    random_round_trips(0x0fed_cba9_8765_4321, &turn_length());
+    random_round_trips(1..2, 20, &turn_length());
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_programs_survive_under_the_turn_length_rule() {
+    random_round_trips(1000..1300, 100, &turn_length());
+}
+
+#[test]
+fn random_programs_survive_on_the_z1_profile() {
+    random_round_trips(2..3, 20, &z1());
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_programs_survive_on_the_z1_profile() {
+    random_round_trips(2000..2300, 100, &z1());
+}
+
+// ---------------------------------------------------------------- the test data files
+
+fn data_files() -> Vec<(String, String)> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let mut paths: Vec<_> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().map_or(false, |e| e == "nc"))
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(path).unwrap())
+        })
+        .collect()
+}
+
+/// Any valid plan, not only what the planner would choose.
+fn random_plans_on(files: &[(String, String)], rounds: u64) {
+    let machine = z1();
+    for (name, text) in files {
+        let program = program_on(text, &machine);
+        for round in 0..rounds {
+            let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let edits = random_plan(&mut random, &program, &machine);
+            let checked = std::panic::catch_unwind(|| check_on(text, &edits, &machine));
+            assert!(checked.is_ok(), "{name}, round {round}");
+        }
+    }
+}
+
+/// What the planner chooses for a made up analysis: mostly air, in stretches.
+fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<Edit> {
+    let mut segments = Vec::new();
+    let mut results = Vec::new();
+    let mut class = Class::Air;
+    for m in &program.moves {
+        let turned = (m.end[3] - m.start[3]).abs();
+        let travel = if m.path_mm() > 0.0 { m.path_mm() } else { turned };
+        let count = (travel.ceil() as usize).min(12);
+        for i in 0..count {
+            if random.chance(15) {
+                class = random.pick(&[Class::Air, Class::Air, Class::Cutting, Class::Contact]);
+            }
+            let rapid = m.motion == Motion::Rapid;
+            let pose = Pose {
+                tip: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+            };
+            let (t0, t1) = (i as f64 / count as f64, (i + 1) as f64 / count as f64);
+            segments.push(Segment {
+                id: segments.len() as u32 + 1,
+                move_id: m.id,
+                line: m.line,
+                t0,
+                t1,
+                start: m.at(t0),
+                end: m.at(t1),
+                path: Cut::Straight {
+                    start: pose,
+                    end: pose,
+                },
+                rapid,
+                tool: m.tool,
+                length: travel / count as f64,
+                minutes: 0.01,
+            });
+            // A G0 has no margin, so it is air or cutting.
+            let class = if rapid && class == Class::Contact {
+                Class::Air
+            } else {
+                class
+            };
+            results.push(SegmentResult {
+                class,
+                volume: 0.0,
+                load: 0.0,
+            });
+        }
+    }
+    let analysis = Analysis {
+        results,
+        rapid_cuts: Vec::new(),
+    };
+    let stock = Stock {
+        shape: StockShape::Box {
+            x: 100.0,
+            y: 40.0,
+            z: 10.0,
+        },
+        z_zero: ZZero::Surface,
+        xy_zero: [0.0, 20.0],
+    };
+    let settings = OptimizeSettings {
+        min_air_run: random.pick(&[0.0, 2.0, 5.0]),
+        lead_in: random.pick(&[0.0, 1.0, 3.0]),
+        clearance: 5.0,
+        plunge_gap: 1.0,
+        plunge_feed: 200.0,
+    };
+    plan(program, &segments, &analysis, machine, &stock, &settings)
+        .unwrap_or_else(|e| panic!("{e}"))
+        .edits
+}
+
+fn planned_edits_on(files: &[(String, String)], rounds: u64) {
+    let mut made = 0;
+    for machine in [z1(), machine()] {
+        for (name, text) in files {
+            // The plain test machine knows no drop-turns line.
+            if parse(text, ZERO, &machine.dialect).is_err() {
+                continue;
+            }
+            let program = program_on(text, &machine);
+            for round in 0..rounds {
+                let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+                let edits = planned_on(&mut random, &program, &machine);
+                made += edits.len();
+                let checked = std::panic::catch_unwind(|| check_on(text, &edits, &machine));
+                assert!(checked.is_ok(), "{name}, round {round}");
+            }
+        }
+    }
+    assert!(made > 0, "the planner never found anything");
+}
+
+fn small_data_file() -> Vec<(String, String)> {
+    let mut files = data_files();
+    files.retain(|(name, _)| name == "gen_4axis_air_toolchange.nc");
+    files
+}
+
+#[test]
+fn random_plans_on_a_data_file_survive_the_round_trip() {
+    random_plans_on(&small_data_file(), 3);
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_plans_on_every_data_file_survive_the_round_trip() {
+    random_plans_on(&data_files(), 300);
+}
+
+#[test]
+fn planned_edits_on_a_data_file_survive_the_round_trip() {
+    planned_edits_on(&small_data_file(), 3);
+}
+
+#[test]
+#[ignore = "long"]
+fn many_planned_edits_on_every_data_file_survive_the_round_trip() {
+    planned_edits_on(&data_files(), 200);
+}
+
+// ---------------------------------------------------------------- planned edits, machine elsewhere
+
+/// G90 lines only, stating any part of the axes, so that the planner's rule on
+/// certain positions decides what may be edited.
+fn elsewhere_program(random: &mut Random) -> String {
+    let mut text = String::new();
+    for i in 0..25 {
+        if random.chance(8) {
+            text.push_str(random.pick(&["M8\n", "M6\n", "(note)\n"]));
+        }
+        let mut line = format!("G{}", if random.chance(4) { 0 } else { 1 });
+        let mut any = false;
+        for (axis, letter) in ["X", "Y", "Z", "A"].iter().enumerate() {
+            if random.chance(if i == 0 { 2 } else { 3 }) {
+                let value = random.below(5) as i64 * if axis == 3 { 30 } else { 4 };
+                line.push_str(&format!(" {letter}{value}"));
+                any = true;
+            }
+        }
+        if any {
+            text.push_str(&line);
+            text.push_str(" F600\n");
+        }
+    }
+    text
+}
+
+fn planned_edits_from_elsewhere(seeds: std::ops::Range<u64>, programs: usize) {
+    let mut made = 0;
+    for seed in seeds {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for _ in 0..programs {
+            let text = elsewhere_program(&mut random);
+            let edits = planned_on(&mut random, &program(&text), &machine());
+            made += edits.len();
+            check_from_elsewhere(&text, &edits);
+        }
+    }
+    assert!(made > 0, "the planner never found anything");
+}
+
+#[test]
+fn planned_edits_end_in_the_same_places_wherever_the_machine_is() {
+    planned_edits_from_elsewhere(0..1, 40);
+}
+
+#[test]
+#[ignore = "long"]
+fn many_planned_edits_end_in_the_same_places_wherever_the_machine_is() {
+    planned_edits_from_elsewhere(0..300, 200);
 }

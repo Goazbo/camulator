@@ -175,8 +175,8 @@ impl Machine {
         }
     }
 
-    /// The distance F applies to, in mm, or in degrees when only rotary axes
-    /// move. Ignores the axis limits.
+    /// What F divides to give the time, in the unit of the feed rule. Ignores
+    /// the axis limits.
     pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64 {
         let degrees = self
             .rotary

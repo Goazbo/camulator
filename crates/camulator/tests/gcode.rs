@@ -1384,3 +1384,159 @@ fn a_unit_change_leaves_the_written_feed() {
     assert_eq!(feeds("F600\nG20\n"), (Some(600.0), Some(600.0)));
     assert_eq!(feeds("G20\nF10\nG21\n"), (Some(254.0), Some(10.0)));
 }
+
+// ---------------------------------------------------------------- certain axes
+
+/// The axes that were certain when the last move started, as letters.
+fn certain(text: &str) -> String {
+    let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
+    let p = parse(text, START, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"));
+    let flags = last_move(&p).certain;
+    "XYZABC".chars().zip(flags).filter(|(_, certain)| *certain).map(|(letter, _)| letter).collect()
+}
+
+#[test]
+fn nothing_is_certain_at_the_start() {
+    assert_eq!(certain("G0 X10 Y0 Z5\n"), "");
+}
+
+#[test]
+fn an_axis_stated_in_g90_is_certain_from_the_next_move_on() {
+    assert_eq!(certain("G0 X10\nG0 Y2\n"), "X");
+    assert_eq!(certain("G0 X1 A0\nG0 Y2 Z3\nG0 X5\n"), "XYZA");
+    // Also when the value is where the program already was.
+    assert_eq!(certain("G0 Y2\nG0 X5\n"), "Y");
+}
+
+#[test]
+fn g91_words_make_nothing_certain_and_take_nothing_away() {
+    assert_eq!(certain("G91\nG0 X10 Y1\nG0 X1\n"), "");
+    assert_eq!(certain("G0 X10\nG91\nG0 X1 Y1\nG0 X1\n"), "X");
+}
+
+#[test]
+fn a_tool_change_leaves_nothing_certain() {
+    assert_eq!(certain("G0 X1 Y1 Z1\nM6\nG0 X5\n"), "");
+    assert_eq!(certain("G0 X1 Y1 Z1\nT2 M6\nG0 Z5\nG0 X5\n"), "Z");
+}
+
+#[test]
+fn a_tool_change_on_a_move_line_happens_before_the_move() {
+    assert_eq!(certain("G0 X1 Y1\nG0 X5 M6\n"), "");
+    assert_eq!(certain("G0 X1 Y1\nG0 X5 M6\nG0 Y2\n"), "X");
+}
+
+#[test]
+fn homing_and_machine_coordinates_leave_nothing_certain() {
+    // Only Z is moved, but every axis loses its certainty. Restating Z, which
+    // is a barrier from an unknown position, brings back only Z.
+    for line in ["G28 Z0", "G30 Z0", "G53 G0 Z-3"] {
+        let text = format!("G0 X1 Y1 Z1 A0\n{line}\nG0 Z0\nG0 X5\n");
+        assert_eq!(certain(&text), "Z", "{line}");
+    }
+}
+
+#[test]
+fn a_g0_from_an_unknown_position_states_its_axes() {
+    assert_eq!(certain("G28\nG0 X0 Y0 Z0 A0\nG1 X5 F10\n"), "XYZA");
+}
+
+#[test]
+fn g92_and_drop_turns_leave_certainty_as_it_is() {
+    assert_eq!(certain("G0 X1\nG92 X0 Y0\nG0 X5\n"), "X");
+    assert_eq!(certain("G0 A725\nG92.4 A0 S0\nG0 X5\n"), "A");
+    assert_eq!(certain("G0 X1\nG92.1\nG0 X5\n"), "X");
+}
+
+#[test]
+fn a_restated_position_in_the_other_unit_leaves_a_turn_rotary_only() {
+    // 0.25 in is not exactly 6.35 mm in floating point.
+    let p = run("G0 Z6.35\nG20\nG1 Z0.25 A90 F10\n");
+    assert_eq!(last_move(&p).feed, Some(10.0));
+}
+
+// ---------------------------------------------------------------- random and damaged input
+
+/// xorshift64.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+const PIECES: &[&str] = &[
+    "G0", "G1", "G2", "G3", "G4", "G10", "G17", "G18", "G19", "G20", "G21", "G28", "G53", "G80",
+    "G90", "G91", "G91.1", "G92", "G92.1", "G92.4", "M2", "M6", "M30", "X", "Y", "Z", "A", "B",
+    "C", "I", "J", "K", "R", "F", "S", "T", "P", "N", "(", ")", ";", "%", "#", "[", "/", " ", " ",
+    " ", " ", "\n", "\n", "\n", "\r\n", "0", "1", "2", "5", "10", "360", "99999999999", ".", "-",
+    "+", "e9", "\t", "\u{feff}", "é", "切", "\0",
+];
+
+/// A program that parses, to be damaged.
+const SOUND: &str = "G21 G90\nG0 X10 Y0 Z5 A0\nG1 Z-1 F100\nG2 X20 I5 F600\nG91\nG1 X1 A720\n\
+    G92.4 A0 S0\nG90\nG18 G3 X0 R30\nT2 M6\nG28\nG0 X0 Y0 Z0 A0\n(end)\nM30\n";
+
+fn random_text(random: &mut Random) -> String {
+    if random.below(2) == 0 {
+        let count = random.below(120);
+        return (0..count).map(|_| PIECES[random.below(PIECES.len())]).collect();
+    }
+    // Cut, doubled or spliced pieces of a sound program.
+    let mut chars: Vec<char> = SOUND.chars().collect();
+    for _ in 0..=random.below(6) {
+        let at = random.below(chars.len().max(1)).min(chars.len());
+        match random.below(3) {
+            0 => chars.truncate(at),
+            1 => {
+                let end = (at + random.below(12)).min(chars.len());
+                chars.drain(at..end);
+            }
+            _ => {
+                let piece = PIECES[random.below(PIECES.len())];
+                chars.splice(at..at, piece.chars());
+            }
+        }
+    }
+    chars.into_iter().collect()
+}
+
+/// Parsing never panics, and what it accepts it gives back unchanged.
+fn survive_random_input(seeds: std::ops::Range<u64>, texts: usize) {
+    let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
+    let mut accepted = 0;
+    let mut tried = 0;
+    for seed in seeds {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for _ in 0..texts {
+            let text = random_text(&mut random);
+            tried += 1;
+            let result = std::panic::catch_unwind(|| parse(&text, START, &dialect));
+            let result = result.unwrap_or_else(|_| panic!("parse panicked on {text:?}"));
+            if let Ok(p) = result {
+                accepted += 1;
+                let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
+                assert_eq!(joined, text);
+                for m in &p.moves {
+                    let _ = (m.at(0.5), m.path_mm());
+                }
+            }
+        }
+    }
+    assert!(accepted > tried / 20, "only {accepted} of {tried} texts parse");
+}
+
+#[test]
+fn random_and_damaged_input_does_not_panic() {
+    survive_random_input(0..1, 500);
+}
+
+#[test]
+#[ignore = "long"]
+fn much_random_and_damaged_input_does_not_panic() {
+    survive_random_input(0..1000, 3000);
+}

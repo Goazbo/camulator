@@ -80,8 +80,16 @@ fn settings() -> OptimizeSettings {
     }
 }
 
-fn program_from(text: &str, start: Axes) -> Program {
+fn parsed(text: &str, start: Axes) -> Program {
     parse(text, start, &Dialect::default()).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+}
+
+/// Most programs here state no start position, so every move is taken to start
+/// from a certain one. The rule itself is tested with `parsed`.
+fn program_from(text: &str, start: Axes) -> Program {
+    let mut program = parsed(text, start);
+    program.moves.iter_mut().for_each(|m| m.certain = [true; 6]);
+    program
 }
 
 fn program(text: &str) -> Program {
@@ -1145,4 +1153,224 @@ fn a_relink_splits_the_moves_at_its_ends() {
 fn two_edits_in_one_move_leave_it_split() {
     let edits = vec![rapid((0, 0.0), (0, 0.25)), rapid((0, 0.5), (0, 1.0))];
     assert_eq!(fates("G1 X10 F600\n", edits), [Split]);
+}
+
+// ---------------------------------------------------------------- certain positions
+
+/// Plans a program as parsed. Air on every move that goes anywhere.
+fn planned_as_parsed(text: &str, machine: &Machine) -> Plan {
+    let program = parsed(text, ZERO);
+    let classes: Vec<&str> = program
+        .moves
+        .iter()
+        .map(|m| {
+            let goes = m.path_mm() > 0.0 || m.start != m.end;
+            if goes {
+                AIR10
+            } else {
+                ""
+            }
+        })
+        .collect();
+    plan_on(&program, &classes, machine, &stock(), &settings())
+}
+
+#[track_caller]
+fn assert_edits(text: &str, rapid_machine: usize, relink_machine: usize) {
+    let straight = planned_as_parsed(text, &machine());
+    assert_eq!(straight.edits.len(), rapid_machine, "straight G0: {:?}", straight.edits);
+    let crooked = planned_as_parsed(text, &dogleg());
+    assert_eq!(crooked.edits.len(), relink_machine, "crooked G0: {:?}", crooked.edits);
+}
+
+#[test]
+fn an_unstated_z_blocks_a_relink_but_not_a_rapid() {
+    assert_edits("G0 X0 Y0\nG1 X10 F600\n", 1, 0);
+}
+
+#[test]
+fn an_unstated_axis_that_the_run_changes_blocks_both() {
+    assert_edits("G1 X10 F600\n", 0, 0);
+    assert_edits("G0 Y0 Z0\nG1 X10 F600\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nG1 X10 A90 F600\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0 A0\nG1 X10 A90 F600\n", 1, 1);
+}
+
+#[test]
+fn an_unstated_axis_that_the_run_does_not_change_blocks_neither() {
+    assert_edits("G0 X0 Z0\nG1 X10 F600\n", 1, 1);
+}
+
+#[test]
+fn an_arc_changes_both_axes_of_its_plane_even_as_a_full_circle() {
+    assert_edits("G0 Z0\nF600\nG2 I5\n", 0, 0);
+    assert_edits("G0 X0 Z0\nF600\nG2 I5\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nF600\nG2 I5\n", 1, 1);
+}
+
+#[test]
+fn every_move_of_a_run_counts_and_the_start_of_the_first_decides() {
+    // The second line changes Y, which is not certain before the first.
+    assert_edits("G0 X0 Z0\nG1 X10 F600\nG1 Y10\n", 0, 0);
+    // Stating X in the run itself does not make its start certain.
+    assert_edits("G0 Z0\nG1 X10 F600\nG1 X20\n", 0, 0);
+}
+
+#[test]
+fn g91_air_after_a_g90_positioning_line_is_edited() {
+    assert_edits("G0 X0 Y0 Z0\nG91\nG1 X10 F600\n", 1, 1);
+}
+
+#[test]
+fn after_a_tool_change_nothing_is_edited_until_the_axes_are_stated_again() {
+    assert_edits("G0 X0 Y0 Z0\nM6\nG1 X10 F600\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nM6\nG91\nG1 X10 F600\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nM6\nG0 X0 Z0\nG1 X10 F600\n", 1, 1);
+}
+
+#[test]
+fn after_homing_the_axes_must_be_stated_again() {
+    // Here G0 after G28 is a barrier, not a move.
+    assert_edits("G0 X0 Y0 Z0\nG28\nG0 X0 Y0 Z0\nG1 X10 F600\n", 1, 1);
+    assert_edits("G0 X0 Y0 Z0\nG53 G0 Z0\nG0 Z0\nG1 X10 F600\n", 0, 0);
+}
+
+#[test]
+fn a_run_that_is_left_alone_needs_no_table_axis() {
+    let machine = machine_with(vec![head_x()], false);
+    assert!(planned_as_parsed("G0 X0 Y0\nG1 X10 F600\n", &machine).edits.is_empty());
+}
+
+#[test]
+fn a_blocked_run_does_not_block_a_later_one() {
+    let text = "G1 X10 Y0 Z0 F600\nM8\nG1 X20\n";
+    let plan = planned_as_parsed(text, &machine());
+    assert_plan(plan, &[rapid((1, 0.0), (1, 1.0))]);
+}
+
+// ---------------------------------------------------------------- random analyses
+
+/// xorshift64.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+}
+
+fn random_program(random: &mut Random) -> String {
+    let mut text = String::from("G0 X0 Y0 Z0 A0\nF600\n");
+    for i in 0..40 {
+        let x = i * 10 + 10;
+        let line = match random.below(14) {
+            0 => "M8".to_string(),
+            1 => "(note)".to_string(),
+            2 => format!("G0 X{x}"),
+            3 => format!("G1 X{x} M5"),
+            4 => "M6".to_string(),
+            5 => format!("G0 X{x} Y0 Z0 A0"),
+            6 => "G2 I5".to_string(),
+            7 => "G91".to_string(),
+            8 => "G90".to_string(),
+            9 => format!("G1 A{x}"),
+            10 => format!("G1 X{x} Z{}", random.below(5)),
+            _ => format!("G1 X{x}"),
+        };
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+/// What every plan must satisfy, whatever the program and the analysis.
+fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, plan: &Plan) {
+    let settings = settings();
+    let key = |c: Cursor| (c.move_id, c.t);
+    for pair in plan.edits.windows(2) {
+        assert!(key(pair[0].to) <= key(pair[1].from), "{pair:?}");
+    }
+    for e in &plan.edits {
+        assert!(key(e.from) < key(e.to), "{e:?}");
+        let covered: Vec<&Segment> = segments
+            .iter()
+            .filter(|s| (s.move_id, s.t1) > key(e.from) && (s.move_id, s.t0) < key(e.to))
+            .collect();
+        let mut feed = 0.0;
+        for s in &covered {
+            let class = analysis.results[s.id as usize - 1].class;
+            assert_eq!(class, Class::Air, "{e:?}");
+            if !s.rapid {
+                feed += s.length;
+            }
+        }
+        assert!(feed + 1e-6 >= settings.min_air_run, "{e:?}");
+        let (first, last) = (covered[0].line as usize, covered[covered.len() - 1].line as usize);
+        let kept = program.lines[first..=last].iter().any(|l| {
+            matches!(
+                l.content,
+                camulator::gcode::LineContent::Barrier
+                    | camulator::gcode::LineContent::Move { has_other_commands: true, .. }
+            )
+        });
+        assert!(!kept, "an edit over a barrier: {e:?}");
+        let start = &program.moves[e.from.move_id as usize];
+        let relink = matches!(e.replacement, Replacement::Relink { .. });
+        assert!(!relink || start.certain[2], "a relink without a certain Z: {e:?}");
+        for m in &program.moves[e.from.move_id as usize..=e.to.move_id as usize] {
+            for axis in 0..6 {
+                let changes = (m.end[axis] - m.start[axis]).abs() > 1e-9;
+                assert!(!changes || start.certain[axis], "axis {axis} is not certain: {e:?}");
+            }
+        }
+    }
+    assert_eq!(line_fates(program, plan).len(), program.lines.len());
+}
+
+fn plan_random_analyses(seeds: std::ops::Range<u64>, programs: usize) {
+    let (mut edits, mut tried) = (0, 0);
+    for seed in seeds {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        for _ in 0..programs {
+            let text = random_program(&mut random);
+            let program = parsed(&text, ZERO);
+            let classes: Vec<String> = program
+                .moves
+                .iter()
+                .map(|m| {
+                    if m.path_mm() == 0.0 && m.start == m.end {
+                        return String::new();
+                    }
+                    let mostly = ['a', 'a', 'a', 'c', 'o'][random.below(5)];
+                    (0..10)
+                        .map(|_| if random.below(8) == 0 { 'c' } else { mostly })
+                        .collect()
+                })
+                .collect();
+            let classes: Vec<&str> = classes.iter().map(String::as_str).collect();
+            let (segments, analysis) = analysed(&program, &classes);
+            for machine in [machine(), dogleg()] {
+                let plan = plan(&program, &segments, &analysis, &machine, &stock(), &settings())
+                    .unwrap_or_else(|e| panic!("{e} for {text}"));
+                assert_sound(&program, &segments, &analysis, &plan);
+                edits += plan.edits.len();
+                tried += 1;
+            }
+        }
+    }
+    assert!(edits > tried, "only {edits} edits in {tried} plans");
+}
+
+#[test]
+fn plans_for_random_analyses_are_sound() {
+    plan_random_analyses(0..1, 30);
+}
+
+#[test]
+#[ignore = "long"]
+fn plans_for_many_random_analyses_are_sound() {
+    plan_random_analyses(0..500, 200);
 }
