@@ -19,7 +19,7 @@ PHASE 1 - MODULES AND INTERFACES
          check: cargo build passes with empty modules.
 [x] 1.4  Put the interfaces in the code with todo!() bodies. needs 1.1-1.3
          check: cargo check passes; no module uses one below it.
-[ ] 1.5  Choose the external simulator for the end to end test. It should
+[x] 1.5  Choose the external simulator for the end to end test. It should
          support a rotary axis. If none does: an external one for 3 axis, and
          for 4 axis an external gcode interpreter plus a small, slow stock
          simulator that is written separately and used only by tests.
@@ -27,6 +27,11 @@ PHASE 1 - MODULES AND INTERFACES
          that allows it, and generated ones. Run them through the external
          simulator to know they are good. Record source, license, stock and
          tools for each. needs 1.5
+         Decided in 1.5: CAMotics (camsim) for 3 axis stock. For 4 axis,
+         LinuxCNC's rs274 for the motion, plus our own test-only simulator.
+[ ] 1.7  Test-only reference simulator for 4 axis, written without looking at
+         camulator's code. Setup script for the external tools.
+         check: agrees with camsim on the 3 axis files.
 
 
 PHASE 2 - IMPLEMENT THE MODULES

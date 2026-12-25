@@ -1,3 +1,6 @@
 /target
 *~
 .*.swp
+# Public GPL and AGPL samples: fetched by a script, not kept in this repository.
+/crates/camulator/tests/data/pub_*
+/crates/camulator/tests/data/LICENSE-*

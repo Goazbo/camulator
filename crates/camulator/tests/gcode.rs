@@ -1095,6 +1095,31 @@ fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
 // ---------------------------------------------------------------- settled details
 
 #[test]
+fn makera_g92_4_drops_whole_turns_of_a_without_moving() {
+    // 1090 = 3 * 360 + 10; exactly one turn stays.
+    for (before, after) in [(1090.0, 10.0), (-1090.0, -10.0), (360.0, 360.0), (90.0, 90.0), (720.0, 0.0)] {
+        let p = run(&format!("G0 X1 A{before}\nG92.4 A0 S0\nG0 X2\n"));
+        assert_eq!(p.lines[1].content, LineContent::Barrier, "{before}");
+        assert_eq!(p.moves.len(), 2, "{before}");
+        assert_eq!(p.lines[1].state_after.position[3], Some(after), "{before}");
+        assert_eq!(p.moves[1].start[3], after, "{before}");
+        assert_eq!(p.moves[1].start[0], 1.0, "{before}");
+    }
+}
+
+#[test]
+fn other_forms_of_g92_are_refused() {
+    assert_refused(&["G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0", "G92.4 A0 S0 G0 X1", "G92.1", "G92.2"]);
+}
+
+#[test]
+fn the_end_of_a_makera_program_is_accepted() {
+    let p = run("G90 G21 G17\nG54\nM5\nT1 M6\nS12000 M3\nG0 X0 Y0 Z45 A0\nG0 Z45\nG92.4 A0 S0\nM5\nG53 G0 Z-3\nG28\nM2\n");
+    assert_eq!(p.moves.len(), 2);
+    assert_eq!(position(&p)[..4], [None; 4]);
+}
+
+#[test]
 fn axis_words_without_a_motion_code_are_refused() {
     assert_eq!(error_line("G21\nX5\n"), 1);
     assert_eq!(error_line("G0 X1\nG80\nX5\n"), 2);

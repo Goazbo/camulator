@@ -176,10 +176,21 @@ F rule, for moves that mix XYZ and rotary axes:
   XyzOnly         F applies to the XYZ distance
   DegreesAsMm     degrees count as mm in the distance
   When only rotary axes move, F is degrees per minute.
+  Makera          the rule of the Makera Z1 firmware:
+      P = 2 pi r + 30, where r is the distance of the end point from program
+          Y0 Z0, but at least 1
+      XYZ and rotary together:  max(XYZ path, degrees * P / 360) / F
+      rotary only:              degrees * min(P, 360) / 360 / F
 
-Which one the Z1 Pro uses is unknown. Test with the spindle off and the tool
-clear of everything, from X0 A0:  G1 X1 A360 F360
-About 60 seconds means DegreesAsMm. Much faster means XyzOnly.
+The Makera rule and the numbers in the Z1 Pro profile come from the notes of
+the OpenChuckCAM project (machines/makera-z1.toml, decision 0007), whose owner
+measured them on a Makera Z1, firmware 1.1.2 and 1.1.3: X and Y 1200 mm/min, Z
+600 mm/min, A 1800 degrees/min, the same for G0; and positive A turns the stock
+right-handed about +X, which is "reversed" in the convention below. That was a
+Z1, not a Z1 Pro, so the profile stays "unconfirmed" until checked.
+
+The time of a segment is its share of the whole move's time, but not less than
+the axis limits allow for that segment.
 
 Conventions [ASSUMED]:
   - At rotary zero, stock frame position = program position + program zero.
@@ -211,7 +222,7 @@ Kept in place and not interpreted: M3, M5, G4 and anything else that does not
 affect position.
 
 Refused with a clear error, because the simulation would be wrong: G93,
-G41/G42, G81-G89 drilling cycles, G92.
+G41/G42, G81-G89 drilling cycles, G92 (with one exception, below).
 
 G28, G30 and G53 moves are kept. The position is unknown after them until each
 axis is given again in absolute coordinates. A cutting move from an unknown
@@ -221,6 +232,10 @@ become unknown. G28/G30/G53 with axis words affect those axes; without, all.
 [ASSUMED]
 
 Details [ASSUMED]:
+  - G92.4 A0 S0, which Makera programs use to drop whole turns of A without
+    moving, is a barrier. If A is beyond 360 either way it becomes the
+    remainder of A / 360, keeping its sign. Exactly 360 stays. Every other G92
+    form is refused.
   - Also refused: G55-G59 (one zero only), G10, G95, G90.1, subprogram calls
     (M97 M98), variables and expressions (# and [ ]), and any unknown G code
     that has axis words. An unknown G code without axis words is a barrier with
@@ -332,8 +347,11 @@ optimize settings, before/after comparison, save.
 9. OPEN POINTS
 --------------
 
-  - The Z1 Pro's F rule, speed limits, rotary direction, and whether G0 is
-    straight. Needs the machine or its documentation.
-  - What the Z1 Pro does to the position during M6. Assumed unchanged.
+  - Whether the Z1 Pro behaves as the Z1 does, and whether its G0 is straight.
+  - M6 on the Z1 is reported to end at the G28 position, not where it started.
+    camulator assumes the position is unchanged. This matters only for a
+    program that does not give X, Y and Z again after M6.
+  - The Z1 firmware is reported to cut lines longer than 63 characters. emit
+    must not write longer ones.
   - Sample files from the CAM tools. They are large, so they come later. The
     first tests use generated files and small public ones.

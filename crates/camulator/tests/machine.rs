@@ -474,6 +474,50 @@ fn builtin_profiles_are_valid_and_include_the_z1_pro_with_a_table_a_axis() {
     let z1 = profiles.iter().find(|p| p.name.contains("Z1 Pro")).expect("a Z1 Pro profile");
     assert_eq!(z1.rotary.len(), 1);
     assert_eq!((z1.rotary[0].index, z1.rotary[0].carries), (3, Carries::Table));
-    // Nobody has measured it yet, and the user must be able to see that.
+    // Positive A turns the stock right-handed, so the tool left-handed.
+    assert!(z1.rotary[0].reversed);
+    assert_eq!(z1.max_rate[..4], [1200.0, 1200.0, 600.0, 1800.0]);
+    assert_eq!(z1.feed_rule, FeedRule::Makera);
+    // Measured on a Z1, not a Z1 Pro, and the user must be able to see that.
     assert!(z1.name.contains("unconfirmed"));
+}
+
+// Makera feed rule: P = 2 pi r + 30, r from the end point's Y and Z
+
+#[test]
+fn makera_feed_of_a_mixed_move_uses_the_longer_of_path_and_rotation() {
+    let m = with_rule(FeedRule::Makera);
+    // r = 10, P = 92.83: 90 degrees count as 23.2 mm, more than the 10 mm path.
+    let to = axes(10.0, 6.0, 8.0, 90.0, 0.0);
+    let p = 20.0 * PI + 30.0;
+    assert_minutes(&m, axes(0.0, 6.0, 8.0, 0.0, 0.0), to, 10.0, Some(100.0), 90.0 * p / 360.0 / 100.0);
+    // 50 mm of path is more than 23.2.
+    let to = axes(50.0, 6.0, 8.0, 90.0, 0.0);
+    assert_minutes(&m, axes(0.0, 6.0, 8.0, 0.0, 0.0), to, 50.0, Some(100.0), 0.5);
+}
+
+#[test]
+fn makera_feed_of_a_rotary_only_move_is_capped_at_degrees() {
+    let m = with_rule(FeedRule::Makera);
+    let turn = |z: f64| (axes(0.0, 0.0, z, 0.0, 0.0), axes(0.0, 0.0, z, 360.0, 0.0));
+    let (from, to) = turn(10.0);
+    assert_minutes(&m, from, to, 0.0, Some(360.0), (20.0 * PI + 30.0) / 360.0);
+    // r = 60: P = 407, capped at 360, so F is plain degrees per minute.
+    let (from, to) = turn(60.0);
+    assert_minutes(&m, from, to, 0.0, Some(360.0), 1.0);
+}
+
+#[test]
+fn makera_feed_counts_a_radius_below_1_as_1() {
+    let m = with_rule(FeedRule::Makera);
+    let to = axes(0.0, 0.0, 0.0, 360.0, 0.0);
+    assert_minutes(&m, HOME, to, 0.0, Some(100.0), (2.0 * PI + 30.0) / 100.0);
+}
+
+#[test]
+fn makera_feed_without_rotation_is_length_over_feed_and_axis_limits_hold() {
+    let m = with_rule(FeedRule::Makera);
+    assert_minutes(&m, HOME, axes(100.0, 0.0, 0.0, 0.0, 0.0), 100.0, Some(200.0), 0.5);
+    // A at 3600 degrees/min
+    assert_minutes(&m, HOME, axes(0.0, 0.0, 0.0, 360.0, 0.0), 0.0, Some(1e6), 0.1);
 }
