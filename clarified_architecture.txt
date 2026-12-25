@@ -108,9 +108,14 @@ After the simulation, a voxel is still material just before segment S if its
 number is >= S. The state of the stock at any time can therefore be read from
 the one grid. This is used for air detection and for the playback slider.
 
+The grid covers the stock's bounding box, rounded up to whole voxels, starting
+at its minimum corner. Voxels whose center is outside the stock start as 0.
+
 A voxel is cut when its center is inside the cutter. Voxel size is the user's
 choice and has no limit in the code. The UI shows the estimated memory, and
-running out must give an error message, not a crash. The first version is a
+running out must give an error message, not a crash. Linux may grant memory it
+does not have, so the estimate is also compared with the available memory
+before allocating. The first version is a
 dense array. It sits behind an interface so sparse storage can replace it.
 
 3.4 The cutter extends upward
@@ -175,6 +180,18 @@ Which one the Z1 Pro uses is unknown. Test with the spindle off and the tool
 clear of everything, from X0 A0:  G1 X1 A360 F360
 About 60 seconds means DegreesAsMm. Much faster means XyzOnly.
 
+Conventions [ASSUMED]:
+  - At rotary zero, stock frame position = program position + program zero.
+  - A positive angle turns the tool relative to the stock by the right-hand
+    rule about the axis direction. On a table that means the stock itself turns
+    the other way. "reversed" flips the sign.
+  - A table axis turns the whole pose (tip and direction) about its center. A
+    head axis turns only the direction: XYZ is the tool tip.
+  - G0 time is the slowest axis at its speed limit. Feed time follows the F
+    rule, but is never faster than any axis's limit allows.
+  - Clearance on rotary jobs is measured from the rotary center, as the stock's
+    largest radius plus the distance of that center from the stock centerline.
+
 Z zero is either the stock surface or the rotary centerline. The user also
 sets where X and Y zero are on the stock.
 
@@ -193,7 +210,26 @@ G41/G42, G81-G89 drilling cycles, G92.
 
 G28, G30 and G53 moves are kept. The position is unknown after them until each
 axis is given again in absolute coordinates. A cutting move from an unknown
-position is an error. [ASSUMED]
+position is an error. A G0 from an unknown position is a barrier, not a move.
+Axes that no move in the program mentions keep their start value and never
+become unknown. G28/G30/G53 with axis words affect those axes; without, all.
+[ASSUMED]
+
+Details [ASSUMED]:
+  - Also refused: G55-G59 (one zero only), G10, G95, G90.1, subprogram calls
+    (M97 M98), variables and expressions (# and [ ]), and any unknown G code
+    that has axis words. An unknown G code without axis words is a barrier with
+    a warning.
+  - Kept as barriers: G54, G40, G43, G49, G80, G91.1, G94, S, T alone, O program
+    numbers, %, and every M code. After M2 or M30 every line is a barrier.
+  - A line with axis words is a move even when it goes nowhere. "G1 F300" with
+    no axis words is mode only.
+  - A feed move with no F so far is an error. So is an arc with neither center
+    nor R, with R and no net travel, or whose start and end radii differ by more
+    than 0.05 mm. An IJK arc that ends where it starts is a full circle.
+  - Words may be lower case, unspaced (G1X10Y5) and zero padded (G01). Comments
+    are ( ) and ;. Line endings and a missing last newline are preserved.
+  - Rotary words are degrees and are not converted when the file is in inches.
 
 The position at the start of the program is a user setting.
 

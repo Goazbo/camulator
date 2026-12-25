@@ -15,9 +15,9 @@ PHASE 1 - MODULES AND INTERFACES
 
 [x] 1.1  Review clarified_architecture.txt, mainly the [ASSUMED] items.
 [x] 1.2  Review interfaces.txt.
-[ ] 1.3  Create the cargo workspace: library, cli, server, desktop, and web/.
+[x] 1.3  Create the cargo workspace: library, cli, server, desktop, and web/.
          check: cargo build passes with empty modules.
-[ ] 1.4  Put the interfaces in the code with todo!() bodies. needs 1.1-1.3
+[x] 1.4  Put the interfaces in the code with todo!() bodies. needs 1.1-1.3
          check: cargo check passes; no module uses one below it.
 [ ] 1.5  Choose the external simulator for the end to end test. It should
          support a rotary axis. If none does: an external one for 3 axis, and

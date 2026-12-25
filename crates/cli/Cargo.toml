@@ -1,0 +1,15 @@
+[package]
+name = "camulator-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "camulator"
+path = "src/main.rs"
+# The library is also called camulator; its docs own that name.
+doc = false
+
+[dependencies]
+camulator.workspace = true
+camulator-server.workspace = true

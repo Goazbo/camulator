@@ -1,0 +1,42 @@
+//! Vectors, axis values, tool poses, ids.
+
+pub type Vec3 = [f64; 3];
+/// X Y Z A B C, absolute, in program coordinates.
+pub type Axes = [f64; 6];
+
+pub type LineId = u32;
+pub type MoveId = u32;
+/// Starts at 1, in program order. Comparing ids compares time.
+pub type SegmentId = u32;
+
+/// Tool tip and tool direction, in the stock's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub tip: Vec3,
+    pub axis: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Error {
+    pub message: String,
+    pub line: Option<LineId>,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "line {}: {}", u64::from(line) + 1, self.message),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

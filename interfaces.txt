@@ -30,6 +30,9 @@ pub struct Aabb { pub min: Vec3, pub max: Vec3 }
 pub struct Error { pub message: String, pub line: Option<LineId> }
 pub type Result<T> = std::result::Result<T, Error>;
 
+Error implements Display ("line 12: message") and std::error::Error. Lines are
+counted from 0 in LineId and shown to people counted from 1.
+
 
 --- tool ---
 Uses: geom.
@@ -289,7 +292,8 @@ pub const NEVER: u32 = 0;
 pub const MATERIAL: u32 = u32::MAX;
 
 /// Shared by all workers, so every method takes &self.
-pub trait VoxelGrid: Send + Sync {
+/// Debug prints a summary, never the voxels.
+pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn size(&self) -> f64;
     fn dims(&self) -> [usize; 3];
     /// Center of voxel 0,0,0, in the stock frame.
@@ -428,7 +432,9 @@ pub struct Report {
     pub surface_differences: u64,
     /// Any other differing voxels. Fails.
     pub deep_differences: u64,
-    /// Lines in the new program whose G0 cuts, and did not before. Fails.
+    /// Lines in the new program whose G0 is the first to cut a voxel that no
+    /// G0 cut first in the original. Compared voxel by voxel, so it needs no
+    /// mapping between the two programs. Fails.
     pub new_rapid_cuts: Vec<LineId>,
     pub minutes_before: f64,
     pub minutes_after: f64,
@@ -461,6 +467,7 @@ pub struct Job {
     pub optimize: OptimizeSettings,
 }
 
+#[derive(Debug)]
 pub struct Simulation {
     pub program: Program,
     pub segments: Vec<Segment>,
@@ -468,6 +475,7 @@ pub struct Simulation {
     pub analysis: Analysis,
 }
 
+#[derive(Debug)]
 pub struct Optimized { pub gcode: String, pub plan: Plan, pub simulation: Simulation, pub report: Report }
 
 impl Job {
@@ -497,7 +505,7 @@ pub fn build(grid: &dyn VoxelGrid, at: SegmentId, step: usize) -> Mesh;
 
 
 --- server (HTTP) ---
-Uses: job, mesh, analysis, tool.
+Uses: geom, tool, machine, sim, analysis, job, mesh.
 
 One job in memory. JSON unless noted. Errors: {"message", "line"}.
 Only one simulate or optimize runs at a time; a second gets 409.
