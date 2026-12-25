@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::geom::{Axes, Error, LineId, MoveId, Result, Vec3};
+use crate::machine::Dialect;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plane {
@@ -93,7 +94,7 @@ pub struct Program {
     pub warnings: Vec<Warning>,
 }
 
-pub fn parse(text: &str, start: Axes) -> Result<Program> {
+pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
     let mut interpreter = Interpreter::new(start, mentioned_axes(text));
     for (index, line) in text.split_inclusive('\n').enumerate() {
         interpreter.run_line(index as LineId, line)?;

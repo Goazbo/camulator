@@ -108,9 +108,23 @@ impl Stock {
 --- machine ---
 Uses: geom, stock.
 
-#[derive(Clone, Copy, Debug)]
 /// See clarified_architecture.txt section 4.
-pub enum FeedRule { XyzOnly, DegreesAsMm, Makera }
+#[derive(Clone, Copy, Debug)]
+pub enum FeedRule {
+    XyzOnly,
+    DegreesAsMm,
+    /// A full turn counts as the circumference at the tool plus `extra` mm.
+    TurnLength { extra: f64, min_radius: f64, rotary_only_max: f64 },
+}
+
+/// Where a controller's gcode differs from the usual.
+#[derive(Clone, Debug, Default)]
+pub struct Dialect {
+    /// The line that drops whole turns of a rotary axis without moving it.
+    pub drop_turns: Option<String>,
+    /// Longest line the controller reads, without the line ending.
+    pub max_line_length: Option<usize>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Carries { Table, Head }
@@ -129,6 +143,8 @@ pub struct RotaryAxis {
 #[derive(Clone, Debug)]
 pub struct Machine {
     pub name: String,
+    /// Where the numbers come from. Shown to the user.
+    pub notes: String,
     /// Ordered from the stock outward.
     pub rotary: Vec<RotaryAxis>,
     /// mm/min or degrees/min.
@@ -136,12 +152,17 @@ pub struct Machine {
     pub feed_rule: FeedRule,
     pub rapid_is_straight: bool,
     pub decimals: u8,
+    pub dialect: Dialect,
 }
 
-/// Profiles that ship with camulator.
-pub fn builtin_profiles() -> Vec<Machine>;
+/// Every .json file in a directory, sorted by name. A bad file is an error that
+/// names the file. Nothing about a specific machine is in the code.
+pub fn load_profiles(dir: &std::path::Path) -> Result<Vec<Machine>>;
 
 impl Machine {
+    /// Validates. Unknown fields are errors, to catch typing mistakes.
+    pub fn load(path: &std::path::Path) -> Result<Machine>;
+    pub fn save(&self, path: &std::path::Path) -> Result<()>;
     pub fn validate(&self) -> Result<()>;
     pub fn pose(&self, stock: &Stock, at: &Axes) -> Pose;
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
@@ -156,7 +177,7 @@ impl Machine {
 
 
 --- gcode ---
-Uses: geom.
+Uses: geom, machine.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plane { XY, ZX, YZ }
@@ -240,7 +261,7 @@ pub struct Program {
     pub warnings: Vec<Warning>,
 }
 
-pub fn parse(text: &str, start: Axes) -> Result<Program>;
+pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program>;
 
 impl Move {
     /// Axis values at t in 0..1, along the line or arc.

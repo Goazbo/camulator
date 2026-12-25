@@ -1,18 +1,28 @@
 //! Axis layout, kinematics, how F is interpreted, rapid rates.
 
-use std::f64::consts::PI;
-
 use serde::{Deserialize, Serialize};
 
 use crate::geom::{Axes, Error, Pose, Result, Vec3};
 use crate::stock::Stock;
 
+/// See clarified_architecture.txt section 4.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum FeedRule {
     XyzOnly,
     DegreesAsMm,
-    /// Makera Z1 firmware, see clarified_architecture.txt section 4.
-    Makera,
+    /// A full turn counts as the circumference at the tool plus `extra` mm.
+    TurnLength { extra: f64, min_radius: f64, rotary_only_max: f64 },
+}
+
+/// Where a controller's gcode differs from the usual.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dialect {
+    /// The line that drops whole turns of a rotary axis without moving it.
+    pub drop_turns: Option<String>,
+    /// Longest line the controller reads, without the line ending.
+    pub max_line_length: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -22,6 +32,7 @@ pub enum Carries {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RotaryAxis {
     /// Index into Axes: 3 = A, 4 = B, 5 = C.
     pub index: usize,
@@ -33,8 +44,11 @@ pub struct RotaryAxis {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Machine {
     pub name: String,
+    /// Where the numbers come from. Shown to the user.
+    pub notes: String,
     /// Ordered from the stock outward.
     pub rotary: Vec<RotaryAxis>,
     /// mm/min or degrees/min.
@@ -42,32 +56,25 @@ pub struct Machine {
     pub feed_rule: FeedRule,
     pub rapid_is_straight: bool,
     pub decimals: u8,
+    pub dialect: Dialect,
 }
 
-/// Profiles that ship with camulator.
-pub fn builtin_profiles() -> Vec<Machine> {
-    // The speed limits, A direction and F rule were measured on a Makera Z1
-    // (not a Z1 Pro) and published by the OpenChuckCAM project. The rotary
-    // center and G0 behaviour are assumed.
-    vec![Machine {
-        name: "Makera Z1 Pro (unconfirmed)".to_string(),
-        rotary: vec![RotaryAxis {
-            index: 3,
-            direction: [1.0, 0.0, 0.0],
-            center: [0.0, 0.0, 0.0],
-            reversed: true,
-            carries: Carries::Table,
-        }],
-        // There is no B or C axis; those limits repeat A's and are unused.
-        max_rate: [1200.0, 1200.0, 600.0, 1800.0, 1800.0, 1800.0],
-        feed_rule: FeedRule::Makera,
-        // The cautious choice: nothing may rely on the shape of a G0 path.
-        rapid_is_straight: false,
-        decimals: 3,
-    }]
+/// Every .json file in a directory, sorted by name. A bad file is an error that
+/// names the file. Nothing about a specific machine is in the code.
+pub fn load_profiles(dir: &std::path::Path) -> Result<Vec<Machine>> {
+    todo!()
 }
 
 impl Machine {
+    /// Validates. Unknown fields are errors, to catch typing mistakes.
+    pub fn load(path: &std::path::Path) -> Result<Machine> {
+        todo!()
+    }
+
+    pub fn save(&self, path: &std::path::Path) -> Result<()> {
+        todo!()
+    }
+
     pub fn validate(&self) -> Result<()> {
         let mut used = [false; 6];
         for axis in &self.rotary {
@@ -139,7 +146,7 @@ impl Machine {
             FeedRule::XyzOnly | FeedRule::DegreesAsMm if rotary_only => degrees,
             FeedRule::XyzOnly => path_mm,
             FeedRule::DegreesAsMm => path_mm.hypot(degrees),
-            FeedRule::Makera => makera_distance(to, path_mm, degrees),
+            FeedRule::TurnLength { .. } => todo!(),
         };
         if distance == 0.0 {
             fastest
@@ -189,18 +196,6 @@ fn fail<T>(message: String) -> Result<T> {
 
 fn length(v: Vec3) -> f64 {
     v[0].hypot(v[1]).hypot(v[2])
-}
-
-/// The distance the Makera Z1 firmware divides by F. A full turn counts as the
-/// circumference at the end point's radius plus 30 mm.
-fn makera_distance(to: &Axes, path_mm: f64, degrees: f64) -> f64 {
-    let radius = to[1].hypot(to[2]).max(1.0);
-    let turn = 2.0 * PI * radius + 30.0;
-    if path_mm == 0.0 {
-        degrees * turn.min(360.0) / 360.0
-    } else {
-        path_mm.max(degrees * turn / 360.0)
-    }
 }
 
 /// Right-hand rotation of `v` about the unit vector `k` through the origin.

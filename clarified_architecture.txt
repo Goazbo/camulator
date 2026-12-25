@@ -166,8 +166,7 @@ lines responsible.
 4. MACHINE, FEED AND ZERO
 -------------------------
 
-The machine is a settings file. The first profile is for the Makera Z1 Pro,
-with values to be confirmed on the machine.
+The machine is a settings file.
 
 Settings: rotary axes (letter, direction, center, sign, table or head), speed
 limit per axis, F rule, whether G0 moves in a straight line, output decimals.
@@ -176,18 +175,20 @@ F rule, for moves that mix XYZ and rotary axes:
   XyzOnly         F applies to the XYZ distance
   DegreesAsMm     degrees count as mm in the distance
   When only rotary axes move, F is degrees per minute.
-  Makera          the rule of the Makera Z1 firmware:
-      P = 2 pi r + 30, where r is the distance of the end point from program
-          Y0 Z0, but at least 1
+  TurnLength      a full turn counts as P mm, for controllers that work that
+                  way. Its three numbers come from the machine file:
+      P = 2 pi r + extra, where r is the distance of the end point from
+          program Y0 Z0, but at least min_radius
       XYZ and rotary together:  max(XYZ path, degrees * P / 360) / F
-      rotary only:              degrees * min(P, 360) / 360 / F
+      rotary only:              degrees * min(P, rotary_only_max) / 360 / F
 
-The Makera rule and the numbers in the Z1 Pro profile come from the notes of
-the OpenChuckCAM project (machines/makera-z1.toml, decision 0007), whose owner
-measured them on a Makera Z1, firmware 1.1.2 and 1.1.3: X and Y 1200 mm/min, Z
-600 mm/min, A 1800 degrees/min, the same for G0; and positive A turns the stock
-right-handed about +X, which is "reversed" in the convention below. That was a
-Z1, not a Z1 Pro, so the profile stays "unconfirmed" until checked.
+Nothing about a specific machine is in the code. Each machine is a JSON file in
+machines/, which the user can edit or copy: axes, limits, feed rule, and a
+"dialect" for gcode that only this controller has. Its notes field says where
+the numbers come from.
+
+machines/makera-z1-pro.json holds numbers measured on a Makera Z1, not a Z1 Pro,
+so its name says "unconfirmed" until they are checked.
 
 The time of a segment is its share of the whole move's time, but not less than
 the axis limits allow for that segment.
@@ -238,7 +239,7 @@ subtracts it again when it writes coordinates. A G92 line is a barrier.
   - A G92 as the first command refers to the start position the user set.
   - Refused [ASSUMED]: G92 without axis words, since controllers disagree on
     it; G92.3; G92 on an axis whose position is unknown; G92 together with
-    G0-G3 on one line; any other form of G92.4.
+    G0-G3 on one line.
 
 G28, G30 and G53 moves are kept. The position is unknown after them until each
 axis is given again in absolute coordinates. A cutting move from an unknown
@@ -248,10 +249,13 @@ become unknown. G28/G30/G53 with axis words affect those axes; without, all.
 [ASSUMED]
 
 Details [ASSUMED]:
-  - G92.4 A0 S0, which Makera programs use to drop whole turns of A without
-    moving, is a barrier and only changes the G92 shift of A (see below). If A
-    as the program sees it is beyond 360 either way, it becomes the remainder
-    of A / 360, keeping its sign. Exactly 360 stays.
+  - The machine's drop_turns line, such as "G92.4 A0 S0", drops whole turns of
+    the rotary axes it names, without moving. It is a barrier and only changes
+    their G92 shift. If an axis as the program sees it is beyond 360 either
+    way, it becomes the remainder of its value / 360, keeping its sign. Exactly
+    360 stays. The line is recognized by its words, whatever their case, order,
+    spacing or number format; a comment or line number may be added. Without
+    this setting, or in any other form, G92.4 is refused.
   - Also refused: G55-G59 (one zero only), G10, G95, G90.1, subprogram calls
     (M97 M98), variables and expressions (# and [ ]), and any unknown G code
     that has axis words. An unknown G code without axis words is a barrier with
@@ -369,7 +373,8 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     Every new motion line has its G code. F is written only when it changes.
   - A split arc keeps its center and direction and is written with I J K.
   - New lines have the line ending of the line they replace, no line number,
-    ASCII only, and at most 63 characters.
+    ASCII only, and no longer than the machine's max_line_length. If that is
+    impossible it is an error.
   - An edit that overlaps another, is out of order, or covers a barrier is an
     error, not a guess.
 
@@ -413,7 +418,5 @@ optimize settings, before/after comparison, save.
   - M6 on the Z1 is reported to end at the G28 position, not where it started.
     camulator assumes the position is unchanged. This matters only for a
     program that does not give X, Y and Z again after M6.
-  - The Z1 firmware is reported to cut lines longer than 63 characters. emit
-    must not write longer ones.
   - Sample files from the CAM tools. They are large, so they come later. The
     first tests use generated files and small public ones.

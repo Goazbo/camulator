@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use camulator::geom::{Axes, Vec3};
-use camulator::machine::{builtin_profiles, Carries, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{load_profiles, Carries, Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::stock::{Stock, StockShape, ZZero};
 
 const EPS: f64 = 1e-9;
@@ -21,12 +21,14 @@ fn table_a() -> RotaryAxis {
 fn machine(rotary: Vec<RotaryAxis>) -> Machine {
     Machine {
         name: "test".to_string(),
+        notes: String::new(),
         rotary,
         // XYZ in mm/min, ABC in degrees/min.
         max_rate: [1000.0, 1000.0, 500.0, 3600.0, 1800.0, 1800.0],
         feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
+        dialect: Dialect::default(),
     }
 }
 
@@ -465,28 +467,99 @@ fn clearance_uses_the_highest_of_several_table_axes() {
     }
 }
 
-#[test]
-fn builtin_profiles_are_valid_and_include_the_z1_pro_with_a_table_a_axis() {
-    let profiles = builtin_profiles();
-    for p in &profiles {
-        assert!(p.validate().is_ok(), "{p:?}");
-    }
-    let z1 = profiles.iter().find(|p| p.name.contains("Z1 Pro")).expect("a Z1 Pro profile");
-    assert_eq!(z1.rotary.len(), 1);
-    assert_eq!((z1.rotary[0].index, z1.rotary[0].carries), (3, Carries::Table));
-    // Positive A turns the stock right-handed, so the tool left-handed.
-    assert!(z1.rotary[0].reversed);
-    assert_eq!(z1.max_rate[..4], [1200.0, 1200.0, 600.0, 1800.0]);
-    assert_eq!(z1.feed_rule, FeedRule::Makera);
-    // Measured on a Z1, not a Z1 Pro, and the user must be able to see that.
-    assert!(z1.name.contains("unconfirmed"));
+// machine files
+
+fn shipped() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines")
 }
 
-// Makera feed rule: P = 2 pi r + 30, r from the end point's Y and Z
+/// An empty directory of its own for one test.
+fn temp_dir(test: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("camulator-machine-{}-{test}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}
 
 #[test]
-fn makera_feed_of_a_mixed_move_uses_the_longer_of_path_and_rotation() {
-    let m = with_rule(FeedRule::Makera);
+fn every_shipped_machine_file_loads_and_says_where_its_numbers_come_from() {
+    let profiles = load_profiles(&shipped()).unwrap();
+    assert!(!profiles.is_empty());
+    for p in &profiles {
+        assert!(p.validate().is_ok(), "{p:?}");
+        assert!(!p.notes.is_empty(), "{}", p.name);
+    }
+}
+
+#[test]
+fn a_machine_file_survives_a_round_trip() {
+    let dir = temp_dir("round-trip");
+    let mut m = machine(vec![table_a(), axis(4, Y, Carries::Head)]);
+    m.feed_rule = TURN_LENGTH;
+    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), max_line_length: Some(63) };
+    m.save(&dir.join("m.json")).unwrap();
+    assert_eq!(Machine::load(&dir.join("m.json")).unwrap(), m);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn profiles_are_sorted_by_name_and_other_files_are_ignored() {
+    let dir = temp_dir("sorted");
+    for (file, name) in [("1.json", "b"), ("2.json", "a")] {
+        Machine { name: name.to_string(), ..machine(vec![]) }.save(&dir.join(file)).unwrap();
+    }
+    std::fs::write(dir.join("readme.txt"), "not a machine").unwrap();
+    let names: Vec<String> = load_profiles(&dir).unwrap().into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["a", "b"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_bad_machine_file_is_an_error_that_names_the_file() {
+    let dir = temp_dir("bad");
+    let good = serde_json::to_value(machine(vec![])).unwrap();
+    let mut misspelled = good.clone();
+    misspelled["rapid_is_strait"] = true.into();
+    let mut invalid = good.clone();
+    invalid["max_rate"][0] = 0.0.into();
+    for text in ["{".to_string(), misspelled.to_string(), invalid.to_string()] {
+        std::fs::write(dir.join("broken.json"), &text).unwrap();
+        let error = load_profiles(&dir).unwrap_err();
+        assert!(error.message.contains("broken.json"), "{error}");
+        assert!(Machine::load(&dir.join("broken.json")).is_err(), "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(load_profiles(&dir).is_err(), "missing directory");
+}
+
+#[test]
+fn validate_rejects_a_bad_feed_rule_or_dialect() {
+    for bad in [-1.0, f64::NAN, f64::INFINITY] {
+        for rule in [
+            FeedRule::TurnLength { extra: bad, min_radius: 1.0, rotary_only_max: 360.0 },
+            FeedRule::TurnLength { extra: 30.0, min_radius: bad, rotary_only_max: 360.0 },
+            FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: bad },
+        ] {
+            assert_invalid(Machine { feed_rule: rule, ..machine(vec![table_a()]) });
+        }
+    }
+    let zero_length = FeedRule::TurnLength { extra: 0.0, min_radius: 0.0, rotary_only_max: 360.0 };
+    assert_invalid(Machine { feed_rule: zero_length, ..machine(vec![table_a()]) });
+    let zero_max = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 0.0 };
+    assert_invalid(Machine { feed_rule: zero_max, ..machine(vec![table_a()]) });
+    let mut m = machine(vec![table_a()]);
+    m.dialect.max_line_length = Some(0);
+    assert_invalid(m);
+}
+
+// TurnLength feed rule: P = 2 pi r + 30, r from the end point's Y and Z
+
+const TURN_LENGTH: FeedRule =
+    FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
+
+#[test]
+fn turn_length_feed_of_a_mixed_move_uses_the_longer_of_path_and_rotation() {
+    let m = with_rule(TURN_LENGTH);
     // r = 10, P = 92.83: 90 degrees count as 23.2 mm, more than the 10 mm path.
     let to = axes(10.0, 6.0, 8.0, 90.0, 0.0);
     let p = 20.0 * PI + 30.0;
@@ -497,8 +570,8 @@ fn makera_feed_of_a_mixed_move_uses_the_longer_of_path_and_rotation() {
 }
 
 #[test]
-fn makera_feed_of_a_rotary_only_move_is_capped_at_degrees() {
-    let m = with_rule(FeedRule::Makera);
+fn turn_length_feed_of_a_rotary_only_move_is_capped_at_degrees() {
+    let m = with_rule(TURN_LENGTH);
     let turn = |z: f64| (axes(0.0, 0.0, z, 0.0, 0.0), axes(0.0, 0.0, z, 360.0, 0.0));
     let (from, to) = turn(10.0);
     assert_minutes(&m, from, to, 0.0, Some(360.0), (20.0 * PI + 30.0) / 360.0);
@@ -508,15 +581,26 @@ fn makera_feed_of_a_rotary_only_move_is_capped_at_degrees() {
 }
 
 #[test]
-fn makera_feed_counts_a_radius_below_1_as_1() {
-    let m = with_rule(FeedRule::Makera);
+fn turn_length_feed_counts_a_radius_below_1_as_1() {
+    let m = with_rule(TURN_LENGTH);
     let to = axes(0.0, 0.0, 0.0, 360.0, 0.0);
     assert_minutes(&m, HOME, to, 0.0, Some(100.0), (2.0 * PI + 30.0) / 100.0);
 }
 
 #[test]
-fn makera_feed_without_rotation_is_length_over_feed_and_axis_limits_hold() {
-    let m = with_rule(FeedRule::Makera);
+fn turn_length_feed_uses_the_numbers_from_the_machine_file() {
+    let rule = FeedRule::TurnLength { extra: 0.0, min_radius: 5.0, rotary_only_max: 10.0 };
+    // r = 5, P = 10 pi, capped at 10: 360 degrees count as 10 mm.
+    let to = axes(0.0, 0.0, 0.0, 360.0, 0.0);
+    assert_minutes(&with_rule(rule), HOME, to, 0.0, Some(10.0), 1.0);
+    // Mixed moves are not capped.
+    let to = axes(1.0, 0.0, 0.0, 360.0, 0.0);
+    assert_minutes(&with_rule(rule), HOME, to, 1.0, Some(10.0), PI);
+}
+
+#[test]
+fn turn_length_feed_without_rotation_is_length_over_feed_and_axis_limits_hold() {
+    let m = with_rule(TURN_LENGTH);
     assert_minutes(&m, HOME, axes(100.0, 0.0, 0.0, 0.0, 0.0), 100.0, Some(200.0), 0.5);
     // A at 3600 degrees/min
     assert_minutes(&m, HOME, axes(0.0, 0.0, 0.0, 360.0, 0.0), 0.0, Some(1e6), 0.1);

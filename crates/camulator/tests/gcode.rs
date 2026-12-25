@@ -6,6 +6,7 @@ use std::path::Path;
 
 use camulator::gcode::{parse, ControllerState, LineContent, Motion, Move, Plane, Program};
 use camulator::geom::Axes;
+use camulator::machine::Dialect;
 
 const ZERO: Axes = [0.0; 6];
 /// A start position with a different value on every axis.
@@ -16,7 +17,7 @@ const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
 // ---------------------------------------------------------------- helpers
 
 fn run_from(text: &str, start: Axes) -> Program {
-    parse(text, start).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+    parse(text, start, &Dialect::default()).unwrap_or_else(|e| panic!("{e} in {text:?}"))
 }
 
 fn run(text: &str) -> Program {
@@ -25,7 +26,7 @@ fn run(text: &str) -> Program {
 
 /// The line (counted from 0) that the error for this text points at.
 fn error_line(text: &str) -> u32 {
-    let error = match parse(text, ZERO) {
+    let error = match parse(text, ZERO, &Dialect::default()) {
         Ok(_) => panic!("accepted: {text:?}"),
         Err(e) => e,
     };
@@ -147,7 +148,7 @@ fn every_test_data_file_parses_and_joins_back() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let p = parse(&text, ZERO).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let p = parse(&text, ZERO, &Dialect::default()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
             assert!(joined == text, "{} changed", path.display());
         }
@@ -1094,12 +1095,45 @@ fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
 
 // ---------------------------------------------------------------- settled details
 
+/// A controller that knows a command to drop whole turns.
+fn run_with_drop_turns(command: &str, text: &str) -> Program {
+    let dialect = Dialect { drop_turns: Some(command.to_string()), ..Dialect::default() };
+    parse(text, ZERO, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+}
+
 #[test]
-fn makera_g92_4_drops_whole_turns_of_a_without_moving() {
+fn the_drop_turns_line_is_recognized_by_its_words() {
+    for line in ["G92.4 A0 S0", "g92.4a0s0", "N5 G92.4 S0 A0.0 (unwind)", "G092.40 A00 S0 ; x"] {
+        let p = run_with_drop_turns("G92.4 A0 S0", &format!("G0 A725\n{line}\n"));
+        assert_eq!(state(&p).shift[3], 720.0, "{line}");
+    }
+    // Any command and any rotary axis.
+    let p = run_with_drop_turns("M333 B0", "G0 A725 B-725\nM333 B0\n");
+    assert_eq!(p.lines[1].content, LineContent::Barrier);
+    assert_eq!(state(&p).shift, [0.0, 0.0, 0.0, 0.0, -720.0, 0.0]);
+    assert_eq!(p.moves.len(), 1);
+}
+
+#[test]
+fn drop_turns_on_an_unknown_axis_leaves_the_shift() {
+    let p = run_with_drop_turns("G92.4 A0 S0", "G0 A725\nG28\nG92.4 A0 S0\n");
+    assert_eq!(state(&p).shift, ZERO);
+}
+
+#[test]
+fn drop_turns_in_any_other_form_is_refused() {
+    let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
+    for line in ["G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0", "G92.4 A0 S0 G0 X1"] {
+        assert!(parse(&format!("{line}\n"), ZERO, &dialect).is_err(), "{line}");
+    }
+}
+
+#[test]
+fn drop_turns_drops_whole_turns_without_moving() {
     // (A before, A as the program then sees it). 1090 = 3 * 360 + 10.
     let cases = [(1090.0, 10.0), (-1090.0, -10.0), (360.0, 360.0), (90.0, 90.0), (720.0, 0.0)];
     for (before, seen) in cases {
-        let p = run(&format!("G0 X1 A{before}\nG92.4 A0 S0\nG0 A5\n"));
+        let p = run_with_drop_turns("G92.4 A0 S0", &format!("G0 X1 A{before}\nG92.4 A0 S0\nG0 A5\n"));
         assert_eq!(p.lines[1].content, LineContent::Barrier, "{before}");
         let state = &p.lines[1].state_after;
         assert_eq!(state.position[3], Some(before), "the stock did not turn");
@@ -1180,8 +1214,7 @@ fn g92_on_an_unknown_position_is_refused() {
 #[test]
 fn unclear_forms_of_g92_are_refused() {
     assert_refused(&[
-        "G92", "G92.3", "G92 X0 G0", "G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0",
-        "G92.4 A0 S0 G0 X1",
+        "G92", "G92.3", "G92 X0 G0", "G92.4", "G92.4 A0 S0",
     ]);
 }
 
@@ -1208,8 +1241,8 @@ fn contradictory_or_repeated_words_are_refused() {
 }
 
 #[test]
-fn the_end_of_a_makera_program_is_accepted() {
-    let p = run("G90 G21 G17\nG54\nM5\nT1 M6\nS12000 M3\nG0 X0 Y0 Z45 A0\nG0 Z45\nG92.4 A0 S0\nM5\nG53 G0 Z-3\nG28\nM2\n");
+fn a_typical_4_axis_program_end_is_accepted() {
+    let p = run_with_drop_turns("G92.4 A0 S0", "G90 G21 G17\nG54\nM5\nT1 M6\nS12000 M3\nG0 X0 Y0 Z45 A0\nG0 Z45\nG92.4 A0 S0\nM5\nG53 G0 Z-3\nG28\nM2\n");
     assert_eq!(p.moves.len(), 2);
     assert_eq!(position(&p)[..4], [None; 4]);
 }

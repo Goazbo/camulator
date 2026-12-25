@@ -41,7 +41,8 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
 [x] 2.2  tool: four shapes, library file.
          check: radius and growth at known heights for every shape.
 [x] 2.3  stock: box, cylinder, both zero settings.
-[x] 2.4  machine: kinematics, durations, clearance. Draft Z1 Pro profile.
+[ ] 2.4  machine: kinematics, durations, clearance, machine files. Draft
+         machines/makera-z1-pro.json.
          check: A90 moves a known point where it should, both directions;
          both F rules give hand-calculated times.
 [x] 2.5  gcode: lines, modes, moves, refusals.
