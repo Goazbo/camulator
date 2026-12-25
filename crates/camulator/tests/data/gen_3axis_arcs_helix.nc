@@ -1,0 +1,47 @@
+(3 axis arcs and helix)
+G21 G90 G17
+T1 M6
+M3 S10000
+(G3 helix into a round pocket, centre 15,20 radius 5)
+G0 Z5
+G0 X20 Y20
+G1 Z0 F150
+G3 X20 Y20 Z-1 I-5 J0 F400
+G3 X20 Y20 Z-2 I-5 J0 F400
+G3 X20 Y20 Z-3 I-5 J0 F400
+G3 X20 Y20 Z-4 I-5 J0 F400
+(full circle at the bottom)
+G3 X20 Y20 I-5 J0
+G0 Z5
+(G2 arcs by R)
+G0 X30 Y10
+G1 Z-2 F150
+G2 X40 Y20 R10 F400
+G2 X50 Y30 R10
+(G3 by IJ)
+G3 X40 Y35 I-5 J2.5
+G0 Z5
+(incremental G91)
+G0 X8 Y5
+G1 Z-1 F150
+G91
+G1 X10 F400
+G2 X10 Y0 I5 J0
+G90
+G0 Z5
+(ball nose, arcs in the XZ and YZ planes)
+M5
+T2 M6
+M3 S10000
+G0 X45 Y8
+G1 Z0 F150
+G18
+G2 X55 Z0 I5 K0 F300
+G0 Z5
+G19
+G0 X8 Y28
+G1 Z0 F150
+G3 Y36 Z0 J4 K0 F300
+G17
+G0 Z5
+M5

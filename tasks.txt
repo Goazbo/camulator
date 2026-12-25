@@ -23,13 +23,13 @@ PHASE 1 - MODULES AND INTERFACES
          support a rotary axis. If none does: an external one for 3 axis, and
          for 4 axis an external gcode interpreter plus a small, slow stock
          simulator that is written separately and used only by tests.
-[ ] 1.6  Collect small test files, 3 and 4 axis: public ones with a license
+[x] 1.6  Collect small test files, 3 and 4 axis: public ones with a license
          that allows it, and generated ones. Run them through the external
          simulator to know they are good. Record source, license, stock and
          tools for each. needs 1.5
          Decided in 1.5: CAMotics (camsim) for 3 axis stock. For 4 axis,
          LinuxCNC's rs274 for the motion, plus our own test-only simulator.
-[ ] 1.7  Test-only reference simulator for 4 axis, written without looking at
+[x] 1.7  Test-only reference simulator for 4 axis, written without looking at
          camulator's code. Setup script for the external tools.
          check: agrees with camsim on the 3 axis files.
 

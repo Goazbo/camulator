@@ -1,0 +1,5 @@
+stock box -63.5 -63.5 -12.7 63.5 63.5 0
+# 2 mm: the arcs are about 3.19 mm apart, so a 3.175 cutter leaves 0.015 mm
+# walls, which camsim loses (README.txt, "Where camsim is wrong").
+tool 1 ball 2
+start_tool 1   # the program selects none
