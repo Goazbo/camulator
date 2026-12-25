@@ -40,6 +40,11 @@ pub struct Machine {
     pub decimals: u8,
 }
 
+/// Profiles that ship with camulator.
+pub fn builtin_profiles() -> Vec<Machine> {
+    todo!()
+}
+
 impl Machine {
     pub fn validate(&self) -> Result<()> {
         todo!()

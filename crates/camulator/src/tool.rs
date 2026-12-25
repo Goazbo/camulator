@@ -48,6 +48,7 @@ impl CutterShape {
 }
 
 impl ToolLibrary {
+    /// Duplicate ids and invalid shapes are errors.
     pub fn load(path: &std::path::Path) -> Result<ToolLibrary> {
         todo!()
     }

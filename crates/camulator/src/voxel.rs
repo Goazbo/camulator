@@ -13,6 +13,7 @@ pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn dims(&self) -> [usize; 3];
     /// Center of voxel 0,0,0, in the stock frame.
     fn origin(&self) -> Vec3;
+    /// Panics when out of range, as does cut.
     fn get(&self, x: usize, y: usize, z: usize) -> u32;
     /// Atomic minimum.
     fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId);
@@ -20,6 +21,7 @@ pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool;
 }
 
+/// u64::MAX when it does not fit, or when the voxel size is unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
     todo!()
 }

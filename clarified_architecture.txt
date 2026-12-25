@@ -109,7 +109,8 @@ number is >= S. The state of the stock at any time can therefore be read from
 the one grid. This is used for air detection and for the playback slider.
 
 The grid covers the stock's bounding box, rounded up to whole voxels, starting
-at its minimum corner. Voxels whose center is outside the stock start as 0.
+at its minimum corner. A size that is a whole number of voxels apart from
+floating point error is not rounded up. Voxels whose center is outside the stock start as 0.
 
 A voxel is cut when its center is inside the cutter. Voxel size is the user's
 choice and has no limit in the code. The UI shows the estimated memory, and
@@ -191,6 +192,10 @@ Conventions [ASSUMED]:
     rule, but is never faster than any axis's limit allows.
   - Clearance on rotary jobs is measured from the rotary center, as the stock's
     largest radius plus the distance of that center from the stock centerline.
+    With several table axes, the highest result counts.
+  - The tool direction points from the tip toward the shank: +Z at rotary zero.
+  - A rotary direction need not have length 1; it is normalized.
+  - Rotary-only moves of several axes use the combined angle, sqrt(a^2 + b^2).
 
 Z zero is either the stock surface or the rotary centerline. The user also
 sets where X and Y zero are on the stock.
