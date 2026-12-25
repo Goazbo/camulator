@@ -630,7 +630,7 @@ fn a_move_with_another_command_is_flagged() {
         "T2 G0 X1",
         "G0 X1 M30",
         "G54 G0 X1",
-        "G43 H1 Z5",
+        "G0 G43 H1 Z5",
         "G40 G0 X1",
         "G49 G0 X1",
         "G80 G0 X1",
@@ -763,6 +763,7 @@ fn state_before_any_command_is_the_default() {
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
+        shift: ZERO,
     };
     assert_eq!(*state(&p), expected);
 }
@@ -779,6 +780,7 @@ fn state_after_each_line_records_every_field() {
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
+        shift: ZERO,
     };
     assert_eq!(p.lines[0].state_after, expected);
     expected.selected_tool = 2;
@@ -970,10 +972,8 @@ fn drilling_cycles_are_refused() {
 }
 
 #[test]
-fn offsets_and_extra_zeros_are_refused() {
+fn other_work_zeros_are_refused() {
     assert_refused(&[
-        "G92 X0",
-        "G92",
         "G55",
         "G56",
         "G57",
@@ -1044,8 +1044,8 @@ fn an_arc_with_radii_differing_by_more_than_0_05_mm_is_refused() {
 
 #[test]
 fn the_error_line_counts_every_kind_of_line() {
-    assert_eq!(error_line("(a)\r\n\r\n%\nM3\nG92 X0"), 4);
-    assert_eq!(error_line("G92 X0\n"), 0);
+    assert_eq!(error_line("(a)\r\n\r\n%\nM3\nG93"), 4);
+    assert_eq!(error_line("G93\n"), 0);
 }
 
 // ---------------------------------------------------------------- program
@@ -1096,20 +1096,115 @@ fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
 
 #[test]
 fn makera_g92_4_drops_whole_turns_of_a_without_moving() {
-    // 1090 = 3 * 360 + 10; exactly one turn stays.
-    for (before, after) in [(1090.0, 10.0), (-1090.0, -10.0), (360.0, 360.0), (90.0, 90.0), (720.0, 0.0)] {
-        let p = run(&format!("G0 X1 A{before}\nG92.4 A0 S0\nG0 X2\n"));
+    // (A before, A as the program then sees it). 1090 = 3 * 360 + 10.
+    let cases = [(1090.0, 10.0), (-1090.0, -10.0), (360.0, 360.0), (90.0, 90.0), (720.0, 0.0)];
+    for (before, seen) in cases {
+        let p = run(&format!("G0 X1 A{before}\nG92.4 A0 S0\nG0 A5\n"));
         assert_eq!(p.lines[1].content, LineContent::Barrier, "{before}");
-        assert_eq!(p.moves.len(), 2, "{before}");
-        assert_eq!(p.lines[1].state_after.position[3], Some(after), "{before}");
-        assert_eq!(p.moves[1].start[3], after, "{before}");
-        assert_eq!(p.moves[1].start[0], 1.0, "{before}");
+        let state = &p.lines[1].state_after;
+        assert_eq!(state.position[3], Some(before), "the stock did not turn");
+        assert_eq!(state.shift[3], before - seen, "{before}");
+        assert_eq!(p.moves[1].start[3], before, "{before}");
+        assert_eq!(p.moves[1].end[3], 5.0 + before - seen, "{before}");
     }
 }
 
 #[test]
-fn other_forms_of_g92_are_refused() {
-    assert_refused(&["G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0", "G92.4 A0 S0 G0 X1", "G92.1", "G92.2"]);
+fn g92_renames_the_position_without_moving() {
+    // At X10 Y20 the program now says X0: X5 is really 15.
+    let p = run("G0 X10 Y20\nG92 X0\nG0 X5 Y21\n");
+    assert_eq!(p.lines[1].content, LineContent::Barrier);
+    assert_eq!(p.moves.len(), 2);
+    let state = &p.lines[1].state_after;
+    assert_eq!(state.position[..2], [Some(10.0), Some(20.0)]);
+    assert_eq!(state.shift, axes(10.0, 0.0, 0.0));
+    assert_eq!(p.moves[1].start, axes(10.0, 20.0, 0.0));
+    assert_eq!(p.moves[1].end, axes(15.0, 21.0, 0.0));
+}
+
+#[test]
+fn a_second_g92_replaces_the_shift() {
+    // True X 10 is called 0, then true X 15 (called 5) is called 100.
+    let p = run("G0 X10\nG92 X0\nG0 X5\nG92 X100\nG0 X101\n");
+    assert_eq!(state(&p).shift[0], -85.0); // 15 - 100
+    assert_eq!(last_move(&p).end[0], 16.0);
+}
+
+#[test]
+fn g92_as_the_first_command_refers_to_the_start_position() {
+    let p = run_from("G92 X0 Y0 Z0 A0\nG0 X1 A10\n", START);
+    assert_eq!(state(&p).shift, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
+    assert_eq!(last_move(&p).end, [2.0, 2.0, 3.0, 14.0, 5.0, 6.0]);
+}
+
+#[test]
+fn g92_values_are_absolute_in_g91_and_follow_the_units() {
+    let p = run_from("G91\nG92 X5\nG0 X1\n", axes(10.0, 0.0, 0.0));
+    assert_eq!(state(&p).shift[0], 5.0);
+    assert_eq!(last_move(&p).end[0], 11.0); // relative: unaffected
+    let p = run_from("G20\nG92 X1 A10\n", axes(25.4, 0.0, 0.0));
+    assert_close(&state(&p).shift, &[0.0, 0.0, 0.0, -10.0, 0.0, 0.0]);
+}
+
+#[test]
+fn g92_shifts_arcs_as_a_whole() {
+    let p = run_from("F100\nG92 X10 Y0\nG3 X0 Y10 I-10\n", axes(110.0, 0.0, 0.0));
+    let m = last_move(&p);
+    assert_close(&arc(m).1, &[100.0, 0.0, 0.0]);
+    assert_close(&m.end, &axes(100.0, 10.0, 0.0));
+    assert_close(&[arc(m).2], &[90.0]);
+}
+
+#[test]
+fn g92_1_and_g92_2_clear_the_shift() {
+    for clear in ["G92.1", "G92.2"] {
+        let p = run(&format!("G0 X10 Y10\nG92 X0 Y0\n{clear}\nG0 X1\n"));
+        assert_eq!(p.lines[2].content, LineContent::Barrier, "{clear}");
+        assert_eq!(state(&p).shift, ZERO, "{clear}");
+        assert_eq!(last_move(&p).start, axes(10.0, 10.0, 0.0), "{clear}");
+        assert_eq!(last_move(&p).end, axes(1.0, 10.0, 0.0), "{clear}");
+    }
+}
+
+#[test]
+fn an_unknown_axis_becomes_known_in_shifted_coordinates() {
+    let p = run("G0 X10\nG92 X0\nG28\nG0 X5\n");
+    assert_eq!(position(&p)[0], Some(15.0));
+}
+
+#[test]
+fn g92_on_an_unknown_position_is_refused() {
+    assert_eq!(error_line("G0 X1\nG28\nG92 X0\n"), 2);
+}
+
+#[test]
+fn unclear_forms_of_g92_are_refused() {
+    assert_refused(&[
+        "G92", "G92.3", "G92 X0 G0", "G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0",
+        "G92.4 A0 S0 G0 X1",
+    ]);
+}
+
+#[test]
+fn a_line_that_could_move_without_being_simulated_is_refused() {
+    assert_refused(&["G4 P1 G1 X5 F10", "G53 G1 Z0 F10", "G53 G2 X1 I1 F10", "G41.1 D1", "G42.1 D1"]);
+}
+
+#[test]
+fn contradictory_or_repeated_words_are_refused() {
+    assert_refused(&[
+        "G0 X1 X2",
+        "G0 G1 X1 F10",
+        "G90 G91",
+        "G2 X2 I1 R1 F10",
+        "G2 X2 I1 K1 F10",
+        "G2 I1 P3 F10",
+        "G1 X1 F0",
+        "G1 X1 F-5",
+        "T-1",
+        "T1.5",
+        "/G0 X1",
+    ]);
 }
 
 #[test]

@@ -199,8 +199,11 @@ pub struct ControllerState {
     pub selected_tool: u32,
     /// Set by M6.
     pub loaded_tool: u32,
-    /// None where the position is unknown, such as after G28.
+    /// Measured from the original program zero, whatever G92 did. None where
+    /// it is unknown, such as after G28.
     pub position: [Option<f64>; 6],
+    /// Set by G92. A coordinate in the text is the position minus this.
+    pub shift: Axes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -428,7 +431,8 @@ pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate>;
 --- emit ---
 Uses: geom, machine, gcode, optimize.
 
-/// An empty plan returns the input byte for byte.
+/// An empty plan returns the input byte for byte. Coordinates are written with
+/// the G92 shift that applies at that line.
 pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>;
 
 

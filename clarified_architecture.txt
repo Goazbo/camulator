@@ -222,7 +222,23 @@ Kept in place and not interpreted: M3, M5, G4 and anything else that does not
 affect position.
 
 Refused with a clear error, because the simulation would be wrong: G93,
-G41/G42, G81-G89 drilling cycles, G92 (with one exception, below).
+G41/G42, G81-G89 drilling cycles.
+
+G92 is supported. It moves nothing; it renames the current position, so that
+"G92 X0" makes the program call the current X zero. The parser keeps the shift:
+
+  true position = programmed value + shift
+
+Moves and ControllerState.position always hold true positions, measured from
+the original program zero, so the simulation never sees the shift. emit
+subtracts it again when it writes coordinates. A G92 line is a barrier.
+  - Only the axes named on the line change. Values are absolute even in G91,
+    and lengths follow G20/G21.
+  - G92.1 and G92.2 clear the shift of every axis.
+  - A G92 as the first command refers to the start position the user set.
+  - Refused [ASSUMED]: G92 without axis words, since controllers disagree on
+    it; G92.3; G92 on an axis whose position is unknown; G92 together with
+    G0-G3 on one line; any other form of G92.4.
 
 G28, G30 and G53 moves are kept. The position is unknown after them until each
 axis is given again in absolute coordinates. A cutting move from an unknown
@@ -233,9 +249,9 @@ become unknown. G28/G30/G53 with axis words affect those axes; without, all.
 
 Details [ASSUMED]:
   - G92.4 A0 S0, which Makera programs use to drop whole turns of A without
-    moving, is a barrier. If A is beyond 360 either way it becomes the
-    remainder of A / 360, keeping its sign. Exactly 360 stays. Every other G92
-    form is refused.
+    moving, is a barrier and only changes the G92 shift of A (see below). If A
+    as the program sees it is beyond 360 either way, it becomes the remainder
+    of A / 360, keeping its sign. Exactly 360 stays.
   - Also refused: G55-G59 (one zero only), G10, G95, G90.1, subprogram calls
     (M97 M98), variables and expressions (# and [ ]), and any unknown G code
     that has axis words. An unknown G code without axis words is a barrier with
@@ -259,6 +275,12 @@ Details [ASSUMED]:
   - An R too short to reach the end point is an error if it is off by more than
     0.05 mm, otherwise the center is halfway. "Net travel" for R means in the
     arc's plane.
+  - Also refused, because the line is contradictory or could move without being
+    simulated: G4 or G53 together with G1 G2 G3, G4 with G0, G41.1, G42.1, a
+    word given twice, two codes of the same kind, an arc with both R and I J K
+    or with an offset outside its plane, P other than 1 on an arc, a negative F,
+    a feed move at F0, a T that is not a whole number from 0, and lines
+    starting with / (block delete).
   - A line with only an N number is passive. An unclosed ( comments out the rest
     of the line, with a warning. G4 is a barrier whatever words it has.
   - M6 on a move line takes effect before the move.
@@ -300,6 +322,10 @@ Run across several lines, or within one arc:
     G0 down to just above the end point
     G1 the rest of the way at the plunge feed
   Partly affected lines at either end are split. The cutting part is kept.
+
+Relinking is refused unless every rotary axis is a table axis along X. With a
+tilting head the retreat upward may not be clear, and on any other table axis
+the length of the stock swings up as well.
 
 Clearance height is set by the user as a distance above the stock. If the
 program turns a rotary axis, it is measured from the stock's largest radius.
