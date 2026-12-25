@@ -140,6 +140,9 @@ of:
             that was present at that time
   Air       even the grown cutter touches nothing
 
+A G0 is Cutting if it was the first to cut a voxel, otherwise Air. It has a
+volume but no load, and the margin does not apply to it.
+
 Only Air is ever removed. The margin protects finishing passes that remove
 less than one voxel. [ASSUMED] default: 1 voxel.
 
@@ -383,9 +386,16 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
 ---------------
 
 Before saving, simulate the output and compare:
-  - The remaining stock matches the original. Differences within one voxel of
-    the surface are reported but accepted, since splitting lines moves
-    rounding.
+  - The remaining stock matches the original. A voxel differs when it is
+    material in one result and not in the other. Splitting lines moves
+    rounding, so a few differences at the surface are accepted:
+      surface voxel   material in the original's result with at least one of
+                      its 26 neighbors not material, or the reverse. Outside
+                      the grid counts as not material.
+      deep            a difference at any other voxel. One is enough to fail.
+      surface         a difference at a surface voxel. Fails when more than 1%
+                      of the surface voxels differ, because a missing finishing
+                      pass one voxel deep looks like this. [ASSUMED]
   - No new G0 move cuts material. Original G0 moves that cut are a warning.
 
 If it fails, saving is refused unless the user overrides it.
@@ -394,6 +404,15 @@ The test suite also has an end to end check that users never see: an external
 open source simulator runs the original and the optimized gcode, and the two
 resulting stocks must match, within output rounding. This catches mistakes that
 camulator's own simulation would share with its verification.
+
+
+The 3D view uses a mesh of the voxel faces between material and no material.
+Each face is two triangles with four vertices of its own, wound
+counterclockwise seen from outside, and carries the id of the segment that
+cleared the voxel in front of it, or 0 where that voxel was never material or
+is outside the grid. With a step of n, blocks of n voxels a side are drawn as
+one, by the state of the voxel at the block's center (index n/2, or the last
+voxel where the block is cut off by the edge of the grid).
 
 
 8. USER INTERFACE

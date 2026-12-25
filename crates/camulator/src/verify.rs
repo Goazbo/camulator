@@ -8,8 +8,10 @@ use crate::voxel::VoxelGrid;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub passed: bool,
-    /// Differing voxels within one voxel of the surface. Accepted.
+    /// Differing voxels at the surface. Fails above 1% of surface_voxels.
     pub surface_differences: u64,
+    /// In the original's result, see section 7.
+    pub surface_voxels: u64,
     /// Any other differing voxels. Fails.
     pub deep_differences: u64,
     /// Lines in the new program whose G0 is the first to cut a voxel that no
@@ -26,6 +28,7 @@ pub struct Simulated<'a> {
     pub analysis: &'a Analysis,
 }
 
+/// Grids of different size or position are an error.
 pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report> {
     todo!()
 }

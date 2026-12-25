@@ -75,7 +75,8 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
          planned positions, feeds and modes, in G90 and G91, mm and inches,
          and after G92.
 [ ] 2.13 verify. needs 2.10
-         check: detects a missing cut and a rapid through material.
+         check: detects a missing cut, a missing pass one voxel deep, and a
+         rapid through material; accepts rounding differences.
 [ ] 2.14 job: settings file, pipeline, save with override. needs all above
 [ ] 2.15 mesh. needs 2.7
 
