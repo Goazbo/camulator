@@ -44,7 +44,7 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
 [x] 2.4  machine: kinematics, durations, clearance. Draft Z1 Pro profile.
          check: A90 moves a known point where it should, both directions;
          both F rules give hand-calculated times.
-[ ] 2.5  gcode: lines, modes, moves, refusals.
+[x] 2.5  gcode: lines, modes, moves, refusals.
          check: joining the lines gives the input for every test file; a move
          with M5 on the same line is flagged; T alone does not load a tool;
          arcs by IJK and R in all planes; G91; inches; position unknown after

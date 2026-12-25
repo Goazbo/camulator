@@ -272,6 +272,8 @@ Details [ASSUMED]:
   - A barrier code on a move line, such as G94, sets has_other_commands.
   - Axis words before any G0-G3 are an error. G80 clears the motion, so the
     same applies after it.
+  - G53 with axis words while G1, G2 or G3 is in effect is refused. G92.1 and
+    G92.2 with axis words clear the shift first, then move.
   - An R too short to reach the end point is an error if it is off by more than
     0.05 mm, otherwise the center is halfway. "Net travel" for R means in the
     arc's plane.
@@ -304,38 +306,72 @@ restore their effect if their line is deleted.
 
 "Operation" means one gcode line.
 
-Find runs of consecutive Air segments between barriers. Existing G0 moves can
-join a run but do not start one. Ignore runs with less feed travel than a
-minimum length. [ASSUMED] default: 5 mm.
+6.1 Finding runs
 
-Keep a short lead-in of original feed movement at the end of each run, so the
-tool does not arrive at the material at rapid speed. [ASSUMED] default: 1 mm.
+A run is a stretch of consecutive segments that are Air, or G0 that cut
+nothing. It starts with an Air feed segment. It ends before the first Cutting
+or Contact segment, G0 that cuts, or barrier, or at the end of the program. A
+move line that has other commands is a barrier too. Moves without segments
+(zero length) do not end a run.
 
-Run within one straight line:
-  The air part becomes G0 along the same path. If the machine's G0 is not
-  straight, use a relink instead.
+Lead-in: when the segment after the run is a feed segment, whole segments are
+given back from the end of the run until they add up to at least the lead-in
+length, so the tool does not arrive at the material at rapid speed. If that
+reaches a G0, it stops there. [ASSUMED] default: 1 mm.
 
-Run across several lines, or within one arc:
+A run whose remaining feed travel is less than the minimum is ignored.
+[ASSUMED] default: 5 mm.
+
+6.2 What replaces a run
+
+Within one straight feed move, on a machine whose G0 is straight:
+  The air part becomes G0 along the same path.
+
+Everything else, so also several lines, an arc, or a G0 that is not straight:
   Delete it and relink:
-    G0 up to the clearance height
-    G0 to the XY and rotary position where the run ends
-    G0 down to just above the end point
+    G0 up to clear_z
+    G0 to the X, Y and rotary position where the run ends
+    G0 down to plunge_from_z
     G1 the rest of the way at the plunge feed
-  Partly affected lines at either end are split. The cutting part is kept.
+  Steps that go nowhere are left out.
 
-Relinking is refused unless every rotary axis is a table axis along X. With a
-tilting head the retreat upward may not be clear, and on any other table axis
-the length of the stock swings up as well.
+  clear_z         the clearance the user set above the stock, or the Z where
+                  the run starts or ends if that is higher. If any rotary axis
+                  is away from 0 in the program, the clearance is measured from
+                  the stock's largest radius.
+  plunge_from_z   the plunge gap above the end of the run, at most clear_z. If
+                  the run ends with an original G0, it is the end itself, and
+                  there is no G1.
 
-Clearance height is set by the user as a distance above the stock. If the
-program turns a rotary axis, it is measured from the stock's largest radius.
+Lines that are only partly in the run are split. The cutting part is kept.
 
-Original relink order, comments and all untouched lines are preserved. After a
-change, F, G0/G1/G2/G3 and the other modes are restored so the next original
-line still means the same thing.
+If a relink is needed and any rotary axis is not a table axis along X, plan
+returns an error. With a tilting head the retreat upward may not be clear, and
+on any other table axis the length of the stock swings up as well.
 
 The basic version always applies the relink. Skipping relinks that are not
-faster comes later.
+faster comes later. Settings that are negative, not finite, or a plunge feed of
+0 are errors.
+
+6.3 Writing it
+
+  - Lines outside every edit are written exactly as they were.
+  - Inside an edit, move lines are replaced. Passive and mode-only lines stay,
+    after the new lines. Comments that share a line with a replaced move are
+    lost.
+  - After an edit, whatever the replaced lines had set and the new ones did not
+    is restored on one line: motion code, F, plane, units, G90/G91. Nothing is
+    written when nothing differs.
+  - New lines are in G90. In a G91 section they are wrapped in G90 and G91.
+  - New lines use the file's units at that point, and the G92 shift. Inch files
+    get two more decimals than the machine's setting.
+  - Only axes that change are written, without trailing zeros and never -0.
+    Every new motion line has its G code. F is written only when it changes.
+  - A split arc keeps its center and direction and is written with I J K.
+  - New lines have the line ending of the line they replace, no line number,
+    ASCII only, and at most 63 characters.
+  - An edit that overlaps another, is out of order, or covers a barrier is an
+    error, not a guess.
 
 
 7. VERIFICATION
