@@ -209,128 +209,105 @@ fn same_edit(a: &Edit, b: &Edit) -> bool {
 }
 
 #[track_caller]
-fn assert_plan(actual: Plan, expected: &[Edit]) {
+fn assert_case(name: &str, actual: Plan, expected: &[Edit]) {
     let same = actual.edits.len() == expected.len()
         && actual
             .edits
             .iter()
             .zip(expected)
             .all(|(a, b)| same_edit(a, b));
-    assert!(same, "got {:#?}\nexpected {expected:#?}", actual.edits);
+    assert!(same, "{name}: got {:#?}\nexpected {expected:#?}", actual.edits);
+}
+
+#[track_caller]
+fn assert_plan(actual: Plan, expected: &[Edit]) {
+    assert_case("", actual, expected);
+}
+
+/// Name, program, classes of its moves and the edits expected.
+type Case<'a> = (&'a str, &'a str, &'a [&'a str], &'a [Edit]);
+
+/// Each case, planned by `plan_of`: `planned` or `relinked`.
+#[track_caller]
+fn assert_cases(plan_of: fn(&str, &[&str]) -> Plan, cases: &[Case]) {
+    for &(name, text, classes, expected) in cases {
+        assert_case(name, plan_of(text, classes), expected);
+    }
 }
 
 // ---------------------------------------------------------------- nothing to do
 
 #[test]
-fn a_program_that_only_cuts_gives_an_empty_plan() {
-    assert_plan(planned("G1 X10 F600\n", &["cccccccccc"]), &[]);
-}
-
-#[test]
-fn an_empty_program_gives_an_empty_plan() {
-    assert_plan(planned("", &[]), &[]);
-}
-
-#[test]
-fn contact_is_never_touched() {
-    assert_plan(planned("G1 X10 F600\n", &["oooooooooo"]), &[]);
-    assert_plan(relinked("G1 X10 F600\n", &["oooooooooo"]), &[]);
-}
-
-#[test]
-fn rapids_alone_are_not_a_run() {
-    let text = "G0 X10\nG0 X20\nG0 Y30\n";
-    assert_plan(planned(text, &[AIR10, AIR10, AIR10]), &[]);
-    assert_plan(relinked(text, &[AIR10, AIR10, AIR10]), &[]);
+fn programs_with_nothing_to_remove_give_an_empty_plan() {
+    let rapids = "G0 X10\nG0 X20\nG0 Y30\n";
+    let cases: &[Case] = &[
+        ("only cuts", "G1 X10 F600\n", &["cccccccccc"], &[]),
+        ("an empty program", "", &[], &[]),
+        ("contact is never touched", "G1 X10 F600\n", &["oooooooooo"], &[]),
+        ("rapids alone are not a run", rapids, &[AIR10, AIR10, AIR10], &[]),
+    ];
+    assert_cases(planned, cases);
+    assert_cases(relinked, cases);
 }
 
 // ---------------------------------------------------------------- runs
 
 #[test]
-fn an_air_move_becomes_one_rapid() {
-    assert_plan(planned("G1 X10 F600\n", &[AIR10]), &[rapid((0, 0.0), (0, 1.0))]);
-}
-
-#[test]
-fn a_run_ends_before_the_first_cutting_segment() {
-    // 8 air, 1 mm given back: 7 of 10 segments.
-    assert_plan(
-        planned("G1 X10 F600\n", &["aaaaaaaacc"]),
-        &[rapid((0, 0.0), (0, 0.7))],
-    );
-}
-
-#[test]
-fn a_run_ends_before_the_first_contact_segment() {
-    assert_plan(
-        planned("G1 X10 F600\n", &["aaaaaaaaoo"]),
-        &[rapid((0, 0.0), (0, 0.7))],
-    );
-}
-
-#[test]
-fn a_run_starts_at_the_first_air_segment_after_a_cut() {
-    assert_plan(
-        planned("G1 X10 F600\n", &["ccaaaaaaaa"]),
-        &[rapid((0, 0.2), (0, 1.0))],
-    );
-}
-
-#[test]
-fn contact_between_two_runs_is_kept() {
-    // Segments 0-6 air, 7 contact, 8-15 air. The first run gives back one.
-    assert_plan(
-        planned("G1 X16 F600\n", &["aaaaaaaoaaaaaaaa"]),
+fn a_run_is_the_air_between_cuts_and_contact() {
+    let five_moves = "G1 X10 F600\nG1 X20\nG1 X30\nG1 X40\nG1 X50\n";
+    assert_cases(
+        planned,
         &[
-            rapid((0, 0.0), (0, 6.0 / 16.0)),
-            rapid((0, 0.5), (0, 1.0)),
+            ("an air move becomes one rapid",
+             "G1 X10 F600\n", &[AIR10], &[rapid((0, 0.0), (0, 1.0))]),
+            // 8 air, 1 mm given back: 7 of 10 segments.
+            ("ends before the first cutting segment",
+             "G1 X10 F600\n", &["aaaaaaaacc"], &[rapid((0, 0.0), (0, 0.7))]),
+            ("ends before the first contact segment",
+             "G1 X10 F600\n", &["aaaaaaaaoo"], &[rapid((0, 0.0), (0, 0.7))]),
+            ("starts at the first air segment after a cut",
+             "G1 X10 F600\n", &["ccaaaaaaaa"], &[rapid((0, 0.2), (0, 1.0))]),
+            // Segments 0-6 air, 7 contact, 8-15 air. The first run gives back one.
+            (
+                "contact between two runs is kept",
+                "G1 X16 F600\n",
+                &["aaaaaaaoaaaaaaaa"],
+                &[rapid((0, 0.0), (0, 6.0 / 16.0)), rapid((0, 0.5), (0, 1.0))],
+            ),
+            // The runs before a cut and before contact give back 1 mm.
+            (
+                "several runs give edits in program order",
+                five_moves,
+                &[AIR10, "cccccccccc", AIR10, "oooooooooo", AIR10],
+                &[
+                    rapid((0, 0.0), (0, 0.9)),
+                    rapid((2, 0.0), (2, 0.9)),
+                    rapid((4, 0.0), (4, 1.0)),
+                ],
+            ),
         ],
     );
 }
 
 #[test]
-fn a_g0_that_cuts_ends_a_run_without_lead_in() {
-    assert_plan(
-        planned(
-            "G1 X10 F600\nG0 X20\nG1 X30\n",
-            &[AIR10, "aaaaacaaaa", AIR10],
-        ),
-        &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
-    );
-}
-
-#[test]
-fn a_g0_joins_a_run() {
-    // Three lines, so a relink. End X30 Z0.
-    assert_plan(
-        planned("G1 X10 F600\nG0 X20\nG1 X30\n", &[AIR10, AIR10, AIR10]),
-        &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)],
-    );
-}
-
-#[test]
-fn a_g0_does_not_start_a_run() {
-    assert_plan(
-        planned("G0 X10\nG1 X20 F600\n", &[AIR10, AIR10]),
-        &[rapid((1, 0.0), (1, 1.0))],
-    );
-    assert_plan(
-        planned("G1 X10 F600\nG0 X20\nG1 X30\n", &["cccccccccc", AIR10, AIR10]),
-        &[rapid((2, 0.0), (2, 1.0))],
-    );
-}
-
-#[test]
-fn several_runs_give_edits_in_program_order() {
-    let classes = [AIR10, "cccccccccc", AIR10, "oooooooooo", AIR10];
-    let text = "G1 X10 F600\nG1 X20\nG1 X30\nG1 X40\nG1 X50\n";
-    // The runs before a cut and before contact give back 1 mm.
-    assert_plan(
-        planned(text, &classes),
+fn a_g0_is_part_of_a_run_but_does_not_start_one() {
+    let feed_g0_feed = "G1 X10 F600\nG0 X20\nG1 X30\n";
+    assert_cases(
+        planned,
         &[
-            rapid((0, 0.0), (0, 0.9)),
-            rapid((2, 0.0), (2, 0.9)),
-            rapid((4, 0.0), (4, 1.0)),
+            (
+                "a G0 that cuts ends a run without lead-in",
+                feed_g0_feed,
+                &[AIR10, "aaaaacaaaa", AIR10],
+                &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
+            ),
+            // Three lines, so a relink. End X30 Z0.
+            ("a G0 joins a run",
+             feed_g0_feed, &[AIR10, AIR10, AIR10], &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)]),
+            ("a G0 at the start of the program does not start a run",
+             "G0 X10\nG1 X20 F600\n", &[AIR10, AIR10], &[rapid((1, 0.0), (1, 1.0))]),
+            ("a G0 after a cut does not start a run",
+             feed_g0_feed, &["cccccccccc", AIR10, AIR10], &[rapid((2, 0.0), (2, 1.0))]),
         ],
     );
 }
@@ -347,50 +324,46 @@ fn air_is_never_joined_across_a_barrier() {
     for barrier in BARRIERS {
         // G80 clears the motion mode, so the second move names it.
         let text = format!("G1 X10 F600\n{barrier}\nG1 X20\n");
-        let program = program(&text);
-        let actual = plan_on(&program, &[AIR10, AIR10], &machine(), &stock(), &settings());
+        let actual = planned(&text, &[AIR10, AIR10]);
         // The next segment is a feed, so the first run gives back 1 mm.
         let expected = [rapid((0, 0.0), (0, 0.9)), rapid((1, 0.0), (1, 1.0))];
-        assert_eq!(actual.edits.len(), 2, "{barrier}: {:?}", actual.edits);
-        assert!(
-            actual.edits.iter().zip(&expected).all(|(a, b)| same_edit(a, b)),
-            "{barrier}: {:?}",
-            actual.edits
-        );
+        assert_case(barrier, actual, &expected);
     }
-}
-
-#[test]
-fn a_position_lost_to_g28_separates_runs() {
-    // The G0 after G28 is from an unknown position: a barrier, not a move.
-    assert_plan(
-        planned("G1 X10 F600\nG28\nG0 X0 Y0 Z0\nG1 X10\n", &[AIR10, AIR10]),
-        &[rapid((0, 0.0), (0, 0.9)), rapid((1, 0.0), (1, 1.0))],
-    );
 }
 
 #[test]
 fn a_move_with_another_command_is_never_edited() {
     for command in ["M5", "M3", "M8", "S100", "G54", "G94", "T2", "M6"] {
-        let program = program(&format!("G1 X10 F600 {command}\n"));
-        let actual = plan_on(&program, &[AIR10], &machine(), &stock(), &settings());
-        assert!(actual.edits.is_empty(), "{command}: {:?}", actual.edits);
+        let actual = planned(&format!("G1 X10 F600 {command}\n"), &[AIR10]);
+        assert_case(command, actual, &[]);
     }
 }
 
 #[test]
-fn a_move_with_another_command_separates_runs() {
-    assert_plan(
-        planned("G1 X10 F600\nG1 X20 M5\nG1 X30\n", &[AIR10, AIR10, AIR10]),
-        &[rapid((0, 0.0), (0, 0.9)), rapid((2, 0.0), (2, 1.0))],
-    );
-}
-
-#[test]
-fn a_rapid_with_another_command_separates_runs() {
-    assert_plan(
-        planned("G1 X10 F600\nG0 X20 M8\nG1 X30\n", &[AIR10, AIR10, AIR10]),
-        &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
+fn what_cannot_be_edited_separates_runs() {
+    assert_cases(
+        planned,
+        &[
+            // The G0 after G28 is from an unknown position: a barrier, not a move.
+            (
+                "a position lost to G28",
+                "G1 X10 F600\nG28\nG0 X0 Y0 Z0\nG1 X10\n",
+                &[AIR10, AIR10],
+                &[rapid((0, 0.0), (0, 0.9)), rapid((1, 0.0), (1, 1.0))],
+            ),
+            (
+                "a move with another command",
+                "G1 X10 F600\nG1 X20 M5\nG1 X30\n",
+                &[AIR10, AIR10, AIR10],
+                &[rapid((0, 0.0), (0, 0.9)), rapid((2, 0.0), (2, 1.0))],
+            ),
+            (
+                "a rapid with another command",
+                "G1 X10 F600\nG0 X20 M8\nG1 X30\n",
+                &[AIR10, AIR10, AIR10],
+                &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
+            ),
+        ],
     );
 }
 
@@ -407,39 +380,36 @@ fn comments_blank_and_mode_only_lines_do_not_end_a_run() {
         "G21",
         "G1 F900",
     ] {
-        let program = program(&format!("G1 X10 Y1 F600\n{line}\nG1 X20 Y2\n"));
-        let actual = plan_on(&program, &[AIR10, AIR10], &dogleg(), &stock(), &settings());
+        let text = format!("G1 X10 Y1 F600\n{line}\nG1 X20 Y2\n");
+        let actual = relinked(&text, &[AIR10, AIR10]);
         let expected = relink((0, 0.0), (1, 1.0), 5.0, 1.0);
-        assert!(
-            actual.edits.len() == 1 && same_edit(&actual.edits[0], &expected),
-            "{line:?}: {:?}",
-            actual.edits
-        );
+        assert_case(&format!("{line:?}"), actual, &[expected]);
     }
 }
 
 #[test]
-fn a_zero_length_move_inside_a_run_does_not_end_it() {
-    assert_plan(
-        relinked("G1 X10 Y1 F600\nG1 X10\nG1 X20 Y2\n", &[AIR10, "", AIR10]),
-        &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)],
-    );
-}
-
-#[test]
-fn a_zero_length_move_beside_a_run_does_not_make_it_several_moves() {
-    assert_plan(
-        planned("G1 X0 F600\nG1 X10\nG1 X10\n", &["", AIR10, ""]),
-        &[rapid((1, 0.0), (1, 1.0))],
-    );
-}
-
-#[test]
-fn a_zero_length_move_does_not_hide_the_cut_after_it() {
-    assert_plan(
-        planned("G1 X10 F600\nG1 X10\nG1 X20\n", &[AIR10, "", "cccccccccc"]),
-        &[rapid((0, 0.0), (0, 0.9))],
-    );
+fn a_zero_length_move_does_not_change_a_run() {
+    for (name, machine, text, classes, expected) in [
+        (
+            "inside a run it does not end it",
+            dogleg(),
+            "G1 X10 Y1 F600\nG1 X10\nG1 X20 Y2\n",
+            [AIR10, "", AIR10],
+            relink((0, 0.0), (2, 1.0), 5.0, 1.0),
+        ),
+        ("beside a run it does not make it several moves",
+         machine(), "G1 X0 F600\nG1 X10\nG1 X10\n", ["", AIR10, ""], rapid((1, 0.0), (1, 1.0))),
+        (
+            "it does not hide the cut after it",
+            machine(),
+            "G1 X10 F600\nG1 X10\nG1 X20\n",
+            [AIR10, "", "cccccccccc"],
+            rapid((0, 0.0), (0, 0.9)),
+        ),
+    ] {
+        let actual = plan_on(&program(text), &classes, &machine, &stock(), &settings());
+        assert_case(name, actual, &[expected]);
+    }
 }
 
 // ---------------------------------------------------------------- lead-in
@@ -463,55 +433,36 @@ fn lead_in_gives_back_whole_segments() {
 }
 
 #[test]
-fn lead_in_crosses_move_borders() {
-    let text = "G1 X8 F600\nG1 X10\nG1 X12\n";
-    let classes = ["aaaaaaaa", "aa", "cc"];
-    // 3 mm: both of move 1 and one of move 0. What is left is one move.
-    assert_plan(
-        with_lead_in(3.0, text, &classes),
-        &[rapid((0, 0.0), (0, 0.875))],
-    );
-    // 2 mm: exactly move 1.
-    assert_plan(
-        with_lead_in(2.0, text, &classes),
-        &[rapid((0, 0.0), (0, 1.0))],
-    );
-}
-
-#[test]
-fn lead_in_stops_at_a_g0() {
-    // 3 mm wanted, the feed after the G0 has only 1. The run then ends with the
-    // G0, so the relink goes down to its end and has no plunge feed.
-    let text = "G1 X10 F600\nG0 X12\nG1 X13\nG1 X15\n";
-    assert_plan(
-        with_lead_in(3.0, text, &[AIR10, "aa", "a", "cc"]),
-        &[relink((0, 0.0), (1, 1.0), 5.0, 0.0)],
-    );
-}
-
-#[test]
-fn a_run_that_ends_with_a_g0_keeps_the_g0_before_a_cut() {
-    let text = "G1 X10 F600\nG0 X12\nG1 X15\n";
-    assert_plan(
-        planned(text, &[AIR10, "aa", "ccc"]),
-        &[relink((0, 0.0), (1, 1.0), 5.0, 0.0)],
-    );
-}
-
-#[test]
-fn there_is_no_lead_in_at_the_end_of_the_program() {
-    assert_plan(
-        with_lead_in(3.0, "G1 X10 F600\n", &[AIR10]),
-        &[rapid((0, 0.0), (0, 1.0))],
-    );
-}
-
-#[test]
-fn there_is_no_lead_in_before_a_g0() {
-    assert_plan(
-        with_lead_in(3.0, "G1 X10 F600\nG0 X12\n", &[AIR10, "cc"]),
-        &[rapid((0, 0.0), (0, 1.0))],
-    );
+fn lead_in_is_given_back_from_the_feed_before_a_cut() {
+    let three_feeds = "G1 X8 F600\nG1 X10\nG1 X12\n";
+    let g0_then_feeds = "G1 X10 F600\nG0 X12\nG1 X13\nG1 X15\n";
+    let cases: [(&str, f64, &str, &[&str], Edit); 7] = [
+        // Both of move 1 and one of move 0. What is left is one move.
+        ("3 mm crosses move borders",
+         3.0, three_feeds, &["aaaaaaaa", "aa", "cc"], rapid((0, 0.0), (0, 0.875))),
+        ("2 mm is exactly move 1",
+         2.0, three_feeds, &["aaaaaaaa", "aa", "cc"], rapid((0, 0.0), (0, 1.0))),
+        // 3 mm wanted, the feed after the G0 has only 1. The run then ends with the
+        // G0, so the relink goes down to its end and has no plunge feed.
+        ("it stops at a G0",
+         3.0, g0_then_feeds, &[AIR10, "aa", "a", "cc"], relink((0, 0.0), (1, 1.0), 5.0, 0.0)),
+        (
+            "a run that ends with a G0 keeps the G0 before a cut",
+            1.0,
+            "G1 X10 F600\nG0 X12\nG1 X15\n",
+            &[AIR10, "aa", "ccc"],
+            relink((0, 0.0), (1, 1.0), 5.0, 0.0),
+        ),
+        ("none at the end of the program",
+         3.0, "G1 X10 F600\n", &[AIR10], rapid((0, 0.0), (0, 1.0))),
+        ("none before a G0",
+         3.0, "G1 X10 F600\nG0 X12\n", &[AIR10, "cc"], rapid((0, 0.0), (0, 1.0))),
+        ("before a cut that follows a comment",
+         1.0, "G1 X10 F600\n(next)\nG1 X20\n", &[AIR10, "cccccccccc"], rapid((0, 0.0), (0, 0.9))),
+    ];
+    for (name, lead_in, text, classes, expected) in cases {
+        assert_case(name, with_lead_in(lead_in, text, classes), &[expected]);
+    }
 }
 
 #[test]
@@ -534,101 +485,73 @@ fn lead_in_applies_before_a_move_that_is_a_barrier() {
 }
 
 #[test]
-fn lead_in_applies_before_the_feed_after_lines_that_lose_the_position() {
-    // Neither G28 nor the G0 after it has segments.
-    assert_plan(
-        planned(
+fn a_barrier_does_not_change_where_the_lead_in_comes_from() {
+    let cases: [(&str, f64, &str, &[&str], Edit); 5] = [
+        // Neither G28 nor the G0 after it has segments.
+        (
+            "before the feed after lines that lose the position",
+            1.0,
             "G1 X10 F600\nG28\nG0 X10 Y0 Z0\nG1 X20\n",
             &[AIR10, "cccccccccc"],
+            rapid((0, 0.0), (0, 0.9)),
         ),
-        &[rapid((0, 0.0), (0, 0.9))],
-    );
-}
-
-#[test]
-fn there_is_no_lead_in_before_a_g0_behind_a_barrier() {
-    for text in [
-        "G1 X10 F600\nM8\nG0 X12\nG1 X20\n",
-        "G1 X10 F600\nG0 X12 M8\nG1 X20\n",
-    ] {
-        assert_plan(
-            with_lead_in(3.0, text, &[AIR10, "aa", "cccccccc"]),
-            &[rapid((0, 0.0), (0, 1.0))],
-        );
+        (
+            "none before a G0 behind a barrier line",
+            3.0,
+            "G1 X10 F600\nM8\nG0 X12\nG1 X20\n",
+            &[AIR10, "aa", "cccccccc"],
+            rapid((0, 0.0), (0, 1.0)),
+        ),
+        (
+            "none before a G0 that is a barrier",
+            3.0,
+            "G1 X10 F600\nG0 X12 M8\nG1 X20\n",
+            &[AIR10, "aa", "cccccccc"],
+            rapid((0, 0.0), (0, 1.0)),
+        ),
+        ("none when only barriers follow",
+         3.0, "G1 X10 F600\nM5\nM2\nG1 X20\n", &[AIR10], rapid((0, 0.0), (0, 1.0))),
+        // 1 mm of feed is given back, then the G0.
+        (
+            "across a barrier it stops at a G0",
+            3.0,
+            "G1 X10 F600\nG0 X12\nG1 X13\nM8\nG1 X15\n",
+            &[AIR10, "aa", "a", "cc"],
+            relink((0, 0.0), (1, 1.0), 5.0, 0.0),
+        ),
+    ];
+    for (name, lead_in, text, classes, expected) in cases {
+        assert_case(name, with_lead_in(lead_in, text, classes), &[expected]);
     }
-}
-
-#[test]
-fn there_is_no_lead_in_when_only_barriers_follow() {
-    assert_plan(
-        with_lead_in(3.0, "G1 X10 F600\nM5\nM2\nG1 X20\n", &[AIR10]),
-        &[rapid((0, 0.0), (0, 1.0))],
-    );
-}
-
-#[test]
-fn a_lead_in_across_a_barrier_stops_at_a_g0() {
-    // 1 mm of feed is given back, then the G0.
-    let text = "G1 X10 F600\nG0 X12\nG1 X13\nM8\nG1 X15\n";
-    assert_plan(
-        with_lead_in(3.0, text, &[AIR10, "aa", "a", "cc"]),
-        &[relink((0, 0.0), (1, 1.0), 5.0, 0.0)],
-    );
-}
-
-#[test]
-fn the_minimum_applies_after_a_lead_in_across_a_barrier() {
-    assert_plan(
-        planned("G1 X5 F600\nM8\nG1 X15\n", &["aaaaa", "cccccccccc"]),
-        &[],
-    );
-}
-
-#[test]
-fn lead_in_applies_before_a_cut_that_follows_a_comment() {
-    assert_plan(
-        planned("G1 X10 F600\n(next)\nG1 X20\n", &[AIR10, "cccccccccc"]),
-        &[rapid((0, 0.0), (0, 0.9))],
-    );
 }
 
 // ---------------------------------------------------------------- minimum length
 
 #[test]
-fn a_run_exactly_at_the_minimum_after_the_lead_in_is_replaced() {
-    // 6 air, 1 given back, 5 left.
-    assert_plan(
-        planned("G1 X10 F600\n", &["aaaaaacccc"]),
-        &[rapid((0, 0.0), (0, 0.5))],
-    );
-}
-
-#[test]
-fn a_run_shorter_than_the_minimum_after_the_lead_in_is_ignored() {
-    // 5 air is long enough, but only 4 are left after the lead-in.
-    assert_plan(planned("G1 X10 F600\n", &["aaaaaccccc"]), &[]);
-}
-
-#[test]
-fn the_minimum_is_inclusive_without_a_lead_in_too() {
-    assert_plan(
-        planned("G1 X10 F600\n", &["cccccaaaaa"]),
-        &[rapid((0, 0.5), (0, 1.0))],
-    );
-    assert_plan(planned("G1 X10 F600\n", &["ccccccaaaa"]), &[]);
-}
-
-#[test]
-fn rapid_travel_does_not_count_toward_the_minimum() {
-    // 4 mm of feed and 26 mm of G0.
-    assert_plan(planned("G1 X4 F600\nG0 X30\n", &["aaaa", AIR10]), &[]);
-}
-
-#[test]
-fn the_feed_of_several_moves_adds_up_to_the_minimum() {
-    assert_plan(
-        planned("G1 X3 F600\nG0 X20\nG1 X22\n", &["aaa", AIR10, "aa"]),
-        &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)],
+fn a_run_needs_the_minimum_of_feed_after_the_lead_in() {
+    let one_move = "G1 X10 F600\n";
+    assert_cases(
+        planned,
+        &[
+            // 6 air, 1 given back, 5 left.
+            ("exactly at the minimum is replaced",
+             one_move, &["aaaaaacccc"], &[rapid((0, 0.0), (0, 0.5))]),
+            // 5 air is long enough, but only 4 are left after the lead-in.
+            ("shorter after the lead-in is ignored", one_move, &["aaaaaccccc"], &[]),
+            ("inclusive without a lead-in too",
+             one_move, &["cccccaaaaa"], &[rapid((0, 0.5), (0, 1.0))]),
+            ("shorter without a lead-in is ignored", one_move, &["ccccccaaaa"], &[]),
+            // 4 mm of feed and 26 mm of G0.
+            ("rapid travel does not count", "G1 X4 F600\nG0 X30\n", &["aaaa", AIR10], &[]),
+            (
+                "the feed of several moves adds up",
+                "G1 X3 F600\nG0 X20\nG1 X22\n",
+                &["aaa", AIR10, "aa"],
+                &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)],
+            ),
+            ("after a lead-in across a barrier",
+             "G1 X5 F600\nM8\nG1 X15\n", &["aaaaa", "cccccccccc"], &[]),
+        ],
     );
 }
 
@@ -647,18 +570,28 @@ fn a_lead_in_that_takes_the_whole_run_leaves_no_edit() {
 // ---------------------------------------------------------------- what replaces a run
 
 #[test]
-fn a_straight_move_with_rotation_becomes_a_rapid_along_the_same_path() {
-    assert_plan(
-        planned("G1 X10 A90 F600\n", &[AIR10]),
-        &[rapid((0, 0.0), (0, 1.0))],
-    );
-}
-
-#[test]
-fn a_rotary_only_move_in_air_becomes_a_rapid() {
-    assert_plan(
-        planned("G1 A90 F600\n", &[AIR10]),
-        &[rapid((0, 0.0), (0, 1.0))],
+fn a_run_becomes_a_rapid_in_place_or_a_relink() {
+    let arc = "G2 X10 I5 F600\n";
+    assert_cases(
+        planned,
+        &[
+            ("a straight move with rotation: a rapid along the same path",
+             "G1 X10 A90 F600\n", &[AIR10], &[rapid((0, 0.0), (0, 1.0))]),
+            ("a rotary only move: a rapid",
+             "G1 A90 F600\n", &[AIR10], &[rapid((0, 0.0), (0, 1.0))]),
+            // Half a circle of radius 5: 15.7 mm.
+            ("an arc is relinked",
+             arc, &["aaaaaaaaaaaaaaaa"], &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)]),
+            // 16 segments of 0.98 mm; 12 air, 2 given back to reach 1 mm.
+            ("part of an arc is relinked",
+             arc, &["aaaaaaaaaaaacccc"], &[relink((0, 0.0), (0, 10.0 / 16.0), 5.0, 1.0)]),
+            (
+                "a run that ends with a G0 plunges from its end",
+                "G1 X10 F600\nG0 X20 Z-2\n",
+                &[AIR10, AIR10],
+                &[relink((0, 0.0), (1, 1.0), 5.0, -2.0)],
+            ),
+        ],
     );
 }
 
@@ -687,25 +620,6 @@ fn a_relink_that_is_not_faster_is_left_out() {
 }
 
 #[test]
-fn an_arc_in_air_is_relinked() {
-    // Half a circle of radius 5: 15.7 mm.
-    let classes = ["aaaaaaaaaaaaaaaa"];
-    assert_plan(
-        planned("G2 X10 I5 F600\n", &classes),
-        &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)],
-    );
-}
-
-#[test]
-fn part_of_an_arc_is_relinked() {
-    // 16 segments of 0.98 mm; 12 air, 2 given back to reach 1 mm.
-    assert_plan(
-        planned("G2 X10 I5 F600\n", &["aaaaaaaaaaaacccc"]),
-        &[relink((0, 0.0), (0, 10.0 / 16.0), 5.0, 1.0)],
-    );
-}
-
-#[test]
 fn the_plunge_feed_and_gap_come_from_the_settings() {
     let settings = OptimizeSettings {
         plunge_gap: 2.5,
@@ -723,28 +637,21 @@ fn the_plunge_feed_and_gap_come_from_the_settings() {
 }
 
 #[test]
-fn clear_z_is_the_start_of_the_run_when_that_is_higher() {
-    let program = program_from("G1 X10 Z0 F600\n", [0.0, 0.0, 8.0, 0.0]);
-    let actual = plan_on(&program, &[AIR10], &dogleg(), &stock(), &settings());
-    assert_plan(actual, &[relink((0, 0.0), (0, 1.0), 8.0, 1.0)]);
-}
-
-#[test]
-fn clear_z_is_the_end_of_the_run_when_that_is_higher() {
-    // Plunge from 9 + 1, held down to clear_z.
-    assert_plan(
-        relinked("G1 X10 Z9 F600\n", &[AIR10]),
-        &[relink((0, 0.0), (0, 1.0), 9.0, 9.0)],
-    );
-}
-
-#[test]
-fn clear_z_uses_the_start_of_the_run_not_of_the_move() {
-    // Z goes 20 to 0; the run starts half way, at Z10.
-    let program = program_from("G1 X10 Z0 F600\n", [0.0, 0.0, 20.0, 0.0]);
-    let classes = ["ccccccccccaaaaaaaaaa"];
-    let actual = plan_on(&program, &classes, &dogleg(), &stock(), &settings());
-    assert_plan(actual, &[relink((0, 0.5), (0, 1.0), 10.0, 1.0)]);
+fn clear_z_is_no_lower_than_the_ends_of_the_run() {
+    for (name, start_z, text, classes, expected) in [
+        ("the start of the run when that is higher",
+         8.0, "G1 X10 Z0 F600\n", AIR10, relink((0, 0.0), (0, 1.0), 8.0, 1.0)),
+        // Plunge from 9 + 1, held down to clear_z.
+        ("the end of the run when that is higher",
+         0.0, "G1 X10 Z9 F600\n", AIR10, relink((0, 0.0), (0, 1.0), 9.0, 9.0)),
+        // Z goes 20 to 0; the run starts half way, at Z10.
+        ("the start of the run, not of the move",
+         20.0, "G1 X10 Z0 F600\n", "ccccccccccaaaaaaaaaa", relink((0, 0.5), (0, 1.0), 10.0, 1.0)),
+    ] {
+        let program = program_from(text, [0.0, 0.0, start_z, 0.0]);
+        let actual = plan_on(&program, &[classes], &dogleg(), &stock(), &settings());
+        assert_case(name, actual, &[expected]);
+    }
 }
 
 #[test]
@@ -769,14 +676,6 @@ fn plunge_from_z_is_at_most_clear_z() {
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), 0.5, 0.5)]);
 }
 
-#[test]
-fn a_run_that_ends_with_a_g0_plunges_from_its_end() {
-    assert_plan(
-        planned("G1 X10 F600\nG0 X20 Z-2\n", &[AIR10, AIR10]),
-        &[relink((0, 0.0), (1, 1.0), 5.0, -2.0)],
-    );
-}
-
 // ---------------------------------------------------------------- G0 in place
 
 /// Plans on the crooked machine, all air, each move taking these minutes now.
@@ -791,44 +690,63 @@ fn crooked_with_minutes(text: &str, minutes: &[f64]) -> Plan {
 
 #[test]
 fn moves_along_one_axis_become_g0_in_place_although_g0_is_crooked() {
-    // Three G0 of 10 mm at 3000: 0.01 min. A relink to X0 Y10 lifts 5 mm,
-    // crosses 10 mm, goes down 4 mm and plunges 1 mm: 0.0173 min.
-    assert_plan(
-        relinked("G1 X10 F600\nG1 Y10\nG1 X0\n", &[AIR10, AIR10, AIR10]),
+    let rows = "G1 X10 F600\nG1 Y1\nG1 X0\nG1 Y2\nG1 X10\nG1 Y3\nG1 X0\nG1 Y4\n\
+                G1 X10\nG1 Y5\nG1 X0\n";
+    assert_cases(
+        relinked,
         &[
-            rapid((0, 0.0), (0, 1.0)),
-            rapid((1, 0.0), (1, 1.0)),
-            rapid((2, 0.0), (2, 1.0)),
+            // Three G0 of 10 mm at 3000: 0.01 min. A relink to X0 Y10 lifts 5 mm,
+            // crosses 10 mm, goes down 4 mm and plunges 1 mm: 0.0173 min.
+            (
+                "three moves along one axis each",
+                "G1 X10 F600\nG1 Y10\nG1 X0\n",
+                &[AIR10, AIR10, AIR10],
+                &[
+                    rapid((0, 0.0), (0, 1.0)),
+                    rapid((1, 0.0), (1, 1.0)),
+                    rapid((2, 0.0), (2, 1.0)),
+                ],
+            ),
+            ("a move that only turns", "G1 A90 F600\n", &[AIR10], &[rapid((0, 0.0), (0, 1.0))]),
+            // Six rows of 10 mm and five steps of 1 mm: 0.0217 min as G0. A relink
+            // from X0 Y0 to X0 Y5 takes 0.0157.
+            ("a relink that is shorter than G0 in place wins",
+             rows, &[AIR10; 11], &[relink((0, 0.0), (10, 1.0), 5.0, 1.0)]),
+            // 7 of 10 segments of the second move are air, 1 mm is given back.
+            (
+                "G0 in place stops at the lead-in",
+                "G1 X10 F600\nG1 Y10\n",
+                &[AIR10, "aaaaaaaccc"],
+                &[rapid((0, 0.0), (0, 1.0)), rapid((1, 0.0), (1, 0.6))],
+            ),
+            (
+                "the minimum is for the run, not for each G0 in place",
+                "G1 X3 F600\nG1 Y3\n",
+                &[AIR10, AIR10],
+                &[rapid((0, 0.0), (0, 1.0)), rapid((1, 0.0), (1, 1.0))],
+            ),
         ],
     );
 }
 
 #[test]
-fn a_move_that_only_turns_becomes_g0_in_place_too() {
-    assert_plan(
-        relinked("G1 A90 F600\n", &[AIR10]),
-        &[rapid((0, 0.0), (0, 1.0))],
-    );
-}
-
-#[test]
-fn a_relink_that_is_shorter_than_g0_in_place_wins() {
-    // Six rows of 10 mm and five steps of 1 mm: 0.0217 min as G0. A relink
-    // from X0 Y0 to X0 Y5 takes 0.0157.
-    let text = "G1 X10 F600\nG1 Y1\nG1 X0\nG1 Y2\nG1 X10\nG1 Y3\nG1 X0\nG1 Y4\n\
-                G1 X10\nG1 Y5\nG1 X0\n";
-    assert_plan(
-        relinked(text, &[AIR10; 11]),
-        &[relink((0, 0.0), (10, 1.0), 5.0, 1.0)],
-    );
-}
-
-#[test]
-fn a_move_along_two_axes_stays_between_the_g0_in_place() {
-    assert_plan(
-        crooked_with_minutes("G1 X10 F600\nG1 X11 Y1\nG1 Y11\n", &[0.1, 0.001, 0.1]),
-        &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
-    );
+fn only_the_parts_that_gain_become_g0_in_place() {
+    let diagonal = "G1 X10 F600\nG1 X11 Y1\nG1 Y11\n";
+    let around = [rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))];
+    // 10 mm as G0 takes 1/300 min.
+    let cases: [(&str, &str, &[f64], &[Edit]); 5] = [
+        ("a move along two axes stays", diagonal, &[0.1, 0.001, 0.1], &around),
+        ("a part whose G0 would not be faster stays",
+         "G1 X10 F600\nG1 Y10\n", &[0.001, 0.1], &[rapid((1, 0.0), (1, 1.0))]),
+        ("no part would be faster", "G1 X10 F600\nG1 Y10\n", &[0.001, 0.001], &[]),
+        ("a G0 in a run stays as it is",
+         "G1 X10 F600\nG0 X20\nG1 X30\n", &[0.1, 0.001, 0.1], &around),
+        ("an arc in a run stays as it is",
+         "G1 X10 F600\nG2 X20 I5\nG1 X30\n", &[0.1, 0.001, 0.1], &around),
+    ];
+    for (name, text, minutes, expected) in cases {
+        assert_case(name, crooked_with_minutes(text, minutes), expected);
+    }
 }
 
 #[test]
@@ -844,47 +762,6 @@ fn on_equal_time_the_path_is_kept() {
     assert_plan(of(0.011 + 1e-6), &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)]);
 }
 
-#[test]
-fn a_part_whose_g0_would_not_be_faster_stays() {
-    // 10 mm as G0 takes 1/300 min.
-    assert_plan(
-        crooked_with_minutes("G1 X10 F600\nG1 Y10\n", &[0.001, 0.1]),
-        &[rapid((1, 0.0), (1, 1.0))],
-    );
-    assert_plan(
-        crooked_with_minutes("G1 X10 F600\nG1 Y10\n", &[0.001, 0.001]),
-        &[],
-    );
-}
-
-#[test]
-fn g0_and_arcs_in_a_run_stay_as_they_are() {
-    for middle in ["G0 X20", "G2 X20 I5"] {
-        let text = format!("G1 X10 F600\n{middle}\nG1 X30\n");
-        assert_plan(
-            crooked_with_minutes(&text, &[0.1, 0.001, 0.1]),
-            &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
-        );
-    }
-}
-
-#[test]
-fn g0_in_place_stops_at_the_lead_in() {
-    // 7 of 10 segments of the second move are air, 1 mm is given back.
-    assert_plan(
-        relinked("G1 X10 F600\nG1 Y10\n", &[AIR10, "aaaaaaaccc"]),
-        &[rapid((0, 0.0), (0, 1.0)), rapid((1, 0.0), (1, 0.6))],
-    );
-}
-
-#[test]
-fn the_minimum_is_for_the_run_not_for_each_g0_in_place() {
-    assert_plan(
-        relinked("G1 X3 F600\nG1 Y3\n", &[AIR10, AIR10]),
-        &[rapid((0, 0.0), (0, 1.0)), rapid((1, 0.0), (1, 1.0))],
-    );
-}
-
 // ---------------------------------------------------------------- rotation
 
 /// The corner of the 40 x 10 cross-section: sqrt(20^2 + 5^2).
@@ -893,51 +770,37 @@ fn max_radius() -> f64 {
 }
 
 #[test]
-fn with_rotation_the_clearance_is_from_the_largest_radius() {
-    // Surface zero is 5 above the axis: radius + clearance - 5 = radius.
-    let program = program("G0 A90\nG1 X10 Y1 F600\n");
-    let actual = plan_on(&program, &["a", AIR10], &dogleg(), &stock(), &settings());
-    assert_plan(actual, &[relink((1, 0.0), (1, 1.0), max_radius(), 1.0)]);
-}
-
-#[test]
-fn with_rotation_and_a_centerline_zero() {
-    let stock = Stock {
-        z_zero: ZZero::Centerline,
-        ..stock()
-    };
-    let program = program("G0 A90\nG1 X10 Y1 F600\n");
-    let actual = plan_on(&program, &["a", AIR10], &dogleg(), &stock, &settings());
-    assert_plan(
-        actual,
-        &[relink((1, 0.0), (1, 1.0), max_radius() + 5.0, 1.0)],
-    );
-}
-
-#[test]
-fn without_rotation_and_a_centerline_zero() {
-    let stock = Stock {
-        z_zero: ZZero::Centerline,
-        ..stock()
-    };
-    // Surface at Z5, clearance plane at Z10. The run is at Z0.
-    let program = program("G1 X10 Y1 F600\n");
-    let actual = plan_on(&program, &[AIR10], &dogleg(), &stock, &settings());
-    assert_plan(actual, &[relink((0, 0.0), (0, 1.0), 10.0, 1.0)]);
-}
-
-#[test]
-fn rotation_anywhere_in_the_program_raises_every_clear_z() {
-    let program = program("G1 X10 Y1 F600\nM5\nG0 A45\n");
-    let actual = plan_on(&program, &[AIR10, "a"], &dogleg(), &stock(), &settings());
-    assert_plan(actual, &[relink((0, 0.0), (0, 1.0), max_radius(), 1.0)]);
-}
-
-#[test]
-fn a_start_position_away_from_zero_counts_as_rotation() {
-    let program = program_from("G1 X10 Y1 F600\n", [0.0, 0.0, 0.0, 30.0]);
-    let actual = plan_on(&program, &[AIR10], &dogleg(), &stock(), &settings());
-    assert_plan(actual, &[relink((0, 0.0), (0, 1.0), max_radius(), 1.0)]);
+fn clear_z_is_above_the_stock_and_above_its_largest_radius_with_rotation() {
+    use ZZero::{Centerline, Surface};
+    let turned = "G0 A90\nG1 X10 Y1 F600\n";
+    let flat = "G1 X10 Y1 F600\n";
+    let turned_later = "G1 X10 Y1 F600\nM5\nG0 A45\n";
+    let cases: [(&str, ZZero, f64, &str, &[&str], Edit); 5] = [
+        // Surface zero is 5 above the axis: radius + clearance - 5 = radius.
+        ("rotation, surface zero",
+         Surface, 0.0, turned, &["a", AIR10], relink((1, 0.0), (1, 1.0), max_radius(), 1.0)),
+        (
+            "rotation, centerline zero",
+            Centerline,
+            0.0,
+            turned,
+            &["a", AIR10],
+            relink((1, 0.0), (1, 1.0), max_radius() + 5.0, 1.0),
+        ),
+        // Surface at Z5, clearance plane at Z10. The run is at Z0.
+        ("no rotation, centerline zero",
+         Centerline, 0.0, flat, &[AIR10], relink((0, 0.0), (0, 1.0), 10.0, 1.0)),
+        ("rotation anywhere in the program raises every clear_z",
+         Surface, 0.0, turned_later, &[AIR10, "a"], relink((0, 0.0), (0, 1.0), max_radius(), 1.0)),
+        ("a start position away from zero counts as rotation",
+         Surface, 30.0, flat, &[AIR10], relink((0, 0.0), (0, 1.0), max_radius(), 1.0)),
+    ];
+    for (name, z_zero, start_a, text, classes, expected) in cases {
+        let stock = Stock { z_zero, ..stock() };
+        let program = program_from(text, [0.0, 0.0, 0.0, start_a]);
+        let actual = plan_on(&program, classes, &dogleg(), &stock, &settings());
+        assert_case(name, actual, &[expected]);
+    }
 }
 
 // ---------------------------------------------------------------- without an A axis
@@ -1068,8 +931,7 @@ fn air_on_both_sides_of_a_tool_change_is_two_runs() {
 
 #[test]
 fn air_after_the_end_of_the_program_is_not_a_move() {
-    let program = program("G1 X10 F600\nM2\nG1 X20\n");
-    let actual = plan_on(&program, &[AIR10], &machine(), &stock(), &settings());
+    let actual = planned("G1 X10 F600\nM2\nG1 X20\n", &[AIR10]);
     assert_plan(actual, &[rapid((0, 0.0), (0, 1.0))]);
 }
 
@@ -1104,62 +966,34 @@ fn edits_are_ordered_and_do_not_overlap() {
 
 use LineFate::{Deleted, Kept, MadeRapid, Split};
 
-fn fates(text: &str, edits: Vec<Edit>) -> Vec<LineFate> {
-    line_fates(&program(text), &Plan { edits })
-}
-
 #[test]
-fn an_empty_plan_keeps_every_line() {
-    let text = "(a)\nG1 X10 F600\nM5\n\n";
-    assert_eq!(fates(text, vec![]), [Kept; 4]);
-}
-
-#[test]
-fn an_empty_program_has_no_fates() {
-    assert_eq!(fates("", vec![]), []);
-}
-
-#[test]
-fn a_whole_move_made_rapid() {
-    assert_eq!(
-        fates("G1 X10 F600\nG1 X20\n", vec![rapid((0, 0.0), (0, 1.0))]),
-        [MadeRapid, Kept]
-    );
-}
-
-#[test]
-fn a_move_partly_in_an_edit_is_split() {
-    for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75)] {
-        assert_eq!(
-            fates("G1 X10 F600\n", vec![rapid((0, from), (0, to))]),
-            [Split],
-            "{from} {to}"
-        );
+fn line_fates_say_what_becomes_of_every_line() {
+    let one_move = "G1 X10 F600\n";
+    let other_lines = "G1 X10 F600\n(note)\nF500\nG0 X20\nG1 X20\nG1 X30\nM5\n";
+    let four_moves = "G1 X10 F600\nG1 X20\nG1 X30\nG1 X40\n";
+    let cases: [(&str, &str, &[Edit], &[LineFate]); 9] = [
+        ("an empty plan keeps every line", "(a)\nG1 X10 F600\nM5\n\n", &[], &[Kept; 4]),
+        ("an empty program has no fates", "", &[], &[]),
+        ("a whole move made rapid",
+         "G1 X10 F600\nG1 X20\n", &[rapid((0, 0.0), (0, 1.0))], &[MadeRapid, Kept]),
+        ("the first half in an edit", one_move, &[rapid((0, 0.0), (0, 0.5))], &[Split]),
+        ("the second half in an edit", one_move, &[rapid((0, 0.5), (0, 1.0))], &[Split]),
+        ("the middle in an edit", one_move, &[rapid((0, 0.25), (0, 0.75))], &[Split]),
+        (
+            "a relink deletes its moves and keeps other lines",
+            other_lines,
+            &[relink((0, 0.0), (3, 1.0), 5.0, 1.0)],
+            &[Deleted, Kept, Kept, Deleted, Deleted, Deleted, Kept],
+        ),
+        ("a relink splits the moves at its ends",
+         four_moves, &[relink((0, 0.5), (2, 0.5), 5.0, 1.0)], &[Split, Deleted, Split, Kept]),
+        ("two edits in one move leave it split",
+         one_move, &[rapid((0, 0.0), (0, 0.25)), rapid((0, 0.5), (0, 1.0))], &[Split]),
+    ];
+    for (name, text, edits, expected) in cases {
+        let plan = Plan { edits: edits.to_vec() };
+        assert_eq!(line_fates(&program(text), &plan), expected, "{name}");
     }
-}
-
-#[test]
-fn a_relink_deletes_its_moves_and_keeps_other_lines() {
-    let text = "G1 X10 F600\n(note)\nF500\nG0 X20\nG1 X20\nG1 X30\nM5\n";
-    assert_eq!(
-        fates(text, vec![relink((0, 0.0), (3, 1.0), 5.0, 1.0)]),
-        [Deleted, Kept, Kept, Deleted, Deleted, Deleted, Kept]
-    );
-}
-
-#[test]
-fn a_relink_splits_the_moves_at_its_ends() {
-    let text = "G1 X10 F600\nG1 X20\nG1 X30\nG1 X40\n";
-    assert_eq!(
-        fates(text, vec![relink((0, 0.5), (2, 0.5), 5.0, 1.0)]),
-        [Split, Deleted, Split, Kept]
-    );
-}
-
-#[test]
-fn two_edits_in_one_move_leave_it_split() {
-    let edits = vec![rapid((0, 0.0), (0, 0.25)), rapid((0, 0.5), (0, 1.0))];
-    assert_eq!(fates("G1 X10 F600\n", edits), [Split]);
 }
 
 // ---------------------------------------------------------------- certain positions

@@ -9,7 +9,7 @@ use camulator::stock::StockShape;
 use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
 use camulator::voxel::{create_layers, VoxelGrid, MATERIAL};
 
-use common::{surface_grid, surface_stock, EPS};
+use common::{every_voxel, surface_grid, surface_stock, Random, EPS};
 
 // The grids are cut directly, as sim would have. Voxels are 1 mm, so a box of
 // x by y by z mm has voxels 0..x, 0..y, 0..z.
@@ -71,12 +71,8 @@ fn one_cut(grid: VoxelGrid, voxels: &[Voxel]) -> Run {
 }
 
 fn analysis_of(grid: &VoxelGrid, segments: &[Segment]) -> Analysis {
-    let [nx, ny, nz] = grid.dims();
     let owned = |id: SegmentId| {
-        (0..nx)
-            .flat_map(|x| (0..ny).flat_map(move |y| (0..nz).map(move |z| (x, y, z))))
-            .filter(|&(x, y, z)| grid.get(x, y, z) == id)
-            .count()
+        every_voxel(grid).into_iter().filter(|&[x, y, z]| grid.get(x, y, z) == id).count()
     };
     let mut analysis = Analysis { results: vec![], rapid_cuts: vec![] };
     for segment in segments {
@@ -169,58 +165,34 @@ fn removing_everything_in_both_passes() {
     assert!(r.passed);
 }
 
-// deep differences
+// deep and surface differences
 
 #[test]
-fn one_extra_cut_deep_in_the_material_fails() {
-    let before = one_cut(cube(7), &[]);
-    let after = one_cut(cube(7), &[[3, 3, 3]]);
-    let r = report(&before, &after);
-    assert_differences(&r, 0, 1);
-    assert!(!r.passed);
-}
-
-#[test]
-fn one_voxel_left_deep_in_cleared_space_fails() {
-    // A 3 x 3 x 3 cavity, and the same with its middle voxel still there.
+fn differences_are_deep_or_at_the_surface_of_the_original() {
     let cavity = voxels(2..5, 2..5, 2..5);
     let shell: Vec<Voxel> = cavity.iter().copied().filter(|&v| v != [3, 3, 3]).collect();
-    let before = one_cut(cube(7), &cavity);
-    let after = one_cut(cube(7), &shell);
-    let r = report(&before, &after);
-    assert_differences(&r, 0, 1);
-    assert!(!r.passed);
-}
-
-// surface differences
-
-#[test]
-fn a_few_surface_differences_pass_and_are_counted() {
-    // Two voxels removed only by the original and two only by the output, all
-    // on the top face of 10 x 10 x 10: under 1% of at least 488.
-    let before = one_cut(cube(10), &[[2, 2, 9], [2, 7, 9]]);
-    let after = one_cut(cube(10), &[[7, 2, 9], [7, 7, 9]]);
-    let r = report(&before, &after);
-    assert_differences(&r, 4, 0);
-    assert!(r.passed);
-}
-
-#[test]
-fn a_diagonal_neighbor_makes_a_surface_voxel() {
-    let before = one_cut(cube(7), &[[2, 2, 2]]);
-    let after = one_cut(cube(7), &[[2, 2, 2], [3, 3, 3]]);
-    let r = report(&before, &after);
-    assert_differences(&r, 1, 0);
-    assert!(r.passed);
-}
-
-#[test]
-fn surface_is_judged_in_the_original_result() {
-    // In the output (3,3,3) has a removed neighbor, but in the original all
-    // of its neighbors are material.
-    let before = one_cut(cube(9), &[]);
-    let after = one_cut(cube(9), &[[3, 3, 3], [4, 3, 3]]);
-    assert_differences(&report(&before, &after), 0, 2);
+    let pass = voxels(0..10, 3..6, 9..10);
+    // Name, side of the cube, removed before and after, surface and deep differences, passed.
+    let cases: [(&str, usize, &[Voxel], &[Voxel], u64, u64, bool); 6] = [
+        ("one extra cut deep in the material", 7, &[], &[[3, 3, 3]], 0, 1, false),
+        // A 3 x 3 x 3 cavity, and the same with its middle voxel still there.
+        ("one voxel left deep in cleared space", 7, &cavity, &shell, 0, 1, false),
+        // Two voxels removed only by the original and two only by the output, all
+        // on the top face of 10 x 10 x 10: under 1% of at least 488.
+        ("a few surface differences pass and are counted",
+         10, &[[2, 2, 9], [2, 7, 9]], &[[7, 2, 9], [7, 7, 9]], 4, 0, true),
+        ("a diagonal neighbor makes a surface voxel",
+         7, &[[2, 2, 2]], &[[2, 2, 2], [3, 3, 3]], 1, 0, true),
+        // In the output (3,3,3) has a removed neighbor, but in the original all
+        // of its neighbors are material.
+        ("surface is judged in the original result", 9, &[], &[[3, 3, 3], [4, 3, 3]], 0, 2, false),
+        ("a missing pass one voxel deep", 10, &pass, &[], 30, 0, false),
+    ];
+    for (name, side, before, after, surface, deep, passed) in cases {
+        let r = report(&one_cut(cube(side), before), &one_cut(cube(side), after));
+        assert_eq!((r.surface_differences, r.deep_differences), (surface, deep), "{name}: {r:?}");
+        assert_eq!(r.passed, passed, "{name}: {r:?}");
+    }
 }
 
 /// 25 x 20 x 2 voxels: all 1000 are at the surface.
@@ -229,33 +201,15 @@ fn plate() -> VoxelGrid {
 }
 
 #[test]
-fn surface_differences_of_exactly_1_percent_pass() {
-    let before = one_cut(plate(), &[]);
-    let after = one_cut(plate(), &voxels(0..10, 0..1, 1..2));
-    let r = report(&before, &after);
-    assert_eq!(r.surface_voxels, 1000);
-    assert_differences(&r, 10, 0);
-    assert!(r.passed);
-}
-
-#[test]
-fn surface_differences_just_over_1_percent_fail() {
-    let before = one_cut(plate(), &[]);
-    let after = one_cut(plate(), &voxels(0..11, 0..1, 1..2));
-    let r = report(&before, &after);
-    assert_eq!(r.surface_voxels, 1000);
-    assert_differences(&r, 11, 0);
-    assert!(!r.passed);
-}
-
-#[test]
-fn a_missing_pass_one_voxel_deep_fails() {
-    let pass = voxels(0..10, 3..6, 9..10);
-    let before = one_cut(cube(10), &pass);
-    let after = one_cut(cube(10), &[]);
-    let r = report(&before, &after);
-    assert_differences(&r, 30, 0);
-    assert!(!r.passed);
+fn surface_differences_of_up_to_1_percent_pass() {
+    for (name, long, passed) in [("exactly 1 percent", 10, true), ("just over", 11, false)] {
+        let before = one_cut(plate(), &[]);
+        let after = one_cut(plate(), &voxels(0..long, 0..1, 1..2));
+        let r = report(&before, &after);
+        assert_eq!(r.surface_voxels, 1000, "{name}");
+        assert_eq!((r.surface_differences, r.deep_differences), (long as u64, 0), "{name}: {r:?}");
+        assert_eq!(r.passed, passed, "{name}: {r:?}");
+    }
 }
 
 // clusters
@@ -335,7 +289,7 @@ fn counted_slowly(a: &VoxelGrid, b: &VoxelGrid) -> (u64, u64, u64, u64) {
         })
     };
     let (mut surface, mut at_surface, mut deep, mut cluster) = (0, 0, 0, 0);
-    for v in voxels(0..dims[0], 0..dims[1], 0..dims[2]) {
+    for v in every_voxel(a) {
         let v = v.map(|i| i as i64);
         let is_surface = around(v, 1).any(|n| material(a, n) != material(a, v));
         surface += u64::from(is_surface);
@@ -348,25 +302,19 @@ fn counted_slowly(a: &VoxelGrid, b: &VoxelGrid) -> (u64, u64, u64, u64) {
 }
 
 fn random_results_are_counted_right(rounds: u64) {
-    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut below = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
     for round in 0..rounds {
-        let [x, y, z] = [0; 3].map(|_| 1 + below(12));
+        let [x, y, z] = [0; 3].map(|_| 1 + random.below(12));
         let grids = [0; 2].map(|_| grid_of(x as f64, y as f64, z as f64, 1.0));
         // The same boxes removed from both, then a few voxels from one.
-        for _ in 0..below(4) {
-            let [a, b, c] = [x, y, z].map(|n| below(n)..n);
+        for _ in 0..random.below(4) {
+            let [a, b, c] = [x, y, z].map(|n| random.below(n)..n);
             for [i, j, k] in voxels(a, b, c) {
                 grids.iter().for_each(|g| g.cut(i, j, k, 1));
             }
         }
-        for _ in 0..below(30) {
-            grids[below(2)].cut(below(x), below(y), below(z), 1);
+        for _ in 0..random.below(30) {
+            grids[random.below(2)].cut(random.below(x), random.below(y), random.below(z), 1);
         }
         let [a, b] = grids;
         let want = counted_slowly(&a, &b);
@@ -390,71 +338,44 @@ fn many_random_results_are_counted_right() {
 // rapid cuts
 
 #[test]
-fn a_g0_cutting_what_a_feed_cut_in_the_original_is_new() {
+fn a_g0_may_cut_only_voxels_that_a_g0_cut_in_the_original() {
+    type Program<'a> = &'a [(Segment, &'a [Voxel])];
     let v: &[Voxel] = &[[2, 2, 4]];
-    let before = run(cube(5), &[(feed(0), v)]);
-    let after = run(cube(5), &[(rapid(7), v)]);
-    let r = report(&before, &after);
-    assert_differences(&r, 0, 0);
-    assert_eq!(r.new_rapid_cuts, [7]);
-    assert!(!r.passed);
-}
-
-#[test]
-fn a_g0_that_cut_the_same_voxels_in_the_original_is_not_new() {
-    let v: &[Voxel] = &[[2, 2, 4], [3, 2, 4]];
-    let before = run(cube(5), &[(rapid(1), v)]);
-    let after = run(cube(5), &[(feed(0), &[]), (rapid(7), v)]);
-    let r = report(&before, &after);
-    assert!(r.new_rapid_cuts.is_empty(), "{r:?}");
-    assert!(r.passed);
-}
-
-#[test]
-fn rapid_cuts_are_compared_voxel_by_voxel() {
-    // Both programs have one cutting G0, but not through the same voxel.
-    let before = run(cube(5), &[(rapid(1), &[[1, 1, 4]]), (feed(2), &[[3, 3, 4]])]);
-    let after = run(cube(5), &[(feed(1), &[[1, 1, 4]]), (rapid(2), &[[3, 3, 4]])]);
-    let r = report(&before, &after);
-    assert_eq!(r.new_rapid_cuts, [2]);
-    assert!(!r.passed);
-}
-
-#[test]
-fn a_g0_over_what_a_feed_already_cut_is_not_a_cut() {
-    let v: &[Voxel] = &[[2, 2, 4]];
-    let before = run(cube(5), &[(feed(0), v)]);
-    let after = run(cube(5), &[(feed(0), v), (rapid(1), v)]);
-    let r = report(&before, &after);
-    assert!(r.new_rapid_cuts.is_empty(), "{r:?}");
-    assert!(r.passed);
-}
-
-#[test]
-fn a_g0_cut_of_the_original_replaced_by_a_feed_passes() {
-    let v: &[Voxel] = &[[2, 2, 4]];
-    let before = run(cube(5), &[(rapid(0), v)]);
-    let after = run(cube(5), &[(feed(0), v)]);
-    let r = report(&before, &after);
-    assert!(r.new_rapid_cuts.is_empty(), "{r:?}");
-    assert!(r.passed);
-}
-
-#[test]
-fn new_rapid_cuts_are_lines_of_the_new_program_sorted_without_duplicates() {
+    let two: &[Voxel] = &[[2, 2, 4], [3, 2, 4]];
+    let (one, other): (&[Voxel], &[Voxel]) = (&[[1, 1, 4]], &[[3, 3, 4]]);
     let all: &[Voxel] = &[[0, 0, 4], [1, 0, 4], [2, 0, 4], [3, 0, 4], [4, 0, 4]];
-    let before = run(cube(5), &[(feed(0), all)]);
-    let after = run(
-        cube(5),
-        &[
-            // Line 9 cuts two voxels with one segment and one with another.
-            (rapid(9), &all[0..2]),
-            (rapid(3), &all[2..3]),
-            (rapid(9), &all[3..4]),
-            (rapid(3), &all[4..5]),
-        ],
-    );
-    assert_eq!(report(&before, &after).new_rapid_cuts, [3, 9]);
+    // Name, original, output, lines of the new rapid cuts, passed.
+    let cases: [(&str, Program, Program, &[LineId], bool); 6] = [
+        ("cutting what a feed cut is new", &[(feed(0), v)], &[(rapid(7), v)], &[7], false),
+        ("cutting the same voxels as a G0 is not new",
+         &[(rapid(1), two)], &[(feed(0), &[]), (rapid(7), two)], &[], true),
+        // Both programs have one cutting G0, but not through the same voxel.
+        ("compared voxel by voxel",
+         &[(rapid(1), one), (feed(2), other)], &[(feed(1), one), (rapid(2), other)], &[2], false),
+        ("over what a feed already cut is not a cut",
+         &[(feed(0), v)], &[(feed(0), v), (rapid(1), v)], &[], true),
+        ("a G0 cut replaced by a feed", &[(rapid(0), v)], &[(feed(0), v)], &[], true),
+        // Line 9 cuts two voxels with one segment and one with another.
+        (
+            "lines of the new program, sorted without duplicates",
+            &[(feed(0), all)],
+            &[
+                (rapid(9), &all[0..2]),
+                (rapid(3), &all[2..3]),
+                (rapid(9), &all[3..4]),
+                (rapid(3), &all[4..5]),
+            ],
+            &[3, 9],
+            false,
+        ),
+    ];
+    for (name, before, after, new, passed) in cases {
+        let r = report(&run(cube(5), before), &run(cube(5), after));
+        // Both remove the same voxels.
+        assert_eq!((r.surface_differences, r.deep_differences), (0, 0), "{name}: {r:?}");
+        assert_eq!(r.new_rapid_cuts, new, "{name}: {r:?}");
+        assert_eq!(r.passed, passed, "{name}: {r:?}");
+    }
 }
 
 // time
@@ -474,28 +395,19 @@ fn minutes_are_the_sums_over_all_segments() {
 
 // different grids
 
-#[track_caller]
-fn assert_refused(a: VoxelGrid, b: VoxelGrid) {
-    let (a, b) = (one_cut(a, &[]), one_cut(b, &[]));
-    assert!(compare(&a.simulated(), &b.simulated()).is_err());
-    assert!(compare(&b.simulated(), &a.simulated()).is_err());
-}
-
 #[test]
-fn grids_of_different_dimensions_are_an_error() {
-    assert_refused(cube(4), grid_of(4.0, 4.0, 5.0, 1.0));
-}
-
-#[test]
-fn grids_of_different_voxel_size_are_an_error() {
-    // Both 4 x 4 x 4 voxels.
-    assert_refused(cube(4), grid_of(8.0, 8.0, 8.0, 2.0));
-}
-
-#[test]
-fn grids_at_different_positions_are_an_error() {
-    // Both 4 x 4 x 4 voxels of 1 mm, but Y starts at -2 and at -1.75.
-    assert_refused(cube(4), grid_of(4.0, 3.5, 4.0, 1.0));
+fn grids_that_do_not_match_are_an_error() {
+    for (name, other) in [
+        ("different dimensions", grid_of(4.0, 4.0, 5.0, 1.0)),
+        // Both 4 x 4 x 4 voxels.
+        ("different voxel size", grid_of(8.0, 8.0, 8.0, 2.0)),
+        // Both 4 x 4 x 4 voxels of 1 mm, but Y starts at -2 and at -1.75.
+        ("different positions", grid_of(4.0, 3.5, 4.0, 1.0)),
+    ] {
+        let (a, b) = (one_cut(cube(4), &[]), one_cut(other, &[]));
+        assert!(compare(&a.simulated(), &b.simulated()).is_err(), "{name}");
+        assert!(compare(&b.simulated(), &a.simulated()).is_err(), "{name}, swapped");
+    }
 }
 
 // slabs
@@ -551,19 +463,15 @@ fn surface_and_deep_differences_on_slab_borders_are_the_same() {
 
 #[test]
 fn random_results_are_the_same_in_slabs() {
-    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
-    let mut below = |n: usize| {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed % n as u64) as usize
-    };
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
     for _ in 0..20 {
-        let [x, y, z] = [0; 3].map(|_| 1 + below(12));
+        let [x, y, z] = [0; 3].map(|_| 1 + random.below(12));
         let [before, after] = [0; 2].map(|_| {
-            let cuts: Vec<Voxel> = (0..below(20)).map(|_| [below(x), below(y), below(z)]).collect();
+            let count = random.below(20);
+            let cuts: Vec<Voxel> =
+                (0..count).map(|_| [x, y, z].map(|n| random.below(n))).collect();
             let grid = grid_of(x as f64, y as f64, z as f64, 1.0);
-            run(grid, &[(rapid(below(3) as LineId), &cuts[..])])
+            run(grid, &[(rapid(random.below(3) as LineId), &cuts[..])])
         });
         assert_same_in_slabs(&before, &after);
     }

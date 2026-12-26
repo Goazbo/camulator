@@ -249,32 +249,41 @@ fn no_segment_is_longer_than_the_granularity() {
 }
 
 #[test]
-fn a_straight_move_has_the_length_of_its_xyz_distance() {
-    // 3, 4, 5
-    let (_, segments) = run("G1 X3 Y4 F100\n", START, 1.0);
-    assert_eq!(segments.len(), 5);
-    for s in segments {
-        assert_close(s.length, 1.0, EPS);
+fn a_move_is_cut_into_equal_segments_of_its_length() {
+    let turn = "G1 A90 F360\n";
+    // Name, program, start, segments, length of each and its tolerance.
+    let cases = [
+        // 3, 4, 5
+        ("the XYZ distance of a straight move", "G1 X3 Y4 F100\n", START, 5, 1.0, EPS),
+        ("a remainder is shared out", "G1 X10.1 F100\n", START, 11, 10.1 / 11.0, EPS),
+        // A point at radius 20 travels 20 * pi / 2 = 31.4 mm.
+        ("a turn with the tip on the centerline",
+         turn, [10.0, 0.0, 0.0, 0.0], 32, 10.0 * PI / 32.0, EPS),
+        // The tip at radius 40 travels 40 * pi / 2 = 62.8 mm.
+        ("a turn with the tip beyond the stock radius",
+         turn, [10.0, 0.0, 40.0, 0.0], 63, 20.0 * PI / 63.0, 1e-3),
+        // Quarter circle of radius 10: 5 pi = 15.7 mm, the chord only 14.1.
+        ("an arc is measured along the arc",
+         "G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0], 16, 5.0 * PI / 16.0, 1e-3),
+    ];
+    for (name, text, start, count, length, tolerance) in cases {
+        let (_, segments) = run(text, start, 1.0);
+        assert_eq!(segments.len(), count, "{name}");
+        for s in segments {
+            let off = (s.length - length).abs();
+            assert!(off <= tolerance, "{name}: got {}, expected {length}", s.length);
+        }
     }
 }
 
 #[test]
-fn a_move_of_exactly_n_granularities_gives_n_segments() {
-    assert_eq!(run("G1 X10 F100\n", START, 1.0).1.len(), 10);
-}
-
-#[test]
 fn float_error_does_not_add_a_segment() {
-    // 2.1 / 0.7 = 3.0000000000000004 in f64
-    assert_eq!(run("G1 X2.1 F100\n", START, 0.7).1.len(), 3);
-}
-
-#[test]
-fn a_remainder_is_shared_out_in_equal_segments() {
-    let (_, segments) = run("G1 X10.1 F100\n", START, 1.0);
-    assert_eq!(segments.len(), 11);
-    for s in segments {
-        assert_close(s.length, 10.1 / 11.0, EPS);
+    for (name, text, granularity, count) in [
+        ("exactly n granularities", "G1 X10 F100\n", 1.0, 10),
+        // 2.1 / 0.7 = 3.0000000000000004 in f64
+        ("float error in the quotient", "G1 X2.1 F100\n", 0.7, 3),
+    ] {
+        assert_eq!(run(text, START, granularity).1.len(), count, "{name}");
     }
 }
 
@@ -292,40 +301,10 @@ fn a_program_without_moves_gives_no_segments() {
 }
 
 #[test]
-fn turning_a_with_the_tip_on_the_centerline_still_splits() {
-    // A point at radius 20 travels 20 * pi / 2 = 31.4 mm.
-    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 0.0, 0.0], 1.0);
-    assert_eq!(segments.len(), 32);
-    for s in segments {
-        assert_close(s.length, 10.0 * PI / 32.0, EPS);
-    }
-}
-
-#[test]
-fn a_tip_beyond_the_stock_radius_sets_the_length_of_a_turn() {
-    // The tip at radius 40 travels 40 * pi / 2 = 62.8 mm.
-    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 40.0, 0.0], 1.0);
-    assert_eq!(segments.len(), 63);
-    for s in segments {
-        assert_close(s.length, 20.0 * PI / 63.0, 1e-3);
-    }
-}
-
-#[test]
 fn length_is_the_larger_of_tip_travel_and_surface_travel() {
     // The tip moves 10 mm, a point at radius 20 moves 31.4 mm.
     let (_, segments) = run("G1 X20 A90 F100\n", [10.0, 0.0, 0.0, 0.0], 1.0);
     assert_eq!(segments.len(), 32);
-}
-
-#[test]
-fn an_arc_is_measured_along_the_arc() {
-    // Quarter circle of radius 10: 5 pi = 15.7 mm, the chord only 14.1.
-    let (_, segments) = run("G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0], 1.0);
-    assert_eq!(segments.len(), 16);
-    for s in segments {
-        assert_close(s.length, 5.0 * PI / 16.0, 1e-3);
-    }
 }
 
 #[test]
@@ -431,47 +410,30 @@ fn path_at_gives_a_unit_direction_everywhere() {
     }
 }
 
-/// 0.005 mm is a twentieth of a 0.1 mm voxel. The direction is allowed to move
-/// a point 50 mm up the cutter by the same amount.
-#[track_caller]
-fn assert_fits(text: &str, start: Axes) {
-    let (program, segments) = run(text, start, 1.0);
-    assert!(!segments.is_empty());
-    for s in &segments {
-        for i in 0..=40 {
-            let u = i as f64 / 40.0;
-            let (got, want) = (s.path.at(u), exact(&program, s, u));
-            let tip = distance(got.tip, want.tip);
-            let axis = distance(got.axis, want.axis);
-            assert!(tip < 0.005, "{text}: segment {} at {u}: tip off by {tip}", s.id);
-            assert!(axis < 1e-4, "{text}: segment {} at {u}: axis off by {axis}", s.id);
+#[test]
+fn fitted_curves_follow_the_exact_path() {
+    // 0.005 mm is a twentieth of a 0.1 mm voxel. The direction is allowed to move
+    // a point 50 mm up the cutter by the same amount.
+    for (name, text, start) in [
+        ("an arc", "G2 X0 Y0 I10 J0 F100\n", START),
+        ("a tight arc", "G2 X0 Y0 I1 J0 F100\n", START),
+        ("a turn at a large radius", "G1 A360 F360\n", [0.0, 0.0, 100.0, 0.0]),
+        ("a turn on the centerline", "G1 A360 F360\n", [10.0, 0.0, 0.0, 0.0]),
+        ("a spiral", "G1 X20 Y5 Z5 A720 F100\n", START),
+    ] {
+        let (program, segments) = run(text, start, 1.0);
+        assert!(!segments.is_empty(), "{name}");
+        for s in &segments {
+            for i in 0..=40 {
+                let u = i as f64 / 40.0;
+                let (got, want) = (s.path.at(u), exact(&program, s, u));
+                let tip = distance(got.tip, want.tip);
+                let axis = distance(got.axis, want.axis);
+                assert!(tip < 0.005, "{name}: segment {} at {u}: tip off by {tip}", s.id);
+                assert!(axis < 1e-4, "{name}: segment {} at {u}: axis off by {axis}", s.id);
+            }
         }
     }
-}
-
-#[test]
-fn fitted_curve_follows_an_arc() {
-    assert_fits("G2 X0 Y0 I10 J0 F100\n", START);
-}
-
-#[test]
-fn fitted_curve_follows_a_tight_arc() {
-    assert_fits("G2 X0 Y0 I1 J0 F100\n", START);
-}
-
-#[test]
-fn fitted_curve_follows_a_turn_at_a_large_radius() {
-    assert_fits("G1 A360 F360\n", [0.0, 0.0, 100.0, 0.0]);
-}
-
-#[test]
-fn fitted_curve_follows_a_turn_on_the_centerline() {
-    assert_fits("G1 A360 F360\n", [10.0, 0.0, 0.0, 0.0]);
-}
-
-#[test]
-fn fitted_curve_follows_a_spiral() {
-    assert_fits("G1 X20 Y5 Z5 A720 F100\n", START);
 }
 
 // minutes
@@ -481,11 +443,13 @@ fn total_minutes(segments: &[Segment]) -> f64 {
 }
 
 #[track_caller]
-fn assert_shared_evenly(segments: &[Segment], total: f64) {
-    assert!(!segments.is_empty());
-    assert_close(total_minutes(segments), total, EPS);
+fn assert_shared_evenly(name: &str, segments: &[Segment], total: f64) {
+    assert!(!segments.is_empty(), "{name}");
+    let sum = total_minutes(segments);
+    assert!((sum - total).abs() <= EPS, "{name}: {sum} min in all, expected {total}");
+    let share = total / segments.len() as f64;
     for s in segments {
-        assert_close(s.minutes, total / segments.len() as f64, EPS);
+        assert!((s.minutes - share).abs() <= EPS, "{name}: {} min, expected {share}", s.minutes);
     }
 }
 
@@ -497,33 +461,22 @@ fn minutes_follow_the_turn_length_rule_of_the_whole_move() {
     machine.rotary.as_mut().unwrap().feed_rule.extra = 30.0;
     let start = [0.0, 0.0, 5.0, 0.0];
     let (_, segments) = run_on(&machine, "G1 Z20 A360 F100\n", start, 1.0);
-    assert_shared_evenly(&segments, (40.0 * PI + 30.0) / 100.0);
+    assert_shared_evenly("turn length rule", &segments, (40.0 * PI + 30.0) / 100.0);
 }
 
 #[test]
-fn minutes_of_a_rotary_only_move_add_up() {
-    let (_, segments) = run("G1 A360 F360\n", START, 1.0);
-    assert_shared_evenly(&segments, 1.0);
-}
-
-#[test]
-fn minutes_of_a_rapid_are_those_of_the_slowest_axis() {
-    // 200 / 1000
-    let (_, segments) = run("G0 X200\n", START, 1.0);
-    assert_shared_evenly(&segments, 0.2);
-}
-
-#[test]
-fn minutes_of_a_move_faster_than_an_axis_are_slowed() {
-    // 100 mm at 1000 mm/min, not at F5000
-    let (_, segments) = run("G1 X100 F5000\n", START, 1.0);
-    assert_shared_evenly(&segments, 0.1);
-}
-
-#[test]
-fn minutes_of_an_arc_within_the_limits_are_length_over_feed() {
-    let (_, segments) = run("G2 X0 Y0 I10 J0 F100\n", START, 1.0);
-    assert_shared_evenly(&segments, 20.0 * PI / 100.0);
+fn minutes_of_a_move_are_shared_evenly_by_its_segments() {
+    for (name, text, total) in [
+        ("a rotary only move", "G1 A360 F360\n", 1.0),
+        // 200 / 1000
+        ("a rapid takes the time of the slowest axis", "G0 X200\n", 0.2),
+        // 100 mm at 1000 mm/min, not at F5000
+        ("a move faster than an axis is slowed", "G1 X100 F5000\n", 0.1),
+        ("an arc within the limits: length over feed", "G2 X0 Y0 I10 J0 F100\n", 20.0 * PI / 100.0),
+    ] {
+        let (_, segments) = run(text, START, 1.0);
+        assert_shared_evenly(name, &segments, total);
+    }
 }
 
 #[test]
