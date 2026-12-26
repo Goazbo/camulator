@@ -99,7 +99,7 @@ class Tools:
                             base + ".ngc", base + ".canon"],
                            env=env, capture_output=True, text=True, timeout=300)
         if p.returncode != 0:
-            raise RuntimeError(f"rs274 failed on {program}:\n{p.stdout}{p.stderr}")
+            raise RuntimeError(f"rs274 exit {p.returncode} on {program}:\n{p.stdout}{p.stderr}")
         return base + ".canon"
 
     def camsim(self, program, job, name, cell):
