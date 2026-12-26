@@ -1,7 +1,7 @@
 // Keeps the job in step with the server, runs, and follows its events.
 // The setup panel is in setup.js, everything that shows results in results.js.
 
-import { $, el, request, getJson } from "./api.js";
+import { $, ask, el, request, getJson } from "./api.js";
 import { createSetup } from "./setup.js";
 import { createResults } from "./results.js";
 
@@ -134,7 +134,7 @@ $("#cancel").onclick = () => request("POST", "/api/cancel").catch(report);
 
 $("#save").onclick = async () => {
   const passed = results.passed();
-  if (!passed && !confirm("The optimized program FAILED verification. It may cut differently from the original. Save it anyway?")) return;
+  if (!passed && !await ask("The optimized program FAILED verification. It may cut differently from the original. Save it anyway?", "Save anyway")) return;
   saving = true;
   buttons();
   try {

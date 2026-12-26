@@ -49,7 +49,7 @@ class Browser:
             os.close(fd)
         self.out, self.inp = to_write, from_read
         self.buffer, self.number, self.session = b"", 0, None
-        self.errors, self.requests, self.dialogs, self.accept = [], [], [], False
+        self.errors, self.requests = [], []
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
         self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         for domain in ("Page", "Runtime", "Log", "Network"):
@@ -88,9 +88,6 @@ class Browser:
             self.errors.append(f"{p['entry']['text']} {p['entry'].get('url', '')}")
         elif method == "Network.requestWillBeSent":
             self.requests.append((p["request"]["method"], p["request"]["url"]))
-        elif method == "Page.javascriptDialogOpening":
-            self.dialogs.append(p["message"])
-            self.send("Page.handleJavaScriptDialog", accept=self.accept)
 
     def call(self, method, **params):
         number = self.send(method, **params)
@@ -283,6 +280,19 @@ def flow(b, url, work, server_box):
     assert b.js(f"document.querySelector('{path('voxel')}').value") == "0.25"
     assert "gen_3axis_pocket_air.nc: 92 lines" in text(b, "#fileInfo")
 
+    # Changes to the tool library are not lost without a question.
+    b.click("#editTools")
+    b.click("#libAdd")
+    b.click("#libClose")
+    b.wait("document.querySelector('#ask[open]')")
+    b.click("#ask button[value='']")
+    b.wait("!document.querySelector('#ask')")
+    assert b.js("document.querySelector('#library').open"), "closed although told not to"
+    b.click("#libClose")
+    b.wait("document.querySelector('#ask[open]')")
+    b.click("#ask button[value=yes]")
+    b.wait("!document.querySelector('#library').open")
+
     # A failed verification cannot be had from outside, so the page is told one.
     b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
         const answer = await real(url, options);
@@ -295,10 +305,14 @@ def flow(b, url, work, server_box):
     b.wait("!document.querySelector('#save').disabled")
     b.requests.clear()
     b.click("#save")
+    b.wait("document.querySelector('#ask[open]').textContent.includes('FAILED')")
+    b.shot("ask")
+    b.click("#ask button[value='']")
     b.sleep(0.5)
-    assert b.dialogs and not any("gcode" in u for _, u in b.requests), "saved without consent"
-    b.accept = True
+    assert not any("gcode" in u for _, u in b.requests), "saved without consent"
     b.click("#save")
+    b.wait("document.querySelector('#ask[open]')")
+    b.click("#ask button[value=yes]")
     b.sleep(0.5)
     assert any(u.endswith("gcode?override=true") for _, u in b.requests)
     b.shot("failed_report")

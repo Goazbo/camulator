@@ -9,6 +9,22 @@ export function el(tag, properties = {}, ...children) {
   return element;
 }
 
+/// Asks a question in the page, because not every webview has confirm().
+/// Resolves with true only for the button named `yes`.
+export function ask(question, yes) {
+  const dialog = el("dialog", { id: "ask" }, el("form", { method: "dialog" },
+    el("p", {}, question),
+    el("div", { className: "bar" }, el("button", { value: "" }, "Cancel"), el("button", { value: "yes" }, yes))));
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.onclose = () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "yes");
+    };
+  });
+}
+
 export class ApiError extends Error {
   constructor(status, message, line) {
     super(message);

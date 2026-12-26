@@ -1,6 +1,6 @@
 // The left panel and the tool library dialog. Holds the job as edited here.
 
-import { $, el, request, getJson, fixed } from "./api.js";
+import { $, ask, el, request, getJson, fixed } from "./api.js";
 
 const WARN_BYTES = 2e9;
 const SHAPES = { Flat: ["diameter"], Ball: ["diameter"], V: ["angle", "tip_diameter", "diameter"], TaperedBall: ["angle", "tip_radius", "diameter"] };
@@ -306,7 +306,9 @@ function libraryDialog(current, savedAs) {
       $("#libError").textContent = error.message;
     }
   };
-  const mayClose = () => JSON.stringify(tools) === untouched || confirm("Discard the changes to the tool library?");
-  $("#libClose").onclick = () => { if (mayClose()) dialog.close(); };
-  dialog.oncancel = (event) => { if (!mayClose()) event.preventDefault(); };
+  const close = async () => {
+    if (JSON.stringify(tools) === untouched || await ask("Discard the changes to the tool library?", "Discard")) dialog.close();
+  };
+  $("#libClose").onclick = close;
+  dialog.oncancel = (event) => { event.preventDefault(); close(); };
 }
