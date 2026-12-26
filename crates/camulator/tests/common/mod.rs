@@ -3,6 +3,7 @@
 // Each test file uses only some of them.
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -158,6 +159,21 @@ pub fn edit(from: (u32, f64), to: (u32, f64), replacement: Replacement) -> Edit 
 }
 
 // progress of sim and analysis
+
+/// Records which threads ask about cancelling. Each check is slow, so that
+/// every thread that is started gets some of the work.
+#[derive(Default)]
+pub struct Threads(pub Mutex<HashSet<ThreadId>>);
+
+impl Progress for Threads {
+    fn report(&self, _done: usize, _total: usize) {}
+
+    fn cancelled(&self) -> bool {
+        self.0.lock().unwrap().insert(std::thread::current().id());
+        std::thread::sleep(Duration::from_micros(200));
+        false
+    }
+}
 
 /// Records the reports as they arrive. Every other one is slow to arrive, and
 /// each check for cancelling takes `pause`.

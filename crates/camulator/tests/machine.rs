@@ -96,6 +96,8 @@ fn feed_time_is_the_path_length_over_feed() {
         // Half circle of radius 5 between ends 10 apart.
         ("arc: path, not chord", axes(10.0, 0.0, 0.0, 0.0), 5.0 * PI, 100.0, 5.0 * PI / 100.0),
         ("full circle, whose ends coincide", ZERO, 20.0 * PI, 100.0, PI / 5.0),
+        // Segments are often exactly this long. F still counts.
+        ("a move of exactly 1 mm", axes(1.0, 0.0, 0.0, 0.0), 1.0, 100.0, 0.01),
     ] {
         for m in both_machines() {
             assert_near(name, m.duration(&ZERO, &to, path, Some(feed)), expected);
@@ -409,6 +411,14 @@ fn feed_distance_of_a_turn_uses_the_radius_at_the_end() {
     // The path is longer than the turn.
     let to = axes(50.0, 6.0, 8.0, 90.0);
     assert_distance(&m, ZERO, to, 50.0, 50.0);
+}
+
+#[test]
+fn feed_distance_of_a_turn_counts_from_the_angle_it_starts_at() {
+    let m = with_rule(TURN_LENGTH);
+    // 90 to 180 is a quarter of the turn length at r = 10, not three quarters.
+    let (from, to) = (axes(0.0, 0.0, 10.0, 90.0), axes(0.0, 0.0, 10.0, 180.0));
+    assert_distance(&m, from, to, 0.0, (20.0 * PI + 30.0) / 4.0);
 }
 
 #[test]

@@ -7,7 +7,7 @@ use camulator::geom::{LineId, Pose, SegmentId};
 use camulator::segment::{Path, Segment};
 use camulator::stock::StockShape;
 use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
-use camulator::voxel::{create_layers, VoxelGrid, MATERIAL};
+use camulator::voxel::{blank, create_layers, VoxelGrid, MATERIAL};
 
 use common::{every_voxel, surface_grid, surface_stock, Random, EPS};
 
@@ -403,6 +403,10 @@ fn grids_that_do_not_match_are_an_error() {
         ("different voxel size", grid_of(8.0, 8.0, 8.0, 2.0)),
         // Both 4 x 4 x 4 voxels of 1 mm, but Y starts at -2 and at -1.75.
         ("different positions", grid_of(4.0, 3.5, 4.0, 1.0)),
+        // 5 x 4 x 4 voxels at the same position: the X size does not move a voxel.
+        ("only the dimensions", grid_of(5.0, 4.0, 4.0, 1.0)),
+        // As cube(4), which starts at (0.5, -1.5, -1.5), but with voxels of 2 mm.
+        ("only the voxel size", blank(2.0, [4, 4, 4], [0.5, -1.5, -1.5]).unwrap()),
     ] {
         let (a, b) = (one_cut(cube(4), &[]), one_cut(other, &[]));
         assert!(compare(&a.simulated(), &b.simulated()).is_err(), "{name}");

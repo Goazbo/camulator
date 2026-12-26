@@ -365,7 +365,8 @@ fn a_straight_slot_matches_brute_force() {
 
 #[test]
 fn a_sloped_move_matches_brute_force_on_a_coarse_grid() {
-    check_line([2.03, -0.87, 1.71], [5.51, 1.13, -0.33], &cutters()[2..=2], 0.4);
+    // Ball and V: the lowest point of each along a slope is found differently.
+    check_line([2.03, -0.87, 1.71], [5.51, 1.13, -0.33], &cutters()[1..=2], 0.4);
 }
 
 #[test]
@@ -505,6 +506,17 @@ fn material_above_the_tip_is_removed_up_to_the_top() {
         assert!(is_cut(value_at(&grid, [4.1, 0.1, z])), "z {z}");
     }
     assert_eq!(value_at(&grid, [4.1, 0.1, -1.7]), MATERIAL);
+}
+
+#[test]
+fn a_flat_cutter_going_down_reaches_lowest_right_under_its_path() {
+    // Voxel centers are on y = 0.25, so this column passes exactly under the axis.
+    let grid = block(0.5);
+    cut(&grid, &straight(1, [2.0, 0.25, 1.5], [5.0, 0.25, 0.0]), &flat(4.0));
+    // The column at x = 3.25 is under the cutter up to the end of the move, where
+    // z = 0. Where the axis passes it, the tip is still at z = 0.875.
+    assert!(is_cut(value_at(&grid, [3.25, 0.25, 0.25])));
+    assert_eq!(value_at(&grid, [3.25, 0.25, -0.25]), MATERIAL);
 }
 
 #[test]

@@ -265,6 +265,11 @@ fn a_move_is_cut_into_equal_segments_of_its_length() {
         // Quarter circle of radius 10: 5 pi = 15.7 mm, the chord only 14.1.
         ("an arc is measured along the arc",
          "G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0], 16, 5.0 * PI / 16.0, 1e-3),
+        // 2 pi 0.1601 = 1.0059 mm: just too long for one segment.
+        ("a small circle just over the granularity",
+         "G2 I0.1601 F100\n", START, 2, PI * 0.1601, 1e-3),
+        // 2 pi 0.15 = 0.9425 mm in one segment that turns all the way round.
+        ("a small circle in one segment", "G2 I0.15 F100\n", START, 1, 0.3 * PI, 1e-3),
     ];
     for (name, text, start, count, length, tolerance) in cases {
         let (_, segments) = run(text, start, 1.0);

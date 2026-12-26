@@ -562,9 +562,9 @@ fn an_empty_plan_does_not_shorten_long_lines() {
 #[test]
 fn an_empty_plan_returns_every_test_data_file() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
+    let entries = std::fs::read_dir(directory).expect("tests/data");
+    // The generated files are committed, the others need not be there.
+    let mut committed = 0;
     let mut machine = machine();
     machine.dialect = Dialect {
         drop_turns: Some("G92.4 A0 S0".into()),
@@ -581,8 +581,11 @@ fn an_empty_plan_returns_every_test_data_file() {
                 "{} changed",
                 path.display()
             );
+            let name = path.file_name().unwrap().to_string_lossy();
+            committed += usize::from(name.starts_with("gen_"));
         }
     }
+    assert!(committed > 0, "no committed data file was read");
 }
 
 // ---------------------------------------------------------------- exact text
@@ -847,6 +850,16 @@ fn a_line_after_drop_turns_keeps_its_place() {
         &[rapid((1, 0.0), (1, 1.0)), rapid((2, 0.5), (2, 1.0))],
         &machine,
     );
+}
+
+#[test]
+fn the_f_of_a_kept_g0_line_is_not_taken_for_the_feed_of_g1() {
+    let mut machine = machine();
+    machine.dialect.rapid_has_own_feed = true;
+    // X30 is a G0 line, and its F is the plunge feed. The plunge must still say it.
+    let text = format!("G1 X10 F600\nG0 X20\nX30 F{PLUNGE_FEED}\nG1 X40\n");
+    let out = check_on(&text, &[relink(&text, (3, 0.0), (3, 1.0))], &machine);
+    assert!(out.contains(&format!("G1 Z0 F{PLUNGE_FEED}\n")), "{out}");
 }
 
 #[test]
@@ -1487,6 +1500,20 @@ fn an_edit_of_a_move_with_another_command_is_an_error() {
 }
 
 #[test]
+fn a_relink_with_an_unusable_height_or_feed_is_an_error() {
+    // (clear_z, plunge_from_z, plunge_feed), each with one value unusable.
+    for (clear_z, plunge_from_z, plunge_feed) in [
+        (f64::NAN, 1.0, PLUNGE_FEED),
+        (10.0, f64::INFINITY, PLUNGE_FEED),
+        (10.0, 1.0, f64::INFINITY),
+        (10.0, 1.0, -1.0),
+    ] {
+        let replacement = Replacement::Relink { clear_z, plunge_from_z, plunge_feed };
+        assert_refused("G1 X10 F600\n", vec![edit((0, 0.0), (0, 1.0), replacement)]);
+    }
+}
+
+#[test]
 fn a_rapid_over_several_moves_is_an_error() {
     assert_refused(THREE, vec![rapid((0, 0.0), (1, 1.0))]);
 }
@@ -1816,6 +1843,7 @@ fn in_inches(program: &Program) -> bool {
 /// Any valid plan, not only what the planner would choose.
 fn random_plans_on(files: &[(String, String)], rounds: u64) {
     let machine = z1();
+    let mut made = 0;
     for (name, text) in files {
         let program = program_on(text, &machine);
         if in_inches(&program) {
@@ -1824,10 +1852,12 @@ fn random_plans_on(files: &[(String, String)], rounds: u64) {
         for round in 0..rounds {
             let mut random = seeded(round);
             let edits = random_plan(&mut random, &program, &machine);
+            made += edits.len();
             let checked = std::panic::catch_unwind(|| check_on(text, &edits, &machine));
             assert!(checked.is_ok(), "{name}, round {round}");
         }
     }
+    assert!(made > 0, "no edit was tried");
 }
 
 /// What the planner chooses for a made up analysis: mostly air, in stretches.

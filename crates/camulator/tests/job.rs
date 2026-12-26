@@ -383,6 +383,8 @@ fn simulate_uses_the_text_the_start_and_the_voxel_size_of_the_job() {
     assert_eq!(simulation.program.moves[0].start, job.start);
     assert_eq!(simulation.grid.size(), 0.5);
     assert_eq!(simulation.grid.dims(), [40, 20, 10]);
+    // Half a voxel in from the corner (0, -5, -2.5) of the stock, in its own frame.
+    assert_eq!(simulation.grid.origin(), [0.25, -4.75, -2.25]);
 }
 
 #[test]
@@ -477,6 +479,16 @@ fn an_invalid_granularity_is_an_error() {
     }
 }
 
+#[test]
+fn an_air_margin_of_zero_or_more_is_accepted() {
+    let mut job = job(SLOT);
+    job.analysis.air_margin = 0.0;
+    simulate(&job);
+    for margin in [-0.5, f64::NAN, f64::INFINITY] {
+        assert_invalid(&format!("air margin {margin}"), |j| j.analysis.air_margin = margin);
+    }
+}
+
 // progress and cancel
 
 #[test]
@@ -484,6 +496,15 @@ fn simulate_reports_progress() {
     let watch = Watch::default();
     job(SLOT).simulate(&watch).unwrap();
     watch.assert_sane();
+}
+
+#[test]
+fn a_program_without_moves_simulates_to_the_end_of_its_progress() {
+    let watch = Watch::default();
+    job("M3\n").simulate(&watch).unwrap();
+    let reports = watch.reports.lock().unwrap();
+    let last = reports.last().expect("a report");
+    assert_eq!(last.0, last.1, "{reports:?}");
 }
 
 #[test]

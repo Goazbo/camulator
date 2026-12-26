@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use camulator::cut::cut;
@@ -11,6 +12,7 @@ use camulator::voxel::MATERIAL;
 
 use common::{
     block, cancel_at_last_check, panic_of, recorder, straight, values, Limited, SlowReceiver,
+    Threads,
 };
 
 /// Segment count and voxel size of the short and the long runs.
@@ -188,6 +190,37 @@ fn cancelling_during_a_run_stops_it_with_an_error() {
     }
 }
 
+/// Says "cancelled" once, as a button that is read and cleared would.
+struct CancelOnce(AtomicUsize);
+
+impl Progress for CancelOnce {
+    fn report(&self, _done: usize, _total: usize) {}
+
+    fn cancelled(&self) -> bool {
+        // The third check: the run is under way.
+        self.0.fetch_add(1, Ordering::SeqCst) == 2
+    }
+}
+
+#[test]
+fn a_cancel_that_is_said_only_once_still_stops_the_run() {
+    for workers in [1, 4] {
+        let once = CancelOnce(AtomicUsize::new(0));
+        let result = run(&block(FEW.1), &many(FEW.0), &tools(), workers, &once);
+        assert!(result.is_err(), "{workers} workers");
+    }
+}
+
+// threads
+
+#[test]
+fn no_more_threads_run_than_workers() {
+    let threads = Threads::default();
+    run(&block(FEW.1), &many(FEW.0), &tools(), 2, &threads).unwrap();
+    let count = threads.0.into_inner().unwrap().len();
+    assert!(count <= 2, "{count} threads");
+}
+
 // progress
 
 #[test]
@@ -214,7 +247,8 @@ fn progress_total_includes_skipped_rapids() {
     rapid.rapid = true;
     let progress = recorder();
     run(&block(0.2), &[rapid], &tools(), 1, &progress).unwrap();
-    assert_eq!(progress.seen.into_inner().unwrap().last(), Some(&(1, 1)));
+    // Once: not also as the last item is done.
+    assert_eq!(progress.seen.into_inner().unwrap(), [(1, 1)]);
 }
 
 // nothing to do, no workers

@@ -143,14 +143,15 @@ fn each_line_keeps_its_own_ending_and_is_numbered_from_zero() {
 
 #[test]
 fn every_test_data_file_parses_and_joins_back() {
-    fn visit(dir: &Path) {
+    /// `read` gets the names of the files that were read.
+    fn visit(dir: &Path, read: &mut Vec<String>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return; // the directory may be absent
         };
         for entry in entries {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                visit(&path);
+                visit(&path, read);
                 continue;
             }
             // The directory also holds licenses and scripts.
@@ -163,9 +164,13 @@ fn every_test_data_file_parses_and_joins_back() {
             let p = parse(&text, ZERO, &Dialect::default())
                 .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert!(joined(&p) == text, "{} changed", path.display());
+            read.push(path.file_name().unwrap().to_string_lossy().into_owned());
         }
     }
-    visit(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"));
+    let mut read = Vec::new();
+    visit(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"), &mut read);
+    // The generated files are committed, the others need not be there.
+    assert!(read.iter().any(|name| name.starts_with("gen_")), "{read:?}");
 }
 
 // ---------------------------------------------------------------- decoding
@@ -186,6 +191,8 @@ fn g1_is_linear_with_the_feed() {
     let m = last_move(&p);
     assert_eq!(m.motion, Motion::Linear);
     assert_eq!(m.feed, Some(250.0));
+    // Slow, but not zero.
+    assert_eq!(last_move(&run("G1 X1 F0.5\n")).feed, Some(0.5));
 }
 
 #[test]
@@ -607,6 +614,8 @@ fn a_bare_line_after_an_arc_is_another_arc() {
 fn radii_differing_by_at_most_0_05_mm_are_accepted() {
     // start radius 10, end radius 10.04
     run_from("F100\nG3 X0 Y10.04 I-10\n", axes(10.0, 0.0, 0.0));
+    // Exactly 0.05, which comes out a hair more in f64.
+    run_from("F100\nG3 X0 Y10.05 I-10\n", axes(10.0, 0.0, 0.0));
     // inches: 0.001 in = 0.0254 mm
     run_from("G20 F10\nG3 X0 Y1.001 I-1\n", axes(25.4, 0.0, 0.0));
 }
@@ -1142,6 +1151,13 @@ fn drop_turns_in_any_other_form_is_refused() {
     for line in ["G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0", "G92.4 A0 S0 G0 X1"] {
         assert!(parse(&format!("{line}\n"), ZERO, &dialect).is_err(), "{line}");
     }
+}
+
+#[test]
+fn a_drop_turns_setting_must_name_the_a_axis() {
+    let parsed = |setting| parse("G0 X1\n", ZERO, &drop_turns_dialect(setting));
+    assert!(parsed("A0").is_ok());
+    assert!(parsed("G92.4 S0").is_err());
 }
 
 #[test]

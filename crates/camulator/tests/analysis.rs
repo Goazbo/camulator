@@ -16,7 +16,7 @@ use camulator::voxel::{create_layers, VoxelGrid, MATERIAL, NEVER};
 
 use common::{
     cancel_at_last_check, center, centerline_grid, centerline_stock, every_voxel, panic_of,
-    recorder, straight, Limited, SlowReceiver, EPS,
+    recorder, straight, Limited, SlowReceiver, Threads, EPS,
 };
 
 // Most tests cut the voxels directly, as sim would have. A feed segment that
@@ -452,6 +452,16 @@ fn histogram_puts_the_highest_load_in_the_last_bin() {
 }
 
 #[test]
+fn histogram_ends_at_the_highest_load_also_when_that_is_below_1() {
+    // A light finishing pass removes less than 1 mm3 a minute.
+    let (a, s) = made(&[cutting(0, 0.125, 1.0), cutting(1, 0.5, 2.0)]);
+    let bins = histogram(&a, &s, 2);
+    assert_eq!(bins[1].to, 0.5);
+    assert_close(bins[0].minutes, 1.0);
+    assert_close(bins[1].minutes, 2.0);
+}
+
+#[test]
 fn histogram_keeps_the_total_minutes() {
     let rows: Vec<Row> =
         (0..100).map(|i| cutting(i, 0.1 + 0.7 * f64::from(i), 0.001 * f64::from(i + 1))).collect();
@@ -584,6 +594,17 @@ fn an_analysis_cancelled_at_the_last_moment_never_reports_the_total() {
         });
         assert!(!seen.contains(&(640, 640)), "{workers} workers");
     }
+}
+
+#[test]
+fn no_more_threads_run_than_workers() {
+    // 16 layers of voxels, and as many segments.
+    let (g, segments) = owners(16);
+    let threads = Threads::default();
+    analyze_with(&g, &segments, 2, &threads).unwrap();
+    let count = threads.0.into_inner().unwrap().len();
+    // The caller, and one more for each of the two passes over the data.
+    assert!(count <= 3, "{count} threads");
 }
 
 /// A grid of 8 voxels in a row, so that few checks come before the segments.

@@ -218,6 +218,12 @@ fn margin_is_the_true_distance_to_the_surface() {
         let side = (1.0 + d) / 2.0_f64.sqrt();
         (side, 1.0 - side)
     };
+    let small_tip = CutterShape::TaperedBall { angle: 60.0, tip_radius: 0.25, diameter: 6.0 };
+    // Half angle 30: (2, 4 cos 30) is on the flank, (cos 30, -sin 30) points out.
+    let narrow_v = CutterShape::V { angle: 60.0, tip_diameter: 0.0, diameter: 6.0 };
+    let cos = 3.0_f64.sqrt() / 2.0;
+    let steep = |d: f64| (2.0 + d * cos, 4.0 * cos - d / 2.0);
+    let tiny_v = CutterShape::V { angle: 90.0, tip_diameter: 0.0, diameter: 1.0 };
     // (name, shape, point within 0.5 of the solid, point farther than 0.5)
     let cases = [
         // Distance from the corner (3, 0): 0.3 sqrt 2 = 0.424, 0.4 sqrt 2 = 0.566.
@@ -234,6 +240,16 @@ fn margin_is_the_true_distance_to_the_surface() {
         ("bottom corner of a blunt V is round", blunt_v(), (1.3, -0.3), (1.4, -0.4)),
         ("square to the tapered flank", tapered(), flank(0.45), flank(0.55)),
         ("from the tapered tip sphere", tapered(), sphere(0.4), sphere(0.6)),
+        // Tip radius 0.25: straight below the tip it is the sphere that is near.
+        ("below a small tip sphere", small_tip, (0.0, -0.4), (0.0, -0.6)),
+        ("square to a 60 degree V flank", narrow_v, steep(0.45), steep(0.55)),
+        // The flank is 0.71 long. From its middle (0.25, 0.25), d along (1, -1) / sqrt 2:
+        // 0.25 +- d / sqrt 2.
+        ("square to the flank of a V 1 mm wide", tiny_v, (0.568, -0.068), (0.639, -0.139)),
+        // The flank ends at the rim (3, 3): sqrt(0.35^2 + 0.25^2) = 0.43 and
+        // sqrt(0.45^2 + 0.25^2) = 0.515. The flank's line, carried on, is 0.495 from
+        // the far one.
+        ("rim above the V flank", pointed_v(), (3.35, 2.75), (3.45, 2.75)),
     ];
     for (name, shape, near, far) in cases {
         assert!(shape.contains(near.0, near.1, 0.5), "{name}: {near:?} not contained");
@@ -253,6 +269,12 @@ fn validate_accepts_one_of_each_shape() {
     for shape in every_shape() {
         assert!(shape.validate().is_ok(), "rejected {shape:?}");
     }
+}
+
+#[test]
+fn validate_accepts_a_taper_of_half_a_degree_a_side() {
+    let shape = CutterShape::TaperedBall { angle: 1.0, tip_radius: 0.25, diameter: 6.0 };
+    assert!(shape.validate().is_ok());
 }
 
 #[test]

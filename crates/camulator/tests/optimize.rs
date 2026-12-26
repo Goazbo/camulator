@@ -1042,6 +1042,8 @@ fn an_unstated_axis_that_the_run_changes_blocks_both() {
 #[test]
 fn an_unstated_axis_that_the_run_does_not_change_blocks_neither() {
     assert_edits("G0 X0 Z0\nG1 X10 F600\n", 1, 1);
+    // X comes first of the axes, and is no different.
+    assert_edits("G0 Y0 Z0\nG1 Y10 F600\n", 1, 1);
 }
 
 #[test]

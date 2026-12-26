@@ -213,7 +213,10 @@ fn dims_count_the_voxels_without_allocating_them() {
 }
 
 #[test]
-fn more_voxels_than_a_number_holds_is_an_error() {
+fn more_voxels_than_could_ever_be_simulated_is_an_error() {
+    // 20000^3 = 8e12: a number holds it, but it is over the limit of about 1e12.
+    assert!(dims(&boxed(1000.0, 1000.0, 1000.0), 0.05).is_err());
+    // These do not fit in a number.
     assert!(dims(&boxed(1e7, 1e7, 1e7), 1.0).is_err());
     assert!(dims(&boxed(1e300, 1e300, 1e300), 1e-300).is_err());
 }
@@ -333,6 +336,13 @@ fn an_absurd_voxel_count_or_a_bad_value_has_no_slabs() {
         assert!(slabs(&stock, voxel, 1 << 30).is_err(), "{side} at {voxel}");
     }
     assert!(slabs(&boxed(0.0, 1.0, 1.0), 1.0, 1 << 30).is_err());
+}
+
+#[test]
+#[should_panic(expected = "layers")]
+fn layers_past_the_end_of_the_grid_panic() {
+    // The box has 10 layers.
+    let _ = create_layers(&boxed(10.0, 6.0, 4.0), 1.0, 5..11);
 }
 
 #[test]
