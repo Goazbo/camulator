@@ -9,48 +9,21 @@ use crate::stock::Stock;
 pub const NEVER: u32 = 0;
 pub const MATERIAL: u32 = u32::MAX;
 
+/// One number per voxel. Z runs fastest, then Y, then X.
 /// Shared by all workers, so every method takes &self.
 /// Debug prints a summary, never the voxels.
-pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
-    fn size(&self) -> f64;
-    fn dims(&self) -> [usize; 3];
-    /// Center of voxel 0,0,0 of the whole grid, in the stock frame.
-    fn origin(&self) -> Vec3;
-    /// The X layer of the whole grid that x = 0 is here, more than 0 only in a
-    /// slab. A voxel's center along X is origin + (first_layer + x) * size.
-    fn first_layer(&self) -> usize {
-        0
-    }
-    /// Panics when out of range, as does cut.
-    fn get(&self, x: usize, y: usize, z: usize) -> u32;
-    /// Atomic minimum.
-    fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId);
-    /// Material just before this segment runs? True when the value is >= at.
-    fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool;
-
-    /// `cut` every voxel of a run in a column along Z.
-    fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId) {
-        for z in run {
-            if self.present(x, y, z, by + 1) {
-                self.cut(x, y, z, by);
-            }
-        }
-    }
-
-    /// The first z of the run, going up or down, where the voxel is `present`
-    /// just before segment `at` and `wanted` returns true. `wanted` is only
-    /// asked about present voxels.
-    fn find(
-        &self,
-        x: usize,
-        y: usize,
-        run: Range<usize>,
-        at: SegmentId,
-        downward: bool,
-        wanted: &mut dyn FnMut(usize) -> bool,
-    ) -> Option<usize> {
-        in_order(run, downward).find(|&z| self.present(x, y, z, at) && wanted(z))
-    }
+pub struct VoxelGrid {
+    size: f64,
+    dims: [usize; 3],
+    /// Of the whole grid, of which this may be the layers from `first_layer`.
+    origin: Vec3,
+    first_layer: usize,
+    voxels: Vec<AtomicU32>,
+    /// For every stretch of every column a number that none of its voxels
+    /// exceeds, so that what has been cut away is not read again. Values only
+    /// ever decrease: the highest value seen in a stretch stays such a number,
+    /// whatever other threads do, and even if stored over a lower one.
+    bounds: Vec<AtomicU32>,
 }
 
 /// u64::MAX when it does not fit, or when the voxel size is unusable.
@@ -61,7 +34,7 @@ pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
 }
 
 /// Returns an error, not a crash, when memory cannot be allocated.
-pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>> {
+pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid> {
     create_layers(stock, voxel, 0..dims(stock, voxel)?[0])
 }
 
@@ -93,19 +66,19 @@ pub fn slabs(stock: &Stock, voxel: f64, bytes: u64) -> Result<Vec<Range<usize>>>
 /// Only these X layers of the grid that `create` would give: its layer
 /// `layers.start` is layer 0 here. Its `origin` is that of the whole grid, so
 /// centers and values are the same numbers.
-pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<Box<dyn VoxelGrid>> {
+pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<VoxelGrid> {
     let [nx, ny, nz] = dims(stock, voxel)?;
     assert!(layers.start < layers.end && layers.end <= nx, "layers {layers:?} of {nx}");
     let origin = stock.bounds().min.map(|min| min + voxel / 2.0);
-    let mut grid = DenseGrid::new(voxel, [layers.len(), ny, nz], origin)?;
+    let mut grid = VoxelGrid::new(voxel, [layers.len(), ny, nz], origin)?;
     grid.first_layer = layers.start;
     grid.clear_outside(stock);
-    Ok(Box::new(grid))
+    Ok(grid)
 }
 
 /// A grid of nothing but material, whatever the stock, to copy voxels into.
-pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<Box<dyn VoxelGrid>> {
-    Ok(Box::new(DenseGrid::new(size, dims, origin)?))
+pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<VoxelGrid> {
+    VoxelGrid::new(size, dims, origin)
 }
 
 /// About 4 TB as one grid.
@@ -116,21 +89,6 @@ pub(crate) const BYTES_PER_VOXEL: u64 = std::mem::size_of::<AtomicU32>() as u64;
 /// Voxels of a column that share a bound: as many as fill a cache line.
 const STRETCH: usize = 16;
 
-/// One number per voxel. Z runs fastest, then Y, then X.
-struct DenseGrid {
-    size: f64,
-    dims: [usize; 3],
-    /// Of the whole grid, of which this may be the layers from `first_layer`.
-    origin: Vec3,
-    first_layer: usize,
-    voxels: Vec<AtomicU32>,
-    /// For every stretch of every column a number that none of its voxels
-    /// exceeds, so that what has been cut away is not read again. Values only
-    /// ever decrease: the highest value seen in a stretch stays such a number,
-    /// whatever other threads do, and even if stored over a lower one.
-    bounds: Vec<AtomicU32>,
-}
-
 /// The part of a run in a column that lies in one stretch.
 struct Stretch<'a> {
     bound: &'a AtomicU32,
@@ -140,9 +98,9 @@ struct Stretch<'a> {
     whole: bool,
 }
 
-impl DenseGrid {
+impl VoxelGrid {
     /// All material.
-    fn new(size: f64, dims: [usize; 3], origin: Vec3) -> Result<DenseGrid> {
+    fn new(size: f64, dims: [usize; 3], origin: Vec3) -> Result<VoxelGrid> {
         let [x, y, z] = dims.map(|n| n as u64);
         let bytes = x.saturating_mul(y).saturating_mul(z).saturating_mul(BYTES_PER_VOXEL);
         let too_large = || Error {
@@ -163,7 +121,94 @@ impl DenseGrid {
         let mut bounds = Vec::new();
         bounds.try_reserve_exact(stretches).map_err(|_| too_large())?;
         bounds.resize_with(stretches, || AtomicU32::new(MATERIAL));
-        Ok(DenseGrid { size, dims, origin, first_layer: 0, voxels, bounds })
+        Ok(VoxelGrid { size, dims, origin, first_layer: 0, voxels, bounds })
+    }
+
+    pub fn size(&self) -> f64 {
+        self.size
+    }
+
+    pub fn dims(&self) -> [usize; 3] {
+        self.dims
+    }
+
+    /// Center of voxel 0,0,0 of the whole grid, in the stock frame.
+    pub fn origin(&self) -> Vec3 {
+        self.origin
+    }
+
+    /// The X layer of the whole grid that x = 0 is here, more than 0 only in a
+    /// slab. A voxel's center along X is origin + (first_layer + x) * size.
+    pub fn first_layer(&self) -> usize {
+        self.first_layer
+    }
+
+    /// Panics when out of range, as does cut.
+    #[inline]
+    pub fn get(&self, x: usize, y: usize, z: usize) -> u32 {
+        self.voxels[self.index(x, y, z)].load(Ordering::Relaxed)
+    }
+
+    /// Atomic minimum.
+    #[inline]
+    pub fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId) {
+        // Relaxed: voxels are independent, the minimum does not depend on the
+        // order, and joining the workers publishes the results to the reader.
+        self.voxels[self.index(x, y, z)].fetch_min(by, Ordering::Relaxed);
+    }
+
+    /// `cut` every voxel of a run in a column along Z.
+    pub fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId) {
+        for stretch in self.stretches(x, y, run) {
+            if stretch.bound.load(Ordering::Relaxed) <= by {
+                continue;
+            }
+            let mut highest = NEVER;
+            for voxel in stretch.voxels {
+                // Reading is much cheaper than an atomic update, and most
+                // voxels have been cut by a neighboring segment already.
+                let mut value = voxel.load(Ordering::Relaxed);
+                if value > by {
+                    voxel.fetch_min(by, Ordering::Relaxed);
+                    value = by;
+                }
+                highest = highest.max(value);
+            }
+            if stretch.whole {
+                stretch.bound.store(highest, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The first z of the run, going up or down, where the voxel is material
+    /// just before segment `at` (its value is >= at) and `wanted` returns true.
+    /// `wanted` is only asked about such voxels.
+    pub fn find(
+        &self,
+        x: usize,
+        y: usize,
+        run: Range<usize>,
+        at: SegmentId,
+        downward: bool,
+        wanted: &mut dyn FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        for stretch in in_order(self.stretches(x, y, run), downward) {
+            if stretch.bound.load(Ordering::Relaxed) < at {
+                continue;
+            }
+            let mut highest = NEVER;
+            for (i, voxel) in in_order(stretch.voxels.iter().enumerate(), downward) {
+                let value = voxel.load(Ordering::Relaxed);
+                if value >= at && wanted(stretch.first + i) {
+                    return Some(stretch.first + i);
+                }
+                highest = highest.max(value);
+            }
+            if stretch.whole {
+                stretch.bound.store(highest, Ordering::Relaxed);
+            }
+        }
+        None
     }
 
     #[inline]
@@ -215,94 +260,9 @@ impl DenseGrid {
     }
 }
 
-impl VoxelGrid for DenseGrid {
-    fn size(&self) -> f64 {
-        self.size
-    }
-
-    fn dims(&self) -> [usize; 3] {
-        self.dims
-    }
-
-    fn origin(&self) -> Vec3 {
-        self.origin
-    }
-
-    fn first_layer(&self) -> usize {
-        self.first_layer
-    }
-
-    #[inline]
-    fn get(&self, x: usize, y: usize, z: usize) -> u32 {
-        self.voxels[self.index(x, y, z)].load(Ordering::Relaxed)
-    }
-
-    #[inline]
-    fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId) {
-        // Relaxed: voxels are independent, the minimum does not depend on the
-        // order, and joining the workers publishes the results to the reader.
-        self.voxels[self.index(x, y, z)].fetch_min(by, Ordering::Relaxed);
-    }
-
-    #[inline]
-    fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool {
-        self.get(x, y, z) >= at
-    }
-
-    fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId) {
-        for stretch in self.stretches(x, y, run) {
-            if stretch.bound.load(Ordering::Relaxed) <= by {
-                continue;
-            }
-            let mut highest = NEVER;
-            for voxel in stretch.voxels {
-                // Reading is much cheaper than an atomic update, and most
-                // voxels have been cut by a neighboring segment already.
-                let mut value = voxel.load(Ordering::Relaxed);
-                if value > by {
-                    voxel.fetch_min(by, Ordering::Relaxed);
-                    value = by;
-                }
-                highest = highest.max(value);
-            }
-            if stretch.whole {
-                stretch.bound.store(highest, Ordering::Relaxed);
-            }
-        }
-    }
-
-    fn find(
-        &self,
-        x: usize,
-        y: usize,
-        run: Range<usize>,
-        at: SegmentId,
-        downward: bool,
-        wanted: &mut dyn FnMut(usize) -> bool,
-    ) -> Option<usize> {
-        for stretch in in_order(self.stretches(x, y, run), downward) {
-            if stretch.bound.load(Ordering::Relaxed) < at {
-                continue;
-            }
-            let mut highest = NEVER;
-            for (i, voxel) in in_order(stretch.voxels.iter().enumerate(), downward) {
-                let value = voxel.load(Ordering::Relaxed);
-                if value >= at && wanted(stretch.first + i) {
-                    return Some(stretch.first + i);
-                }
-                highest = highest.max(value);
-            }
-            if stretch.whole {
-                stretch.bound.store(highest, Ordering::Relaxed);
-            }
-        }
-        None
-    }
-}
-
-impl std::fmt::Debug for DenseGrid {
+impl std::fmt::Debug for VoxelGrid {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DenseGrid")
+        f.debug_struct("VoxelGrid")
             .field("size", &self.size)
             .field("dims", &self.dims)
             .field("origin", &self.origin)

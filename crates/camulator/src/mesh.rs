@@ -12,7 +12,7 @@ pub struct Mesh {
 }
 
 /// The stock just before segment `at`. `step` > 1 gives a coarser preview.
-pub fn build(grid: &dyn VoxelGrid, at: SegmentId, step: usize) -> Mesh {
+pub fn build(grid: &VoxelGrid, at: SegmentId, step: usize) -> Mesh {
     let blocks = Blocks { grid, at, step: step.max(1) };
     // Count first, so that the vectors are allocated once at their final size.
     let mut faces = 0;
@@ -37,7 +37,7 @@ struct Face {
 
 /// The grid seen as blocks of `step` voxels a side.
 struct Blocks<'a> {
-    grid: &'a dyn VoxelGrid,
+    grid: &'a VoxelGrid,
     at: SegmentId,
     step: usize,
 }

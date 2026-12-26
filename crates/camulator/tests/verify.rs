@@ -14,13 +14,13 @@ const EPS: f64 = 1e-9;
 
 type Voxel = [usize; 3];
 
-fn grid_of(x: f64, y: f64, z: f64, voxel: f64) -> Box<dyn VoxelGrid> {
+fn grid_of(x: f64, y: f64, z: f64, voxel: f64) -> VoxelGrid {
     let shape = StockShape::Box { x, y, z };
     let stock = Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] };
     create(&stock, voxel).expect("a small grid")
 }
 
-fn cube(side: usize) -> Box<dyn VoxelGrid> {
+fn cube(side: usize) -> VoxelGrid {
     let side = side as f64;
     grid_of(side, side, side, 1.0)
 }
@@ -49,13 +49,13 @@ fn rapid(line: LineId) -> Segment {
 
 /// A finished simulation of one program.
 struct Run {
-    grid: Box<dyn VoxelGrid>,
+    grid: VoxelGrid,
     segments: Vec<Segment>,
     analysis: Analysis,
 }
 
 /// Each segment cuts the voxels listed with it, in program order.
-fn run(grid: Box<dyn VoxelGrid>, program: &[(Segment, &[Voxel])]) -> Run {
+fn run(grid: VoxelGrid, program: &[(Segment, &[Voxel])]) -> Run {
     let mut segments = vec![];
     for ((segment, voxels), id) in program.iter().zip(1..) {
         for &[x, y, z] in voxels.iter() {
@@ -63,16 +63,16 @@ fn run(grid: Box<dyn VoxelGrid>, program: &[(Segment, &[Voxel])]) -> Run {
         }
         segments.push(Segment { id, move_id: id - 1, ..segment.clone() });
     }
-    let analysis = analysis_of(grid.as_ref(), &segments);
+    let analysis = analysis_of(&grid, &segments);
     Run { grid, segments, analysis }
 }
 
 /// One feed segment that cuts the voxels.
-fn one_cut(grid: Box<dyn VoxelGrid>, voxels: &[Voxel]) -> Run {
+fn one_cut(grid: VoxelGrid, voxels: &[Voxel]) -> Run {
     run(grid, &[(feed(0), voxels)])
 }
 
-fn analysis_of(grid: &dyn VoxelGrid, segments: &[Segment]) -> Analysis {
+fn analysis_of(grid: &VoxelGrid, segments: &[Segment]) -> Analysis {
     let [nx, ny, nz] = grid.dims();
     let owned = |id: SegmentId| {
         (0..nx)
@@ -95,7 +95,7 @@ fn analysis_of(grid: &dyn VoxelGrid, segments: &[Segment]) -> Analysis {
 
 impl Run {
     fn simulated(&self) -> Simulated<'_> {
-        Simulated { grid: self.grid.as_ref(), segments: &self.segments, analysis: &self.analysis }
+        Simulated { grid: &self.grid, segments: &self.segments, analysis: &self.analysis }
     }
 }
 
@@ -226,7 +226,7 @@ fn surface_is_judged_in_the_original_result() {
 }
 
 /// 25 x 20 x 2 voxels: all 1000 are at the surface.
-fn plate() -> Box<dyn VoxelGrid> {
+fn plate() -> VoxelGrid {
     grid_of(25.0, 20.0, 2.0, 1.0)
 }
 
@@ -264,7 +264,7 @@ fn a_missing_pass_one_voxel_deep_fails() {
 
 /// 40 x 40 x 4 voxels: 6400 - 38 * 38 * 2 = 3512 at the surface, so 35
 /// differences are within 1%.
-fn large() -> Box<dyn VoxelGrid> {
+fn large() -> VoxelGrid {
     grid_of(40.0, 40.0, 4.0, 1.0)
 }
 
@@ -322,9 +322,9 @@ fn identical_results_have_no_cluster() {
 }
 
 /// Counts the way the spec words it, one voxel at a time.
-fn counted_slowly(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> (u64, u64, u64, u64) {
+fn counted_slowly(a: &VoxelGrid, b: &VoxelGrid) -> (u64, u64, u64, u64) {
     let dims = a.dims();
-    let material = |g: &dyn VoxelGrid, v: [i64; 3]| {
+    let material = |g: &VoxelGrid, v: [i64; 3]| {
         (0..3).all(|i| v[i] >= 0 && v[i] < dims[i] as i64)
             && g.get(v[0] as usize, v[1] as usize, v[2] as usize) == MATERIAL
     };
@@ -371,7 +371,7 @@ fn random_results_are_counted_right(rounds: u64) {
             grids[below(2)].cut(below(x), below(y), below(z), 1);
         }
         let [a, b] = grids;
-        let want = counted_slowly(a.as_ref(), b.as_ref());
+        let want = counted_slowly(&a, &b);
         let r = report(&one_cut(a, &[]), &one_cut(b, &[]));
         let got = (r.surface_voxels, r.surface_differences, r.deep_differences, r.largest_cluster);
         assert_eq!(got, want, "round {round}, {x} x {y} x {z}");
@@ -477,7 +477,7 @@ fn minutes_are_the_sums_over_all_segments() {
 // different grids
 
 #[track_caller]
-fn assert_refused(a: Box<dyn VoxelGrid>, b: Box<dyn VoxelGrid>) {
+fn assert_refused(a: VoxelGrid, b: VoxelGrid) {
     let (a, b) = (one_cut(a, &[]), one_cut(b, &[]));
     assert!(compare(&a.simulated(), &b.simulated()).is_err());
     assert!(compare(&b.simulated(), &a.simulated()).is_err());
@@ -520,7 +520,7 @@ fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
         });
         let local = core.start - loaded.start..core.end - loaded.start;
         comparison
-            .add(a.as_ref(), b.as_ref(), local, &before.segments, &after.segments)
+            .add(&a, &b, local, &before.segments, &after.segments)
             .unwrap();
     }
     comparison.report(&before.segments, &after.segments)

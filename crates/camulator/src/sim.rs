@@ -22,7 +22,7 @@ pub trait Progress: Sync {
 /// the same for any worker count. Cancelling returns an error. A rapid whose
 /// tool is not in the map is skipped; a feed segment is an error.
 pub fn run(
-    grid: &dyn VoxelGrid,
+    grid: &VoxelGrid,
     segments: &[Segment],
     tools: &ToolMap,
     workers: usize,

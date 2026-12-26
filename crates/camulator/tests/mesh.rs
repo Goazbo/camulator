@@ -7,16 +7,16 @@ use camulator::voxel::{create, VoxelGrid, MATERIAL};
 
 // A box of x by y by z voxels of 1 mm spans X 0..x, Y -y/2..y/2, Z -z/2..z/2.
 
-fn grid(shape: StockShape, voxel: f64) -> Box<dyn VoxelGrid> {
+fn grid(shape: StockShape, voxel: f64) -> VoxelGrid {
     let stock = Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] };
     create(&stock, voxel).expect("a small grid")
 }
 
-fn boxed(x: f64, y: f64, z: f64) -> Box<dyn VoxelGrid> {
+fn boxed(x: f64, y: f64, z: f64) -> VoxelGrid {
     grid(StockShape::Box { x, y, z }, 1.0)
 }
 
-fn every_voxel(grid: &dyn VoxelGrid) -> Vec<[usize; 3]> {
+fn every_voxel(grid: &VoxelGrid) -> Vec<[usize; 3]> {
     let [nx, ny, nz] = grid.dims();
     (0..nx)
         .flat_map(|x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
@@ -144,7 +144,7 @@ const DIRECTIONS: [[i64; 3]; 6] =
 
 #[test]
 fn one_voxel_gives_6_faces_24_vertices_12_triangles() {
-    let mesh = build(boxed(1.0, 1.0, 1.0).as_ref(), 1, 1);
+    let mesh = build(&boxed(1.0, 1.0, 1.0), 1, 1);
     assert_eq!(mesh.positions.len(), 24 * 3);
     assert_eq!(mesh.indices.len(), 12 * 3);
     assert_eq!(mesh.owners, vec![0; 24]);
@@ -153,7 +153,7 @@ fn one_voxel_gives_6_faces_24_vertices_12_triangles() {
 
 #[test]
 fn two_adjacent_voxels_share_no_inner_face() {
-    let mesh = build(boxed(2.0, 1.0, 1.0).as_ref(), 1, 1);
+    let mesh = build(&boxed(2.0, 1.0, 1.0), 1, 1);
     let faces = faces(&mesh);
     assert_eq!(faces.len(), 10);
     assert_eq!(mesh.positions.len(), 40 * 3);
@@ -164,26 +164,26 @@ fn two_adjacent_voxels_share_no_inner_face() {
 #[test]
 fn positions_are_voxel_corners_in_stock_coordinates() {
     // One voxel of 2 mm: X 0..2, Y -1..1, Z -1..1.
-    let mesh = build(grid(StockShape::Box { x: 2.0, y: 2.0, z: 2.0 }, 2.0).as_ref(), 1, 1);
+    let mesh = build(&grid(StockShape::Box { x: 2.0, y: 2.0, z: 2.0 }, 2.0), 1, 1);
     assert_eq!(corners(&mesh), lattice(&[0.0, 2.0], &[-1.0, 1.0], &[-1.0, 1.0]));
 }
 
 #[test]
 fn corners_of_a_voxel_away_from_the_origin() {
     let g = boxed(3.0, 3.0, 3.0);
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         if [x, y, z] != [2, 1, 0] {
             g.cut(x, y, z, 1);
         }
     }
-    let mesh = build(g.as_ref(), MATERIAL, 1);
+    let mesh = build(&g, MATERIAL, 1);
     assert_eq!(corners(&mesh), lattice(&[2.0, 3.0], &[-0.5, 0.5], &[-1.5, -0.5]));
 }
 
 #[test]
 fn faces_are_wound_outward_in_all_six_directions() {
     // One voxel, centered at (0.5, 0, 0).
-    let mesh = build(boxed(1.0, 1.0, 1.0).as_ref(), 1, 1);
+    let mesh = build(&boxed(1.0, 1.0, 1.0), 1, 1);
     let got: BTreeSet<_> = faces(&mesh).iter().map(|f| (f.at, f.normal)).collect();
     // The face in direction d is half a voxel from the center, along d.
     let expected: BTreeSet<_> =
@@ -196,9 +196,9 @@ fn faces_are_wound_outward_in_all_six_directions() {
 
 /// An uneven shape with steps, a hole through it and voxels that only touch
 /// by an edge or a corner.
-fn uneven() -> Box<dyn VoxelGrid> {
+fn uneven() -> VoxelGrid {
     let g = boxed(5.0, 4.0, 3.0);
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         if (x * 7 + y * 5 + z * 3) % 4 == 0 || (x == 2 && y == 1) {
             g.cut(x, y, z, 1 + (x + y + z) as u32);
         }
@@ -208,21 +208,21 @@ fn uneven() -> Box<dyn VoxelGrid> {
 
 #[test]
 fn the_surface_is_closed() {
-    let mesh = build(uneven().as_ref(), MATERIAL, 1);
+    let mesh = build(&uneven(), MATERIAL, 1);
     assert_closed(&mesh);
 }
 
 #[test]
 fn the_surface_of_a_cylinder_is_closed() {
     let g = grid(StockShape::Cylinder { length: 5.0, diameter: 6.0 }, 1.0);
-    assert_closed(&build(g.as_ref(), MATERIAL, 1));
+    assert_closed(&build(&g, MATERIAL, 1));
 }
 
 #[test]
 fn a_coarse_surface_with_cut_off_blocks_is_closed() {
     let g = uneven();
     for step in [2, 3] {
-        assert_closed(&build(g.as_ref(), MATERIAL, step));
+        assert_closed(&build(&g, MATERIAL, step));
     }
 }
 
@@ -233,7 +233,7 @@ fn a_face_carries_the_segment_that_cleared_the_voxel_in_front_of_it() {
     // Voxels 0, 1, 2 along X; the middle one cleared by segment 7.
     let g = boxed(3.0, 1.0, 1.0);
     g.cut(1, 0, 0, 7);
-    let mesh = build(g.as_ref(), MATERIAL, 1);
+    let mesh = build(&g, MATERIAL, 1);
     assert_eq!(faces(&mesh).len(), 12);
     let expected = BTreeSet::from([([2, 0, 0], [1, 0, 0], 7), ([4, 0, 0], [-1, 0, 0], 7)]);
     assert_eq!(owned(&mesh), expected);
@@ -245,13 +245,13 @@ fn faces_beside_different_segments_carry_different_owners() {
     g.cut(0, 0, 0, 3);
     g.cut(2, 0, 0, 9);
     let expected = BTreeSet::from([([2, 0, 0], [-1, 0, 0], 3), ([4, 0, 0], [1, 0, 0], 9)]);
-    assert_eq!(owned(&build(g.as_ref(), MATERIAL, 1)), expected);
+    assert_eq!(owned(&build(&g, MATERIAL, 1)), expected);
 }
 
 #[test]
 fn faces_beside_never_material_voxels_have_no_owner() {
     let g = grid(StockShape::Cylinder { length: 3.0, diameter: 6.0 }, 1.0);
-    let mesh = build(g.as_ref(), MATERIAL, 1);
+    let mesh = build(&g, MATERIAL, 1);
     assert!(!mesh.owners.is_empty());
     assert!(mesh.owners.iter().all(|&o| o == 0));
 }
@@ -259,7 +259,7 @@ fn faces_beside_never_material_voxels_have_no_owner() {
 // the state at a time
 
 /// Voxels 0, 1, 2 along X; segment 5 clears the last one.
-fn end_cut() -> Box<dyn VoxelGrid> {
+fn end_cut() -> VoxelGrid {
     let g = boxed(3.0, 1.0, 1.0);
     g.cut(2, 0, 0, 5);
     g
@@ -269,7 +269,7 @@ fn end_cut() -> Box<dyn VoxelGrid> {
 fn a_voxel_is_still_drawn_just_before_the_segment_that_cuts_it() {
     let g = end_cut();
     for at in [1, 4, 5] {
-        let mesh = build(g.as_ref(), at, 1);
+        let mesh = build(&g, at, 1);
         // Three voxels in a row: 3 * 4 + 2.
         assert_eq!(faces(&mesh).len(), 14, "at {at}");
         assert!(mesh.owners.iter().all(|&o| o == 0), "at {at}");
@@ -280,7 +280,7 @@ fn a_voxel_is_still_drawn_just_before_the_segment_that_cuts_it() {
 fn a_voxel_is_gone_after_the_segment_that_cuts_it() {
     let g = end_cut();
     for at in [6, 1000, MATERIAL] {
-        let mesh = build(g.as_ref(), at, 1);
+        let mesh = build(&g, at, 1);
         // Two voxels: 2 * 4 + 2.
         assert_eq!(faces(&mesh).len(), 10, "at {at}");
         assert_eq!(owned(&mesh), BTreeSet::from([([4, 0, 0], [1, 0, 0], 5)]), "at {at}");
@@ -292,7 +292,7 @@ fn later_cuts_are_not_drawn_yet() {
     let g = boxed(3.0, 1.0, 1.0);
     g.cut(0, 0, 0, 3);
     g.cut(2, 0, 0, 9);
-    let mesh = build(g.as_ref(), 4 as SegmentId, 1);
+    let mesh = build(&g, 4 as SegmentId, 1);
     assert_eq!(corners(&mesh), lattice(&[1.0, 2.0, 3.0], &[-0.5, 0.5], &[-0.5, 0.5]));
     assert_eq!(owned(&mesh), BTreeSet::from([([2, 0, 0], [-1, 0, 0], 3)]));
 }
@@ -302,7 +302,7 @@ fn later_cuts_are_not_drawn_yet() {
 #[test]
 fn step_2_draws_blocks_of_2_voxels_a_side() {
     // 2 x 2 x 2 blocks: 4 faces on each of 6 sides, each 2 x 2 mm.
-    let mesh = build(boxed(4.0, 4.0, 4.0).as_ref(), 1, 2);
+    let mesh = build(&boxed(4.0, 4.0, 4.0), 1, 2);
     let faces = faces(&mesh);
     assert_eq!(faces.len(), 24);
     assert!(faces.iter().all(|f| (f.area - 4.0).abs() < 1e-6), "{faces:?}");
@@ -318,7 +318,7 @@ fn a_block_takes_the_state_of_its_center_voxel() {
     let g = boxed(4.0, 4.0, 4.0);
     // Index n/2 = 1 in each direction.
     g.cut(1, 1, 1, 3);
-    let mesh = build(g.as_ref(), MATERIAL, 2);
+    let mesh = build(&g, MATERIAL, 2);
     // 7 blocks left: the 3 outer faces of the missing one give way to 3 faces
     // of its neighbors.
     assert_eq!(faces(&mesh).len(), 24);
@@ -329,12 +329,12 @@ fn a_block_takes_the_state_of_its_center_voxel() {
 #[test]
 fn cuts_away_from_a_blocks_center_are_not_seen() {
     let g = boxed(4.0, 4.0, 4.0);
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         if x % 2 == 0 || y % 2 == 0 || z % 2 == 0 {
             g.cut(x, y, z, 3);
         }
     }
-    let mesh = build(g.as_ref(), MATERIAL, 2);
+    let mesh = build(&g, MATERIAL, 2);
     assert_eq!(faces(&mesh).len(), 24);
     assert!(mesh.owners.iter().all(|&o| o == 0));
 }
@@ -344,11 +344,11 @@ fn a_cut_off_block_ends_at_the_grid_and_uses_its_last_voxel() {
     // Blocks of voxels 0..3 and 3..4 along X. The second has no index 3/2
     // = 1, so voxel 3 decides.
     let g = boxed(4.0, 1.0, 1.0);
-    let mesh = build(g.as_ref(), MATERIAL, 3);
+    let mesh = build(&g, MATERIAL, 3);
     assert_eq!(corners(&mesh), lattice(&[0.0, 3.0, 4.0], &[-0.5, 0.5], &[-0.5, 0.5]));
 
     g.cut(3, 0, 0, 2);
-    let mesh = build(g.as_ref(), MATERIAL, 3);
+    let mesh = build(&g, MATERIAL, 3);
     assert_eq!(corners(&mesh), lattice(&[0.0, 3.0], &[-0.5, 0.5], &[-0.5, 0.5]));
     assert_eq!(owned(&mesh), BTreeSet::from([([6, 0, 0], [1, 0, 0], 2)]));
 }
@@ -358,20 +358,20 @@ fn a_cut_off_block_that_still_has_its_center_uses_it() {
     // One block of 4 voxels with a step of 5: index 5/2 = 2 decides.
     let g = boxed(4.0, 1.0, 1.0);
     g.cut(3, 0, 0, 2);
-    assert_eq!(faces(&build(g.as_ref(), MATERIAL, 5)).len(), 6);
+    assert_eq!(faces(&build(&g, MATERIAL, 5)).len(), 6);
     g.cut(2, 0, 0, 3);
-    assert_empty(&build(g.as_ref(), MATERIAL, 5));
+    assert_empty(&build(&g, MATERIAL, 5));
 }
 
 #[test]
 fn step_0_counts_as_1() {
-    let mesh = build(boxed(2.0, 1.0, 1.0).as_ref(), 1, 0);
+    let mesh = build(&boxed(2.0, 1.0, 1.0), 1, 0);
     assert_eq!(faces(&mesh).len(), 10);
 }
 
 #[test]
 fn a_step_larger_than_the_grid_gives_one_block() {
-    let mesh = build(boxed(4.0, 3.0, 2.0).as_ref(), 1, 10);
+    let mesh = build(&boxed(4.0, 3.0, 2.0), 1, 10);
     assert_eq!(faces(&mesh).len(), 6);
     assert_eq!(corners(&mesh), lattice(&[0.0, 4.0], &[-1.5, 1.5], &[-1.0, 1.0]));
 }
@@ -386,11 +386,11 @@ fn assert_empty(mesh: &Mesh) {
 #[test]
 fn a_fully_removed_stock_gives_an_empty_mesh() {
     let g = boxed(3.0, 3.0, 3.0);
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         g.cut(x, y, z, 1);
     }
     for step in [1, 2] {
-        assert_empty(&build(g.as_ref(), MATERIAL, step));
+        assert_empty(&build(&g, MATERIAL, step));
     }
 }
 
@@ -398,7 +398,7 @@ fn a_fully_removed_stock_gives_an_empty_mesh() {
 fn a_grid_without_material_gives_an_empty_mesh() {
     // One voxel of 4 mm, its center outside the 1 mm stock.
     let g = grid(StockShape::Box { x: 1.0, y: 1.0, z: 1.0 }, 4.0);
-    assert_empty(&build(g.as_ref(), 1, 1));
+    assert_empty(&build(&g, 1, 1));
 }
 
 #[test]
@@ -406,7 +406,7 @@ fn an_enclosed_cavity_has_its_own_faces_looking_into_it() {
     // The middle of 3 x 3 x 3, centered at (1.5, 0, 0).
     let g = boxed(3.0, 3.0, 3.0);
     g.cut(1, 1, 1, 4);
-    let mesh = build(g.as_ref(), MATERIAL, 1);
+    let mesh = build(&g, MATERIAL, 1);
     // 54 outside and 6 inside.
     assert_eq!(faces(&mesh).len(), 60);
     // The face on side d of the cavity looks back toward its center.

@@ -16,7 +16,7 @@ const FEW: (u32, f64) = (600, 0.4);
 const THOUSANDS: (u32, f64) = (3000, 0.2);
 
 /// X 0..8, Y -3..3, Z -2..2.
-fn block(voxel: f64) -> Box<dyn VoxelGrid> {
+fn block(voxel: f64) -> VoxelGrid {
     let stock = Stock {
         shape: StockShape::Box { x: 8.0, y: 6.0, z: 4.0 },
         z_zero: ZZero::Centerline,
@@ -68,7 +68,7 @@ fn many(count: u32) -> Vec<Segment> {
         .collect()
 }
 
-fn values(grid: &dyn VoxelGrid) -> Vec<u32> {
+fn values(grid: &VoxelGrid) -> Vec<u32> {
     let [nx, ny, nz] = grid.dims();
     let mut values = Vec::with_capacity(nx * ny * nz);
     for x in 0..nx {
@@ -86,9 +86,9 @@ fn sequential(segments: &[Segment], voxel: f64) -> Vec<u32> {
     let grid = block(voxel);
     let tools = tools();
     for segment in segments {
-        cut(grid.as_ref(), segment, &tools[&segment.tool]);
+        cut(&grid, segment, &tools[&segment.tool]);
     }
-    values(grid.as_ref())
+    values(&grid)
 }
 
 #[derive(Default)]
@@ -120,8 +120,8 @@ impl Progress for CancelAfter {
 
 fn simulate(segments: &[Segment], workers: usize, voxel: f64) -> Vec<u32> {
     let grid = block(voxel);
-    run(grid.as_ref(), segments, &tools(), workers, &Recorder::default()).expect("a simulation");
-    values(grid.as_ref())
+    run(&grid, segments, &tools(), workers, &Recorder::default()).expect("a simulation");
+    values(&grid)
 }
 
 #[track_caller]
@@ -197,7 +197,7 @@ fn each_segment_is_cut_with_its_own_tool() {
         segment(2, 3, [6.0, 0.1, 3.0], [6.0, 0.1, 1.0]),
     ];
     let grid = block(0.2);
-    run(grid.as_ref(), &segments, &tools(), 2, &Recorder::default()).unwrap();
+    run(&grid, &segments, &tools(), 2, &Recorder::default()).unwrap();
     // Voxel centers: x = 0.1 + 0.2 i, y = -2.9 + 0.2 j, z = -1.9 + 0.2 k.
     // At y = 1.3, 1.2 from the axis: outside radius 0.5, inside radius 1.5.
     assert_eq!(grid.get(10, 21, 17), MATERIAL);
@@ -212,7 +212,7 @@ fn a_feed_segment_with_an_unknown_tool_is_an_error_naming_its_line() {
         segments[345].tool = 9;
         let line = segments[345].line;
         let grid = block(FEW.1);
-        let error = run(grid.as_ref(), &segments, &tools(), workers, &Recorder::default())
+        let error = run(&grid, &segments, &tools(), workers, &Recorder::default())
             .expect_err("tool 9 is not defined");
         assert_eq!(error.line, Some(line));
     }
@@ -241,7 +241,7 @@ fn a_run_cancelled_from_the_start_is_an_error() {
     for workers in [1, 8] {
         let progress = CancelAfter { allowed: 0, calls: AtomicUsize::new(0) };
         let grid = block(FEW.1);
-        assert!(run(grid.as_ref(), &many(FEW.0), &tools(), workers, &progress).is_err());
+        assert!(run(&grid, &many(FEW.0), &tools(), workers, &progress).is_err());
     }
 }
 
@@ -251,8 +251,8 @@ fn cancelling_during_a_run_stops_it_with_an_error() {
         let segments = many(FEW.0);
         let progress = CancelAfter { allowed: 1, calls: AtomicUsize::new(0) };
         let grid = block(FEW.1);
-        assert!(run(grid.as_ref(), &segments, &tools(), workers, &progress).is_err());
-        assert!(values(grid.as_ref()) != sequential(&segments, FEW.1), "every segment was run");
+        assert!(run(&grid, &segments, &tools(), workers, &progress).is_err());
+        assert!(values(&grid) != sequential(&segments, FEW.1), "every segment was run");
     }
 }
 
@@ -264,7 +264,7 @@ fn progress_ends_at_the_total_and_never_exceeds_it() {
     let count = segments.len();
     for workers in [1, 8] {
         let progress = Recorder::default();
-        run(block(FEW.1).as_ref(), &segments, &tools(), workers, &progress).unwrap();
+        run(&block(FEW.1), &segments, &tools(), workers, &progress).unwrap();
         let reports = progress.0.into_inner().unwrap();
         assert_eq!(reports.last(), Some(&(count, count)));
         for (done, total) in reports {
@@ -279,7 +279,7 @@ fn progress_total_includes_skipped_rapids() {
     let mut rapid = segment(1, 9, [5.0, 0.0, 1.0], [6.0, 0.0, 1.0]);
     rapid.rapid = true;
     let progress = Recorder::default();
-    run(block(0.2).as_ref(), &[rapid], &tools(), 1, &progress).unwrap();
+    run(&block(0.2), &[rapid], &tools(), 1, &progress).unwrap();
     assert_eq!(progress.0.into_inner().unwrap().last(), Some(&(1, 1)));
 }
 
@@ -295,8 +295,8 @@ fn no_segments_succeeds_and_reports_0_of_0() {
     for workers in [0, 1, 8] {
         let progress = Recorder::default();
         let grid = block(0.2);
-        run(grid.as_ref(), &[], &tools(), workers, &progress).unwrap();
-        assert!(values(grid.as_ref()).iter().all(|&v| v == MATERIAL));
+        run(&grid, &[], &tools(), workers, &progress).unwrap();
+        assert!(values(&grid).iter().all(|&v| v == MATERIAL));
         assert_eq!(progress.0.into_inner().unwrap().last(), Some(&(0, 0)));
     }
 }
@@ -395,7 +395,7 @@ fn panic_of(in_report: bool, run: fn(&dyn Progress)) -> String {
 fn done_never_goes_down_with_many_workers() {
     let segments = many(800);
     let progress = SlowReceiver::new(Duration::from_micros(500));
-    run(block(FEW.1).as_ref(), &segments, &tools(), 4, &progress).unwrap();
+    run(&block(FEW.1), &segments, &tools(), 4, &progress).unwrap();
     let seen = progress.seen.into_inner().unwrap();
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
 }
@@ -406,7 +406,7 @@ fn the_total_is_reported_exactly_once_and_last() {
     let last = (segments.len(), segments.len());
     for workers in [1, 8] {
         let progress = Recorder::default();
-        run(block(FEW.1).as_ref(), &segments, &tools(), workers, &progress).unwrap();
+        run(&block(FEW.1), &segments, &tools(), workers, &progress).unwrap();
         let seen = progress.0.into_inner().unwrap();
         assert_eq!(seen.iter().filter(|&&r| r == last).count(), 1);
         assert_eq!(seen.last(), Some(&last));
@@ -419,10 +419,10 @@ fn a_run_cancelled_at_the_last_moment_never_reports_the_total() {
     let last = (segments.len(), segments.len());
     for workers in [1, 8] {
         let counted = Limited::new(usize::MAX);
-        run(block(FEW.1).as_ref(), &segments, &tools(), workers, &counted).unwrap();
+        run(&block(FEW.1), &segments, &tools(), workers, &counted).unwrap();
         // Only the last check for cancelling says so.
         let progress = Limited::new(counted.calls.into_inner() - 1);
-        assert!(run(block(FEW.1).as_ref(), &segments, &tools(), workers, &progress).is_err());
+        assert!(run(&block(FEW.1), &segments, &tools(), workers, &progress).is_err());
         assert!(!progress.seen.into_inner().unwrap().contains(&last));
     }
 }
@@ -434,13 +434,13 @@ fn of_several_unknown_tools_the_earliest_in_the_program_is_named() {
     segments[456].tool = 8;
     let line = segments[123].line;
     segments.reverse();
-    let error = run(block(FEW.1).as_ref(), &segments, &tools(), 8, &Recorder::default())
+    let error = run(&block(FEW.1), &segments, &tools(), 8, &Recorder::default())
         .expect_err("tools 8 and 9 are not defined");
     assert_eq!(error.line, Some(line));
 }
 
 fn run_with(progress: &dyn Progress) {
-    let _ = run(block(FEW.1).as_ref(), &many(64), &tools(), 4, progress);
+    let _ = run(&block(FEW.1), &many(64), &tools(), 4, progress);
 }
 
 #[test]

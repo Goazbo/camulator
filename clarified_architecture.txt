@@ -128,8 +128,8 @@ A voxel is cut when its center is inside the cutter. Voxel size is the user's
 choice and has no limit in the code. The UI shows the estimated memory, and
 running out must give an error message, not a crash. Linux may grant memory it
 does not have, so the estimate is also compared with the available memory
-before allocating. The first version is a
-dense array. It sits behind an interface so sparse storage can replace it.
+before allocating. The grid is a dense
+array.
 
 A voxel depends only on the segments, never on other voxels. So the stock is
 simulated in slabs along X of at most 1 GiB, one after the other, each counted

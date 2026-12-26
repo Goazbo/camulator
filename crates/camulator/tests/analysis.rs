@@ -43,31 +43,31 @@ impl Progress for Cancelled {
     }
 }
 
-fn grid(shape: StockShape) -> Box<dyn VoxelGrid> {
+fn grid(shape: StockShape) -> VoxelGrid {
     let stock = Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] };
     create(&stock, VOXEL).expect("a small grid")
 }
 
 /// X 0..8, Y -3..3, Z -2..2 in 16 x 12 x 8 voxels. Voxel centers are at
 /// odd multiples of 0.25.
-fn block() -> Box<dyn VoxelGrid> {
+fn block() -> VoxelGrid {
     grid(StockShape::Box { x: 8.0, y: 6.0, z: 4.0 })
 }
 
-fn every_voxel(grid: &dyn VoxelGrid) -> Vec<[usize; 3]> {
+fn every_voxel(grid: &VoxelGrid) -> Vec<[usize; 3]> {
     let [nx, ny, nz] = grid.dims();
     (0..nx)
         .flat_map(|x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
         .collect()
 }
 
-fn center(grid: &dyn VoxelGrid, v: [usize; 3]) -> Vec3 {
+fn center(grid: &VoxelGrid, v: [usize; 3]) -> Vec3 {
     let origin = grid.origin();
     [0, 1, 2].map(|i| origin[i] + v[i] as f64 * grid.size())
 }
 
 /// Cut every voxel whose center satisfies `inside`.
-fn mill(grid: &dyn VoxelGrid, by: SegmentId, inside: impl Fn(Vec3) -> bool) {
+fn mill(grid: &VoxelGrid, by: SegmentId, inside: impl Fn(Vec3) -> bool) {
     for v in every_voxel(grid) {
         if inside(center(grid, v)) {
             grid.cut(v[0], v[1], v[2], by);
@@ -76,7 +76,7 @@ fn mill(grid: &dyn VoxelGrid, by: SegmentId, inside: impl Fn(Vec3) -> bool) {
 }
 
 /// Cut `count` voxels that are still material.
-fn cut_some(grid: &dyn VoxelGrid, by: SegmentId, count: usize) {
+fn cut_some(grid: &VoxelGrid, by: SegmentId, count: usize) {
     let mut left = count;
     for [x, y, z] in every_voxel(grid) {
         if left > 0 && grid.get(x, y, z) == MATERIAL {
@@ -136,7 +136,7 @@ fn settings(air_margin: f64) -> Settings {
     Settings { air_margin, workers: 1 }
 }
 
-fn run(grid: &dyn VoxelGrid, segments: &[Segment], air_margin: f64) -> Analysis {
+fn run(grid: &VoxelGrid, segments: &[Segment], air_margin: f64) -> Analysis {
     analyze(grid, segments, &tools(), &settings(air_margin), &Quiet).expect("an analysis")
 }
 
@@ -154,8 +154,8 @@ fn assert_close(got: f64, expected: f64) {
 #[test]
 fn volume_is_the_owned_voxels_times_the_voxel_volume() {
     let g = block();
-    cut_some(g.as_ref(), 1, 8);
-    let a = run(g.as_ref(), &[some_feed(1)], VOXEL);
+    cut_some(&g, 1, 8);
+    let a = run(&g, &[some_feed(1)], VOXEL);
     // 8 * 0.125
     assert_close(a.results[0].volume, 1.0);
 }
@@ -163,9 +163,9 @@ fn volume_is_the_owned_voxels_times_the_voxel_volume() {
 #[test]
 fn load_is_the_volume_over_the_segments_minutes() {
     let g = block();
-    cut_some(g.as_ref(), 1, 8);
+    cut_some(&g, 1, 8);
     let segment = Segment { minutes: 0.02, ..some_feed(1) };
-    let a = run(g.as_ref(), &[segment], VOXEL);
+    let a = run(&g, &[segment], VOXEL);
     // 1 mm3 / 0.02 min
     assert_close(a.results[0].load, 50.0);
 }
@@ -173,15 +173,15 @@ fn load_is_the_volume_over_the_segments_minutes() {
 #[test]
 fn a_voxel_counts_only_for_the_segment_that_cut_it_first() {
     let g = block();
-    cut_some(g.as_ref(), 1, 8);
-    cut_some(g.as_ref(), 2, 8);
+    cut_some(&g, 1, 8);
+    cut_some(&g, 2, 8);
     // Segment 2 also sweeps through segment 1's voxels.
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         if g.get(x, y, z) == 1 {
             g.cut(x, y, z, 2);
         }
     }
-    let a = run(g.as_ref(), &[some_feed(1), some_feed(2)], VOXEL);
+    let a = run(&g, &[some_feed(1), some_feed(2)], VOXEL);
     assert_close(a.results[0].volume, 8.0 * CUBE);
     assert_close(a.results[1].volume, 8.0 * CUBE);
 }
@@ -190,16 +190,16 @@ fn a_voxel_counts_only_for_the_segment_that_cut_it_first() {
 fn volumes_add_up_to_all_the_material_removed() {
     // A cylinder, so that some voxels were never material.
     let g = grid(StockShape::Cylinder { length: 4.0, diameter: 4.0 });
-    let material = every_voxel(g.as_ref())
+    let material = every_voxel(&g)
         .iter()
         .filter(|&&[x, y, z]| g.get(x, y, z) != NEVER)
         .count();
-    mill(g.as_ref(), 3, |c| c[0] < 1.0);
-    mill(g.as_ref(), 2, |c| c[1] > 0.0);
-    mill(g.as_ref(), 1, |c| c[2] > 0.0);
-    mill(g.as_ref(), 4, |_| true);
+    mill(&g, 3, |c| c[0] < 1.0);
+    mill(&g, 2, |c| c[1] > 0.0);
+    mill(&g, 1, |c| c[2] > 0.0);
+    mill(&g, 4, |_| true);
     let segments = [some_feed(1), some_feed(2), some_rapid(3), some_feed(4)];
-    let a = run(g.as_ref(), &segments, VOXEL);
+    let a = run(&g, &segments, VOXEL);
     let total: f64 = a.results.iter().map(|r| r.volume).sum();
     assert_close(total, material as f64 * CUBE);
 }
@@ -207,12 +207,12 @@ fn volumes_add_up_to_all_the_material_removed() {
 #[test]
 fn a_zero_minute_segment_has_no_load() {
     let g = block();
-    cut_some(g.as_ref(), 1, 8);
+    cut_some(&g, 1, 8);
     let segments = [
         Segment { minutes: 0.0, ..some_feed(1) },
         Segment { minutes: 0.0, ..some_rapid(2) },
     ];
-    let a = run(g.as_ref(), &segments, VOXEL);
+    let a = run(&g, &segments, VOXEL);
     for r in &a.results {
         assert_eq!(r.load, 0.0);
     }
@@ -224,8 +224,8 @@ fn a_zero_minute_segment_has_no_load() {
 #[test]
 fn a_feed_segment_that_cut_a_voxel_first_is_cutting() {
     let g = block();
-    cut_some(g.as_ref(), 1, 1);
-    let a = run(g.as_ref(), &[some_feed(1)], VOXEL);
+    cut_some(&g, 1, 1);
+    let a = run(&g, &[some_feed(1)], VOXEL);
     assert_eq!(classes(&a), [Class::Cutting]);
 }
 
@@ -233,7 +233,7 @@ fn a_feed_segment_that_cut_a_voxel_first_is_cutting() {
 #[test]
 fn a_pass_far_above_the_stock_is_air() {
     let g = block();
-    let a = run(g.as_ref(), &[along_x(1, 1, 0.0, 5.0)], VOXEL);
+    let a = run(&g, &[along_x(1, 1, 0.0, 5.0)], VOXEL);
     assert_eq!(a.results, [SegmentResult { class: Class::Air, volume: 0.0, load: 0.0 }]);
 }
 
@@ -242,9 +242,9 @@ fn a_pass_far_above_the_stock_is_air() {
 fn a_repeated_pass_in_open_space_is_air() {
     let g = block();
     // 8 mm across and below the stock: the first pass leaves nothing.
-    mill(g.as_ref(), 1, |_| true);
+    mill(&g, 1, |_| true);
     let passes = [along_x(1, 2, 0.0, -3.0), along_x(2, 2, 0.0, -3.0)];
-    let a = run(g.as_ref(), &passes, VOXEL);
+    let a = run(&g, &passes, VOXEL);
     assert_eq!(classes(&a), [Class::Cutting, Class::Air]);
 }
 
@@ -253,18 +253,18 @@ fn a_repeated_pass_in_open_space_is_air() {
 fn a_pass_well_inside_a_cleared_slot_is_air() {
     let g = block();
     // A 4 mm slot with its floor at Z0.
-    mill(g.as_ref(), 1, |c| c[1].abs() < 2.0 && c[2] > 0.0);
+    mill(&g, 1, |c| c[1].abs() < 2.0 && c[2] > 0.0);
     // 1 mm cutter, 1 mm above the floor. Nearest wall center at |y| = 2.25.
     let segments = [along_x(1, 3, 0.0, 0.0), along_x(2, 4, 0.0, 1.0)];
-    let a = run(g.as_ref(), &segments, VOXEL);
+    let a = run(&g, &segments, VOXEL);
     assert_eq!(classes(&a), [Class::Cutting, Class::Air]);
 }
 
 /// A 2 mm slot with its floor at Z0, cut by segment 1 with T1. The walls'
 /// voxel centers are at |y| = 1.25 and the floor's at z = -0.25.
-fn slot() -> Box<dyn VoxelGrid> {
+fn slot() -> VoxelGrid {
     let g = block();
-    mill(g.as_ref(), 1, |c| c[1].abs() < 1.0 && c[2] > 0.0);
+    mill(&g, 1, |c| c[1].abs() < 1.0 && c[2] > 0.0);
     g
 }
 
@@ -273,7 +273,7 @@ fn slot() -> Box<dyn VoxelGrid> {
 fn a_repeated_pass_beside_a_wall_is_contact() {
     let g = slot();
     let passes = [along_x(1, 1, 0.0, 0.0), along_x(2, 1, 0.0, 0.0)];
-    let a = run(g.as_ref(), &passes, VOXEL);
+    let a = run(&g, &passes, VOXEL);
     assert_eq!(classes(&a), [Class::Cutting, Class::Contact]);
     assert_eq!(a.results[1].volume, 0.0);
     assert_eq!(a.results[1].load, 0.0);
@@ -284,7 +284,7 @@ fn a_repeated_pass_beside_a_wall_is_contact() {
 fn a_repeated_pass_beside_a_wall_is_air_with_margin_0() {
     let g = slot();
     let passes = [along_x(1, 1, 0.0, 0.0), along_x(2, 1, 0.0, 0.0)];
-    let a = run(g.as_ref(), &passes, 0.0);
+    let a = run(&g, &passes, 0.0);
     assert_eq!(classes(&a), [Class::Cutting, Class::Air]);
 }
 
@@ -294,7 +294,7 @@ fn the_margin_is_in_mm() {
     let g = slot();
     // The nearest material is 0.25 mm away, more than 0.1.
     let passes = [along_x(1, 1, 0.0, 0.0), along_x(2, 1, 0.0, 0.0)];
-    let a = run(g.as_ref(), &passes, 0.1);
+    let a = run(&g, &passes, 0.1);
     assert_eq!(classes(&a), [Class::Cutting, Class::Air]);
 }
 
@@ -304,7 +304,7 @@ fn a_finishing_pass_thinner_than_a_voxel_is_not_air() {
     let g = slot();
     // 0.1 mm off each wall and off the floor: no voxel center is reached.
     let passes = [along_x(1, 1, 0.0, 0.0), along_x(2, 5, 0.0, -0.1)];
-    let a = run(g.as_ref(), &passes, VOXEL);
+    let a = run(&g, &passes, VOXEL);
     assert_eq!(classes(&a), [Class::Cutting, Class::Contact]);
 }
 
@@ -314,9 +314,9 @@ fn material_removed_later_still_counts_for_contact() {
     let g = block();
     // Segment 1 passes 0.35 mm over the top voxel centers, then segment 2
     // removes everything.
-    mill(g.as_ref(), 2, |_| true);
+    mill(&g, 2, |_| true);
     let segments = [along_x(1, 1, 0.0, 2.1), along_x(2, 2, 0.0, -3.0)];
-    let a = run(g.as_ref(), &segments, VOXEL);
+    let a = run(&g, &segments, VOXEL);
     assert_eq!(classes(&a), [Class::Contact, Class::Cutting]);
 }
 
@@ -325,8 +325,8 @@ fn material_removed_later_still_counts_for_contact() {
 #[test]
 fn a_g0_that_cut_a_voxel_first_is_cutting_with_volume_but_no_load() {
     let g = block();
-    cut_some(g.as_ref(), 1, 8);
-    let a = run(g.as_ref(), &[some_rapid(1)], VOXEL);
+    cut_some(&g, 1, 8);
+    let a = run(&g, &[some_rapid(1)], VOXEL);
     assert_eq!(a.results, [SegmentResult { class: Class::Cutting, volume: 1.0, load: 0.0 }]);
 }
 
@@ -335,7 +335,7 @@ fn a_g0_that_cut_nothing_is_air_whatever_the_margin() {
     let g = slot();
     // Along the walls of the slot, where a feed would be Contact.
     let segments = [some_feed(1), rapid(2, 1, [-6.0, 0.0, 0.0], [14.0, 0.0, 0.0])];
-    let a = run(g.as_ref(), &segments, 10.0);
+    let a = run(&g, &segments, 10.0);
     assert_eq!(a.results[1], SegmentResult { class: Class::Air, volume: 0.0, load: 0.0 });
 }
 
@@ -343,11 +343,11 @@ fn a_g0_that_cut_nothing_is_air_whatever_the_margin() {
 fn rapid_cuts_lists_the_g0_segments_that_cut_in_order() {
     let g = block();
     for id in [1, 2, 3, 5] {
-        cut_some(g.as_ref(), id, 1);
+        cut_some(&g, id, 1);
     }
     let segments =
         [some_feed(1), some_rapid(2), some_feed(3), some_rapid(4), some_rapid(5)];
-    let a = run(g.as_ref(), &segments, VOXEL);
+    let a = run(&g, &segments, VOXEL);
     assert_eq!(a.rapid_cuts, [2, 5]);
 }
 
@@ -358,10 +358,10 @@ fn results_are_in_segment_order() {
     let g = block();
     let segments: Vec<_> = (1..=20).map(some_feed).collect();
     for id in 1..=20 {
-        cut_some(g.as_ref(), id, id as usize);
+        cut_some(&g, id, id as usize);
     }
     let a = analyze(
-        g.as_ref(),
+        &g,
         &segments,
         &tools(),
         &Settings { air_margin: VOXEL, workers: 4 },
@@ -381,11 +381,11 @@ fn one_and_many_workers_give_the_same_analysis() {
         .map(|id| if id % 7 == 0 { some_rapid(id) } else { some_feed(id) })
         .collect();
     for id in 1..=50 {
-        cut_some(g.as_ref(), id, 1 + id as usize % 5);
+        cut_some(&g, id, 1 + id as usize % 5);
     }
     let with = |workers| {
         let settings = Settings { air_margin: VOXEL, workers };
-        analyze(g.as_ref(), &segments, &tools(), &settings, &Quiet).unwrap()
+        analyze(&g, &segments, &tools(), &settings, &Quiet).unwrap()
     };
     let one = with(1);
     for workers in [2, 8, 64] {
@@ -395,7 +395,7 @@ fn one_and_many_workers_give_the_same_analysis() {
 
 #[test]
 fn no_segments_give_an_empty_analysis() {
-    let a = run(block().as_ref(), &[], VOXEL);
+    let a = run(&block(), &[], VOXEL);
     assert_eq!(a, Analysis { results: vec![], rapid_cuts: vec![] });
 }
 
@@ -404,11 +404,11 @@ fn cancelling_returns_an_error() {
     let g = block();
     let segments: Vec<_> = (1..=10).map(some_feed).collect();
     for id in 1..=10 {
-        cut_some(g.as_ref(), id, 1);
+        cut_some(&g, id, 1);
     }
     for workers in [1, 4] {
         let settings = Settings { air_margin: VOXEL, workers };
-        let result = analyze(g.as_ref(), &segments, &tools(), &settings, &Cancelled);
+        let result = analyze(&g, &segments, &tools(), &settings, &Cancelled);
         assert!(result.is_err(), "{workers} workers");
     }
 }
@@ -418,7 +418,7 @@ fn cancelling_returns_an_error() {
 #[test]
 fn a_g0_with_an_unmapped_tool_is_air() {
     let segment = Segment { tool: 0, ..some_rapid(1) };
-    let a = run(block().as_ref(), &[segment], VOXEL);
+    let a = run(&block(), &[segment], VOXEL);
     assert_eq!(a.results, [SegmentResult { class: Class::Air, volume: 0.0, load: 0.0 }]);
     assert!(a.rapid_cuts.is_empty());
 }
@@ -693,16 +693,16 @@ fn panic_of(in_report: bool, run: fn(&dyn Progress)) -> String {
 }
 
 /// `count` feed segments that each own a voxel, so none needs cut::touches.
-fn owners(count: u32) -> (Box<dyn VoxelGrid>, Vec<Segment>) {
+fn owners(count: u32) -> (VoxelGrid, Vec<Segment>) {
     let g = block();
     for id in 1..=count {
-        cut_some(g.as_ref(), id, 1);
+        cut_some(&g, id, 1);
     }
     (g, (1..=count).map(some_feed).collect())
 }
 
 fn analyze_with(
-    g: &dyn VoxelGrid,
+    g: &VoxelGrid,
     segments: &[Segment],
     workers: usize,
     progress: &dyn Progress,
@@ -715,7 +715,7 @@ fn analyze_with(
 fn done_never_goes_down_with_many_workers() {
     let (g, segments) = owners(800);
     let progress = SlowReceiver::new(Duration::from_micros(300));
-    analyze_with(g.as_ref(), &segments, 4, &progress).unwrap();
+    analyze_with(&g, &segments, 4, &progress).unwrap();
     let seen = progress.seen.into_inner().unwrap();
     assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
 }
@@ -725,7 +725,7 @@ fn the_total_is_reported_exactly_once_and_last() {
     let (g, segments) = owners(640);
     for workers in [1, 8] {
         let progress = Limited::new(usize::MAX);
-        analyze_with(g.as_ref(), &segments, workers, &progress).unwrap();
+        analyze_with(&g, &segments, workers, &progress).unwrap();
         let seen = progress.seen.into_inner().unwrap();
         assert_eq!(seen.iter().filter(|&&r| r == (640, 640)).count(), 1);
         assert_eq!(seen.last(), Some(&(640, 640)));
@@ -737,10 +737,10 @@ fn an_analysis_cancelled_at_the_last_moment_never_reports_the_total() {
     let (g, segments) = owners(640);
     for workers in [1, 8] {
         let counted = Limited::new(usize::MAX);
-        analyze_with(g.as_ref(), &segments, workers, &counted).unwrap();
+        analyze_with(&g, &segments, workers, &counted).unwrap();
         // Only the last check for cancelling says so.
         let progress = Limited::new(counted.calls.into_inner() - 1);
-        assert!(analyze_with(g.as_ref(), &segments, workers, &progress).is_err());
+        assert!(analyze_with(&g, &segments, workers, &progress).is_err());
         assert!(!progress.seen.into_inner().unwrap().contains(&(640, 640)));
     }
 }
@@ -749,12 +749,12 @@ fn an_analysis_cancelled_at_the_last_moment_never_reports_the_total() {
 fn run_with(progress: &dyn Progress) {
     let g = grid(StockShape::Box { x: 4.0, y: 0.5, z: 0.5 });
     for id in 1..=8 {
-        cut_some(g.as_ref(), id, 1);
+        cut_some(&g, id, 1);
     }
     // 64 segments, of which the first 8 own a voxel; rapids need no touches.
     let segments: Vec<_> =
         (1..=64).map(|id| if id <= 8 { some_feed(id) } else { some_rapid(id) }).collect();
-    let _ = analyze_with(g.as_ref(), &segments, 4, progress);
+    let _ = analyze_with(&g, &segments, 4, progress);
 }
 
 #[test]
@@ -828,7 +828,7 @@ fn a_tally_over_slabs_finds_what_one_grid_does() {
     ];
     let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 1.0 })]);
     let settings = Settings { air_margin: VOXEL, workers: 2 };
-    let cut = |grid: &dyn VoxelGrid, first: usize| {
+    let cut = |grid: &VoxelGrid, first: usize| {
         for (x, by) in [(0, 1), (15, 1), (7, 2), (8, 2)] {
             if (first..first + grid.dims()[0]).contains(&x) {
                 grid.cut(x - first, 0, 0, by);
@@ -836,8 +836,8 @@ fn a_tally_over_slabs_finds_what_one_grid_does() {
         }
     };
     let whole = block();
-    cut(whole.as_ref(), 0);
-    let want = analyze(whole.as_ref(), &segments, &tools, &settings, &Quiet).unwrap();
+    cut(&whole, 0);
+    let want = analyze(&whole, &segments, &tools, &settings, &Quiet).unwrap();
     let classes: Vec<_> = want.results.iter().map(|r| r.class).collect();
     use Class::{Air, Contact, Cutting};
     assert_eq!(classes, [Cutting, Cutting, Contact, Contact, Air]);
@@ -851,9 +851,9 @@ fn a_tally_over_slabs_finds_what_one_grid_does() {
         let mut tally = Tally::new(segments.len());
         for start in (0..16).step_by(layers) {
             let slab = create_layers(&stock, VOXEL, start..16.min(start + layers)).unwrap();
-            cut(slab.as_ref(), start);
+            cut(&slab, start);
             let all = 0..slab.dims()[0];
-            tally.add(slab.as_ref(), all, &segments, &tools, &settings, &Quiet).unwrap();
+            tally.add(&slab, all, &segments, &tools, &settings, &Quiet).unwrap();
         }
         assert_eq!(tally.finish(&segments, VOXEL), want, "{layers} layers");
     }

@@ -349,9 +349,9 @@ fn result_mesh(server: &Server, head: &Head) -> Answer {
     let mesh = if after {
         let optimized = server.state().optimized.clone();
         let optimized = optimized.ok_or_else(no_optimized)?;
-        mesh::build(optimized.simulation.grid.as_ref(), at, step)
+        mesh::build(&optimized.simulation.grid, at, step)
     } else {
-        mesh::build(simulation(server)?.grid.as_ref(), at, step)
+        mesh::build(&simulation(server)?.grid, at, step)
     };
 
     let vertices = mesh.owners.len();

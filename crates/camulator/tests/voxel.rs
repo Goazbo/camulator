@@ -18,16 +18,16 @@ fn cylinder() -> Stock {
     stock(StockShape::Cylinder { length: 10.0, diameter: 10.0 })
 }
 
-fn grid(stock: &Stock, voxel: f64) -> Box<dyn VoxelGrid> {
+fn grid(stock: &Stock, voxel: f64) -> VoxelGrid {
     create(stock, voxel).expect("a small grid")
 }
 
 /// 10 x 6 x 4 voxels of 1 mm, all material.
-fn small() -> Box<dyn VoxelGrid> {
+fn small() -> VoxelGrid {
     grid(&boxed(10.0, 6.0, 4.0), 1.0)
 }
 
-fn every_voxel(grid: &dyn VoxelGrid) -> impl Iterator<Item = [usize; 3]> {
+fn every_voxel(grid: &VoxelGrid) -> impl Iterator<Item = [usize; 3]> {
     let [nx, ny, nz] = grid.dims();
     (0..nx).flat_map(move |x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
 }
@@ -61,7 +61,7 @@ fn grid_is_rounded_up_to_whole_voxels() {
 #[test]
 fn rounded_up_voxels_with_centers_past_the_stock_are_never_material() {
     let g = grid(&boxed(10.0, 6.0, 4.0), 3.0);
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         // Past the stock: the last x center, 10.5 > 10, and the last z
         // center, -0.5 + 3 = 2.5 > 2.
         let expected = if x == 3 || z == 1 { NEVER } else { MATERIAL };
@@ -81,7 +81,7 @@ fn a_voxel_larger_than_the_stock_gives_one_voxel() {
 #[test]
 fn box_voxels_start_as_material() {
     let g = small();
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         assert_eq!(g.get(x, y, z), MATERIAL, "voxel {x} {y} {z}");
     }
 }
@@ -92,7 +92,7 @@ fn voxels_outside_a_cylinder_start_as_never_material() {
     assert_eq!(g.dims(), [10, 10, 10]);
     assert_vec(g.origin(), [0.5, -4.5, -4.5]);
     let mut material = 0;
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         let (cy, cz) = (-4.5 + y as f64, -4.5 + z as f64);
         let expected = if cy * cy + cz * cz <= 25.0 { MATERIAL } else { NEVER };
         assert_eq!(g.get(x, y, z), expected, "voxel {x} {y} {z}");
@@ -127,10 +127,10 @@ fn cut_keeps_the_smallest_id_in_any_order() {
 fn each_voxel_is_addressed_on_its_own() {
     let g = small();
     let id = |[x, y, z]: [usize; 3]| (1 + x * 100 + y * 10 + z) as u32;
-    for v in every_voxel(g.as_ref()) {
+    for v in every_voxel(&g) {
         g.cut(v[0], v[1], v[2], id(v));
     }
-    for v in every_voxel(g.as_ref()) {
+    for v in every_voxel(&g) {
         assert_eq!(g.get(v[0], v[1], v[2]), id(v), "voxel {v:?}");
     }
 }
@@ -148,10 +148,10 @@ fn cut_never_revives_a_never_material_voxel() {
 fn threads_cutting_the_same_voxels_leave_the_smallest_id() {
     const THREADS: u32 = 8;
     let g = grid(&boxed(16.0, 16.0, 16.0), 1.0);
-    let voxels: Vec<_> = every_voxel(g.as_ref()).collect();
+    let voxels: Vec<_> = every_voxel(&g).collect();
     std::thread::scope(|scope| {
         for t in 0..THREADS {
-            let (g, voxels) = (g.as_ref(), &voxels);
+            let (g, voxels) = (&g, &voxels);
             scope.spawn(move || {
                 for round in (0..10).rev() {
                     for (i, &[x, y, z]) in voxels.iter().enumerate() {
@@ -170,11 +170,16 @@ fn threads_cutting_the_same_voxels_leave_the_smallest_id() {
 
 // present
 
+/// Is voxel 0,0,0 material just before segment `at`?
+fn present(g: &VoxelGrid, at: SegmentId) -> bool {
+    g.find(0, 0, 0..1, at, false, &mut |_| true).is_some()
+}
+
 #[test]
 fn uncut_material_is_present_at_any_time() {
     let g = small();
     for at in [1, 1000, MATERIAL] {
-        assert!(g.present(0, 0, 0, at), "at {at}");
+        assert!(present(&g, at), "at {at}");
     }
 }
 
@@ -182,16 +187,16 @@ fn uncut_material_is_present_at_any_time() {
 fn cut_material_is_present_up_to_the_segment_that_cut_it() {
     let g = small();
     g.cut(0, 0, 0, 5);
-    assert!(g.present(0, 0, 0, 4));
-    assert!(g.present(0, 0, 0, 5), "present just before segment 5 runs");
-    assert!(!g.present(0, 0, 0, 6));
+    assert!(present(&g, 4));
+    assert!(present(&g, 5), "present just before segment 5 runs");
+    assert!(!present(&g, 6));
 }
 
 #[test]
 fn a_never_material_voxel_is_not_present() {
     let g = grid(&cylinder(), 1.0);
     for at in [1, 1000, MATERIAL] {
-        assert!(!g.present(0, 0, 0, at), "at {at}");
+        assert!(!present(&g, at), "at {at}");
     }
 }
 
@@ -386,7 +391,7 @@ fn a_slab_has_exactly_the_voxels_and_centers_of_the_whole_grid() {
 fn a_blank_grid_is_all_material() {
     let g = blank(2.0, [3, 2, 1], [1.0, 2.0, 3.0]).unwrap();
     assert_eq!((g.size(), g.dims(), g.origin()), (2.0, [3, 2, 1], [1.0, 2.0, 3.0]));
-    for [x, y, z] in every_voxel(g.as_ref()) {
+    for [x, y, z] in every_voxel(&g) {
         assert_eq!(g.get(x, y, z), MATERIAL);
     }
 }
@@ -408,17 +413,17 @@ fn random_run(state: &mut u64) -> (usize, std::ops::Range<usize>, SegmentId) {
 }
 
 /// The column through the middle of a cylinder starts and ends with NEVER.
-fn run_grid() -> Box<dyn VoxelGrid> {
+fn run_grid() -> VoxelGrid {
     grid(&cylinder(), 0.2)
 }
 
-fn column(grid: &dyn VoxelGrid, y: usize) -> Vec<u32> {
+fn column(grid: &VoxelGrid, y: usize) -> Vec<u32> {
     (0..50).map(|z| grid.get(0, y * 12, z)).collect()
 }
 
 /// `find` in both directions against a loop over `values`.
 #[track_caller]
-fn check_find(grid: &dyn VoxelGrid, values: &[u32], state: &mut u64, y: usize) {
+fn check_find(grid: &VoxelGrid, values: &[u32], state: &mut u64, y: usize) {
     let (_, run, at) = random_run(state);
     for downward in [false, true] {
         for unwanted in [1, 3] {
@@ -437,7 +442,7 @@ fn check_find(grid: &dyn VoxelGrid, values: &[u32], state: &mut u64, y: usize) {
 #[test]
 fn cut_run_and_find_match_a_plain_loop() {
     let grid = run_grid();
-    let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(grid.as_ref(), y)).collect();
+    let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(&grid, y)).collect();
     assert!(columns[0].contains(&NEVER) && columns[2].contains(&MATERIAL));
     let mut state = 1;
     for i in 0..3000 {
@@ -446,15 +451,15 @@ fn cut_run_and_find_match_a_plain_loop() {
         let by = by + (3000 - i) / 2;
         grid.cut_run(0, y * 12, run.clone(), by);
         columns[y][run].iter_mut().for_each(|value| *value = (*value).min(by));
-        assert_eq!(column(grid.as_ref(), y), columns[y]);
-        check_find(grid.as_ref(), &columns[y], &mut state, y);
+        assert_eq!(column(&grid, y), columns[y]);
+        check_find(&grid, &columns[y], &mut state, y);
     }
 }
 
 #[test]
 fn runs_cut_from_several_threads_leave_the_minimum() {
     let grid = run_grid();
-    let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(grid.as_ref(), y)).collect();
+    let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(&grid, y)).collect();
     let runs = |thread: u64| {
         let mut state = thread + 1;
         (0..2000u32).map(move |i| {
@@ -464,7 +469,7 @@ fn runs_cut_from_several_threads_leave_the_minimum() {
     };
     std::thread::scope(|scope| {
         for thread in 0..4 {
-            let grid = grid.as_ref();
+            let grid = &grid;
             scope.spawn(move || {
                 for (y, run, by) in runs(thread) {
                     grid.cut_run(0, y * 12, run.clone(), by);
@@ -478,9 +483,9 @@ fn runs_cut_from_several_threads_leave_the_minimum() {
     }
     let mut state = 7;
     for (y, values) in columns.iter().enumerate() {
-        assert_eq!(&column(grid.as_ref(), y), values);
+        assert_eq!(&column(&grid, y), values);
         for _ in 0..500 {
-            check_find(grid.as_ref(), values, &mut state, y);
+            check_find(&grid, values, &mut state, y);
         }
     }
 }

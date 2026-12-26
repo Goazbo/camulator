@@ -29,7 +29,7 @@ pub struct Report {
 }
 
 pub struct Simulated<'a> {
-    pub grid: &'a dyn VoxelGrid,
+    pub grid: &'a VoxelGrid,
     pub segments: &'a [Segment],
     pub analysis: &'a Analysis,
 }
@@ -64,8 +64,8 @@ impl Comparison {
     /// on each side unless the whole grid ends there.
     pub fn add(
         &mut self,
-        before: &dyn VoxelGrid,
-        after: &dyn VoxelGrid,
+        before: &VoxelGrid,
+        after: &VoxelGrid,
         layers: Range<usize>,
         before_segments: &[Segment],
         after_segments: &[Segment],
@@ -160,7 +160,7 @@ const EMPTY: u8 = 2;
 
 /// For each (y, z) of slice x: which kinds of voxel the 3 x 3 around it has,
 /// as SOLID and EMPTY bits. Outside the grid is empty.
-fn neighborhood(grid: &dyn VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u8]) {
+fn neighborhood(grid: &VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u8]) {
     let [_, ny, nz] = grid.dims();
     for y in 0..ny {
         for z in 0..nz {
@@ -188,7 +188,7 @@ fn neighborhood(grid: &dyn VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u
 
 /// The most differing voxels in the block around any differing one of the X
 /// layers `layers`.
-fn largest_cluster(a: &dyn VoxelGrid, b: &dyn VoxelGrid, layers: Range<usize>) -> u64 {
+fn largest_cluster(a: &VoxelGrid, b: &VoxelGrid, layers: Range<usize>) -> u64 {
     const WIDTH: usize = 2 * REACH + 1;
     let [nx, ny, nz] = a.dims();
     // The differences in the last WIDTH slices along X, 1 where they differ,

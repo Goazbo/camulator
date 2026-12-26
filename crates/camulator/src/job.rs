@@ -75,7 +75,7 @@ pub struct Simulation {
     pub segments: Vec<Segment>,
     /// The finished stock, for looking at: every voxel, or if those are too
     /// many, one of each block of n x n x n.
-    pub grid: Box<dyn VoxelGrid>,
+    pub grid: VoxelGrid,
     pub analysis: Analysis,
 }
 
@@ -193,7 +193,7 @@ impl Job {
         };
         let simulate = |loaded: Range<usize>, segments: &[Segment], progress: Stage| {
             let grid = create_layers(&self.stock, self.voxel, loaded)?;
-            sim::run(grid.as_ref(), segments, tools, self.analysis.workers, &progress)?;
+            sim::run(&grid, segments, tools, self.analysis.workers, &progress)?;
             Ok::<_, Error>(grid)
         };
 
@@ -208,17 +208,16 @@ impl Job {
                 None => None,
             };
             let grid = simulate(loaded.clone(), &segments, stage())?;
-            let grid = grid.as_ref();
-            tally.add(grid, counted.clone(), &segments, tools, &self.analysis, &stage())?;
+            tally.add(&grid, counted.clone(), &segments, tools, &self.analysis, &stage())?;
             if let Some((original, beside)) = beside {
-                comparison.add(beside.as_ref(), grid, counted, original, &segments)?;
+                comparison.add(&beside, &grid, counted, original, &segments)?;
             }
             // The first slab starts where the whole grid does.
             let view = match &mut view {
                 Some(view) => view,
-                None => view.insert(View::new(grid, layers, limits.view_voxels)?),
+                None => view.insert(View::new(&grid, layers, limits.view_voxels)?),
             };
-            view.copy(grid, loaded.start, slab);
+            view.copy(&grid, loaded.start, slab);
         }
         // There is at least one slab.
         let view = view.ok_or_else(|| error("the stock has no voxels".to_string()))?;
@@ -240,7 +239,7 @@ fn view_step(dims: [usize; 3], most: u64) -> usize {
 
 /// The grid kept for viewing, filled from one slab after the other.
 struct View {
-    grid: Box<dyn VoxelGrid>,
+    grid: VoxelGrid,
     /// It holds one of each block of `step` voxels a side.
     step: usize,
     /// Of the whole grid that is simulated: layers along X, and voxel size.
@@ -250,7 +249,7 @@ struct View {
 
 impl View {
     /// `first` is the slab at the start of the stock.
-    fn new(first: &dyn VoxelGrid, layers: usize, most: u64) -> Result<View> {
+    fn new(first: &VoxelGrid, layers: usize, most: u64) -> Result<View> {
         let [_, ny, nz] = first.dims();
         let dims = [layers, ny, nz];
         let (step, voxel) = (view_step(dims, most), first.size());
@@ -263,7 +262,7 @@ impl View {
 
     /// Takes the voxels in the layers `slab` of the whole grid from `grid`,
     /// whose layer 0 is layer `first` of the whole.
-    fn copy(&self, grid: &dyn VoxelGrid, first: usize, slab: Range<usize>) {
+    fn copy(&self, grid: &VoxelGrid, first: usize, slab: Range<usize>) {
         let [_, ny, nz] = grid.dims();
         let [vx, vy, vz] = self.grid.dims();
         // The voxel that stands for block i, as mesh::build picks it.

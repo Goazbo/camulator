@@ -333,22 +333,28 @@ Uses: geom, stock.
 pub const NEVER: u32 = 0;
 pub const MATERIAL: u32 = u32::MAX;
 
-/// Shared by all workers, so every method takes &self.
-/// Debug prints a summary, never the voxels.
-pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
-    fn size(&self) -> f64;
-    fn dims(&self) -> [usize; 3];
+/// One number per voxel, dense. Shared by all workers, so every method takes
+/// &self. Debug prints a summary, never the voxels.
+pub struct VoxelGrid;
+
+impl VoxelGrid {
+    pub fn size(&self) -> f64;
+    pub fn dims(&self) -> [usize; 3];
     /// Center of voxel 0,0,0 of the whole grid, in the stock frame.
-    fn origin(&self) -> Vec3;
+    pub fn origin(&self) -> Vec3;
     /// The X layer of the whole grid that x = 0 is here, more than 0 only in a
     /// slab. A voxel's center along X is origin + (first_layer + x) * size.
-    fn first_layer(&self) -> usize; // 0 unless overridden
+    pub fn first_layer(&self) -> usize;
     /// Panics when out of range, as does cut.
-    fn get(&self, x: usize, y: usize, z: usize) -> u32;
+    pub fn get(&self, x: usize, y: usize, z: usize) -> u32;
     /// Atomic minimum.
-    fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId);
-    /// Material just before this segment runs? True when the value is >= at.
-    fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool;
+    pub fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId);
+    /// `cut` every voxel of a run in a column along Z.
+    pub fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId);
+    /// The first z of the run, going up or down, where the voxel is material
+    /// just before segment `at` (its value is >= at) and `wanted` returns true.
+    /// `wanted` is only asked about such voxels.
+    pub fn find(&self, x: usize, y: usize, run: Range<usize>, at: SegmentId, downward: bool, wanted: &mut dyn FnMut(usize) -> bool) -> Option<usize>;
 }
 
 /// Of the whole grid. u64::MAX when it does not fit, or when the voxel size is
@@ -361,24 +367,24 @@ pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]>;
 /// `bytes`, but at least one layer each. Errors as dims.
 pub fn slabs(stock: &Stock, voxel: f64, bytes: u64) -> Result<Vec<Range<usize>>>;
 /// Returns an error, not a crash, when memory cannot be allocated.
-pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>>;
+pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid>;
 /// Only these X layers of the grid that create would give: its layer
 /// layers.start is layer 0 here. Its origin is that of the whole grid, so
 /// centers and values are the same numbers, to the last bit.
-pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<Box<dyn VoxelGrid>>;
+pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<VoxelGrid>;
 /// A grid of nothing but material, whatever the stock, to copy voxels into.
-pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<Box<dyn VoxelGrid>>;
+pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<VoxelGrid>;
 
 
 --- cut ---
 Uses: geom, tool, segment, voxel.
 
 /// Remove everything the segment sweeps through.
-pub fn cut(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape);
+pub fn cut(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape);
 
 /// Does the cutter, grown by `margin` mm, touch material that was present
 /// just before this segment? Only valid after the whole simulation.
-pub fn touches(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape, margin: f64) -> bool;
+pub fn touches(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape, margin: f64) -> bool;
 
 
 --- sim ---
@@ -395,7 +401,7 @@ pub trait Progress: Sync {
 /// Runs every segment, in any order, on `workers` threads. The grid is
 /// the same for any worker count. Cancelling returns an error. A rapid whose
 /// tool is not in the map is skipped; a feed segment is an error.
-pub fn run(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, workers: usize, progress: &dyn Progress) -> Result<()>;
+pub fn run(grid: &VoxelGrid, segments: &[Segment], tools: &ToolMap, workers: usize, progress: &dyn Progress) -> Result<()>;
 
 
 --- analysis ---
@@ -444,7 +450,7 @@ impl Totals {
 }
 
 /// Every feed segment must have a cutter in `tools`, as sim::run checks.
-pub fn analyze(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<Analysis>;
+pub fn analyze(grid: &VoxelGrid, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<Analysis>;
 /// What analyze finds, gathered from the slabs of a grid one at a time.
 pub struct Tally;
 impl Tally {
@@ -452,7 +458,7 @@ impl Tally {
     /// Takes in the X layers `layers` of `grid`. Each layer of the whole grid
     /// must be added exactly once, though a grid may hold more than those.
     /// A segment already known to cut or touch is not checked again.
-    pub fn add(&mut self, grid: &dyn VoxelGrid, layers: Range<usize>, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<()>;
+    pub fn add(&mut self, grid: &VoxelGrid, layers: Range<usize>, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<()>;
     pub fn finish(self, segments: &[Segment], voxel_size: f64) -> Analysis;
 }
 /// Cutting segments only, weighted by time.
@@ -539,7 +545,7 @@ pub struct Report {
 }
 
 pub struct Simulated<'a> {
-    pub grid: &'a dyn VoxelGrid,
+    pub grid: &'a VoxelGrid,
     pub segments: &'a [Segment],
     pub analysis: &'a Analysis,
 }
@@ -555,7 +561,7 @@ pub struct Comparison;
 impl Comparison {
     /// Takes in the X layers `layers` of the two grids, which hold HALO more on
     /// each side unless the whole grid ends there. Errors as compare.
-    pub fn add(&mut self, before: &dyn VoxelGrid, after: &dyn VoxelGrid, layers: Range<usize>, before_segments: &[Segment], after_segments: &[Segment]) -> Result<()>;
+    pub fn add(&mut self, before: &VoxelGrid, after: &VoxelGrid, layers: Range<usize>, before_segments: &[Segment], after_segments: &[Segment]) -> Result<()>;
     pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report;
 }
 
@@ -586,7 +592,7 @@ pub struct Simulation {
     /// at most 100 million, else a grid of blocks of n x n x n of them, n as
     /// small as that allows. A block has the value of the voxel at index n/2
     /// in it (the last one, past the end), as mesh::build picks with a step.
-    pub grid: Box<dyn VoxelGrid>,
+    pub grid: VoxelGrid,
     pub analysis: Analysis,
 }
 
@@ -629,7 +635,7 @@ pub struct Mesh {
 }
 
 /// The stock just before segment `at`. `step` > 1 gives a coarser preview.
-pub fn build(grid: &dyn VoxelGrid, at: SegmentId, step: usize) -> Mesh;
+pub fn build(grid: &VoxelGrid, at: SegmentId, step: usize) -> Mesh;
 
 
 --- server (HTTP) ---

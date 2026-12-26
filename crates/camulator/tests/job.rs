@@ -141,7 +141,7 @@ fn saved_minutes(optimized: &Optimized) -> f64 {
 }
 
 /// Voxels that are material in one grid and not in the other.
-fn differences(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> usize {
+fn differences(a: &VoxelGrid, b: &VoxelGrid) -> usize {
     assert_eq!(a.dims(), b.dims());
     let [nx, ny, nz] = a.dims();
     let mut count = 0;
@@ -592,7 +592,7 @@ fn air_within_one_line_becomes_a_rapid() {
     assert!(matches!(edits[0].replacement, Replacement::Rapid), "{edits:?}");
     assert_eq!(line_fates(&before.program, &optimized.plan)[3], LineFate::Split);
     assert_passed(&optimized);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
     // 11 mm at 1200 instead of 600 mm/min.
     let saved = saved_minutes(&optimized);
     assert!((saved - 11.0 / 1200.0).abs() < 1e-6, "{saved}");
@@ -628,7 +628,7 @@ fn air_over_several_lines_is_relinked() {
     assert_eq!(fates[6..], [LineFate::Deleted; 5]);
     assert_passed(&optimized);
     assert!(optimized.report.minutes_after < optimized.report.minutes_before);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
 }
 
 #[test]
@@ -657,7 +657,7 @@ fn a_raster_loses_its_air_in_place_although_g0_is_crooked() {
     let edits = &optimized.plan.edits;
     assert!(edits.iter().all(|e| e.replacement == Replacement::Rapid), "{edits:?}");
     assert_passed(&optimized);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
     assert!(saved_minutes(&optimized) > 0.1, "{}", saved_minutes(&optimized));
     let gcode = &optimized.gcode;
     assert!(gcode.contains("G0 Y0\n") && gcode.contains("G0 Y3\n"), "{gcode}");
@@ -680,7 +680,7 @@ fn air_on_a_table_rotary_axis_is_removed() {
     let (before, optimized) = optimize(&job);
     assert!(!optimized.plan.edits.is_empty());
     assert_passed(&optimized);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
     // The two turning moves take 1/60 min each. Turning 180 degrees as G0
     // takes 0.005 min.
     assert!(saved_minutes(&optimized) > 0.02, "{}", saved_minutes(&optimized));
@@ -693,7 +693,7 @@ fn air_is_removed_after_g92() {
     let (before, optimized) = optimize(&job);
     assert_eq!(optimized.plan.edits.len(), 1);
     assert_passed(&optimized);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
     // The rapid ends at the true X-4, written with the shift.
     assert!(optimized.gcode.contains("G0 X11\n"), "{}", optimized.gcode);
 }
@@ -721,7 +721,7 @@ fn air_is_removed_after_a_tool_change() {
         assert_eq!(*fate, expected, "line {line}");
     }
     assert_passed(&optimized);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
 }
 
 // save_gcode
@@ -912,7 +912,7 @@ fn slab_jobs() -> Vec<(&'static str, Job)> {
     vec![("3 axis", flat_job(THREE_AXIS)), ("A turning", round(A_TURNING)), ("indexed", round(INDEXED))]
 }
 
-fn assert_same_grid(a: &dyn VoxelGrid, b: &dyn VoxelGrid, what: &str) {
+fn assert_same_grid(a: &VoxelGrid, b: &VoxelGrid, what: &str) {
     assert_eq!((a.size(), a.dims(), a.origin()), (b.size(), b.dims(), b.origin()), "{what}");
     let [nx, ny, nz] = a.dims();
     for x in 0..nx {
@@ -931,7 +931,7 @@ fn many_slabs_give_what_one_gives() {
         assert!(volume(&one) > 0.0, "{what}");
         let many = job.simulate_within(&TINY, &Watch::default()).unwrap();
         assert_eq!(many.analysis, one.analysis, "{what}");
-        assert_same_grid(many.grid.as_ref(), one.grid.as_ref(), what);
+        assert_same_grid(&many.grid, &one.grid, what);
 
         let want = job.optimize(&one, &Watch::default()).unwrap();
         let got = job.optimize_within(&TINY, &many, &Watch::default()).unwrap();
@@ -939,7 +939,7 @@ fn many_slabs_give_what_one_gives() {
         assert_eq!(got.gcode, want.gcode, "{what}");
         assert_eq!(got.report, want.report, "{what}");
         assert_eq!(got.simulation.analysis, want.simulation.analysis, "{what}");
-        assert_same_grid(got.simulation.grid.as_ref(), want.simulation.grid.as_ref(), what);
+        assert_same_grid(&got.simulation.grid, &want.simulation.grid, what);
     }
 }
 
@@ -957,8 +957,8 @@ fn a_view_of_too_many_voxels_holds_every_nth_one() {
                 assert_eq!(view.dims(), dims, "{what}");
                 assert_eq!(view.size(), n as f64 * full.size(), "{what}");
                 for i in 0..3 {
-                    let corner = |g: &dyn VoxelGrid| g.origin()[i] - g.size() / 2.0;
-                    assert!((corner(view.as_ref()) - corner(full.as_ref())).abs() < EPS);
+                    let corner = |g: &VoxelGrid| g.origin()[i] - g.size() / 2.0;
+                    assert!((corner(&view) - corner(&full)).abs() < EPS);
                 }
                 let sample = |i: usize, d: usize| (i * n + n / 2).min(d - 1);
                 for x in 0..dims[0] {

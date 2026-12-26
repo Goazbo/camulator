@@ -71,7 +71,7 @@ impl Totals {
 /// Every feed segment must have a cutter in `tools`, as `sim::run` checks:
 /// panics otherwise.
 pub fn analyze(
-    grid: &dyn VoxelGrid,
+    grid: &VoxelGrid,
     segments: &[Segment],
     tools: &ToolMap,
     settings: &Settings,
@@ -103,7 +103,7 @@ impl Tally {
     /// must be added exactly once, though a grid may hold more than those.
     pub fn add(
         &mut self,
-        grid: &dyn VoxelGrid,
+        grid: &VoxelGrid,
         layers: Range<usize>,
         segments: &[Segment],
         tools: &ToolMap,
@@ -225,7 +225,7 @@ fn cutting_feeds<'a>(
 /// segment was the first to cut, in one pass over them. Incomplete when
 /// cancelled.
 fn count_owned(
-    grid: &dyn VoxelGrid,
+    grid: &VoxelGrid,
     layers: Range<usize>,
     owned: &[AtomicU64],
     workers: usize,
