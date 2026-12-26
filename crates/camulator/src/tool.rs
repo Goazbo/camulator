@@ -148,10 +148,6 @@ impl ToolLibrary {
         replace_file(path, text.as_bytes()).map_err(|e| file_error("save", path, e))
     }
 
-    pub fn get(&self, id: &str) -> Option<&Tool> {
-        self.tools.iter().find(|tool| tool.id == id)
-    }
-
     fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
         for tool in &self.tools {

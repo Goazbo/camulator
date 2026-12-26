@@ -68,7 +68,6 @@ impl ToolLibrary {
     /// Duplicate ids and invalid shapes are errors.
     pub fn load(path: &std::path::Path) -> Result<ToolLibrary>;
     pub fn save(&self, path: &std::path::Path) -> Result<()>;
-    pub fn get(&self, id: &str) -> Option<&Tool>;
 }
 
 
@@ -151,10 +150,6 @@ pub struct Machine {
     pub decimals: u8,
     pub dialect: Dialect,
 }
-
-/// Every .json file in a directory, sorted by name. A bad file is an error that
-/// names the file. Nothing about a specific machine is in the code.
-pub fn load_profiles(dir: &std::path::Path) -> Result<Vec<Machine>>;
 
 impl Machine {
     /// Validates. Unknown fields are errors, to catch typing mistakes.
@@ -357,9 +352,6 @@ impl VoxelGrid {
     pub fn find(&self, x: usize, y: usize, run: Range<usize>, at: SegmentId, downward: bool, wanted: &mut dyn FnMut(usize) -> bool) -> Option<usize>;
 }
 
-/// Of the whole grid. u64::MAX when it does not fit, or when the voxel size is
-/// unusable.
-pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64;
 /// The voxels along each side of the whole grid. An error when the stock or
 /// voxel size is unusable, or there are more than 2^40 voxels.
 pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]>;

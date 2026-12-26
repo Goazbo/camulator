@@ -56,24 +56,6 @@ pub struct Machine {
     pub dialect: Dialect,
 }
 
-/// Every .json file in a directory, sorted by name. A bad file is an error that
-/// names the file. Nothing about a specific machine is in the code.
-pub fn load_profiles(dir: &Path) -> Result<Vec<Machine>> {
-    let cannot_list = |e: std::io::Error| Error {
-        message: format!("cannot read machine directory {}: {e}", dir.display()),
-        line: None,
-    };
-    let mut profiles = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(cannot_list)? {
-        let path = entry.map_err(cannot_list)?.path();
-        if path.extension().map_or(false, |extension| extension == "json") {
-            profiles.push(Machine::load(&path)?);
-        }
-    }
-    profiles.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(profiles)
-}
-
 impl Machine {
     /// Validates. Unknown fields are errors, to catch typing mistakes.
     pub fn load(path: &Path) -> Result<Machine> {

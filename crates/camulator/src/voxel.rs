@@ -26,13 +26,6 @@ pub struct VoxelGrid {
     bounds: Vec<AtomicU32>,
 }
 
-/// u64::MAX when it does not fit, or when the voxel size is unusable.
-pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
-    dims_for(stock, voxel)
-        .and_then(|[x, y, z]| x.checked_mul(y)?.checked_mul(z)?.checked_mul(BYTES_PER_VOXEL))
-        .unwrap_or(u64::MAX)
-}
-
 /// Returns an error, not a crash, when memory cannot be allocated.
 pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid> {
     create_layers(stock, voxel, 0..dims(stock, voxel)?[0])
@@ -45,13 +38,22 @@ pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
     if !(voxel > 0.0 && voxel.is_finite()) {
         return fail(format!("voxel size must be more than zero, not {voxel}"));
     }
-    let count = |[x, y, z]: [u64; 3]| x.checked_mul(y)?.checked_mul(z);
+    let bounds = stock.bounds();
+    let dims = [0, 1, 2].map(|i| {
+        let exact = (bounds.max[i] - bounds.min[i]) / voxel;
+        // 2.1 / 0.7 is slightly more than 3, and must not become 4.
+        let nearest = exact.round();
+        let count = if (exact - nearest).abs() <= exact * 1e-12 { nearest } else { exact.ceil() };
+        // Saturates, so what does not fit is too many below.
+        (count as u64).max(1)
+    });
+    let count = dims.iter().try_fold(1u64, |count, &n| count.checked_mul(n));
     let countable = |n| n <= MAX_VOXELS && usize::try_from(n).is_ok();
-    match dims_for(stock, voxel).filter(|&d| count(d).map_or(false, countable)) {
-        // No dimension is larger than the count, which fits.
-        Some(dims) => Ok(dims.map(|n| n as usize)),
-        None => fail(format!("{voxel} mm voxels are too many to simulate; use a larger voxel size")),
+    if !count.map_or(false, countable) {
+        return fail(format!("{voxel} mm voxels are too many to simulate; use a larger voxel size"));
     }
+    // No dimension is larger than the count, which fits.
+    Ok(dims.map(|n| n as usize))
 }
 
 /// The layers along X, in order, cut into slabs whose voxels take at most
@@ -280,27 +282,6 @@ fn in_order<I: DoubleEndedIterator>(
 
 fn fail<T>(message: String) -> Result<T> {
     Err(Error { message, line: None })
-}
-
-/// Voxels along each side of the stock's bounding box. None when the stock or
-/// voxel size is unusable, or a count does not fit.
-fn dims_for(stock: &Stock, voxel: f64) -> Option<[u64; 3]> {
-    if stock.validate().is_err() || !(voxel > 0.0 && voxel.is_finite()) {
-        return None;
-    }
-    let bounds = stock.bounds();
-    let mut dims = [0; 3];
-    for (i, dim) in dims.iter_mut().enumerate() {
-        let exact = (bounds.max[i] - bounds.min[i]) / voxel;
-        // 2.1 / 0.7 is slightly more than 3, and must not become 4.
-        let nearest = exact.round();
-        let count = if (exact - nearest).abs() <= exact * 1e-12 { nearest } else { exact.ceil() };
-        if !(count < u64::MAX as f64) {
-            return None;
-        }
-        *dim = (count as u64).max(1);
-    }
-    Some(dims)
 }
 
 /// Bytes that can be allocated without swapping, where the system tells us.

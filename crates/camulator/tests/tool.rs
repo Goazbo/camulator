@@ -438,18 +438,6 @@ fn saving_into_a_missing_directory_is_an_error() {
 }
 
 #[test]
-fn get_finds_a_tool_by_id() {
-    let library = library();
-    assert_eq!(library.get("v").map(|t| &t.shape), Some(&blunt_v()));
-}
-
-#[test]
-fn get_of_an_unknown_id_is_none() {
-    assert!(library().get("v cutter").is_none());
-    assert!(ToolLibrary::default().get("v").is_none());
-}
-
-#[test]
 fn loading_duplicate_ids_or_an_invalid_shape_is_an_error() {
     let dir = TempDir::new();
     let path = dir.0.join("tools");

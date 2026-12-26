@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use camulator::geom::{Axes, Vec3};
-use camulator::machine::{load_profiles, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::stock::{Stock, StockShape, ZZero};
 
 const EPS: f64 = 1e-9;
@@ -352,7 +352,11 @@ fn temp_dir(test: &str) -> std::path::PathBuf {
 
 #[test]
 fn every_shipped_machine_file_loads_and_says_where_its_numbers_come_from() {
-    let profiles = load_profiles(&shipped()).unwrap();
+    let files = std::fs::read_dir(shipped()).unwrap().map(|entry| entry.unwrap().path());
+    let profiles: Vec<Machine> = files
+        .filter(|path| path.extension().map_or(false, |extension| extension == "json"))
+        .map(|path| Machine::load(&path).unwrap())
+        .collect();
     assert!(!profiles.is_empty());
     for p in &profiles {
         assert!(p.validate().is_ok(), "{p:?}");
@@ -372,18 +376,6 @@ fn a_machine_file_survives_a_round_trip() {
 }
 
 #[test]
-fn profiles_are_sorted_by_name_and_other_files_are_ignored() {
-    let dir = temp_dir("sorted");
-    for (file, name) in [("1.json", "b"), ("2.json", "a")] {
-        Machine { name: name.to_string(), ..machine(None) }.save(&dir.join(file)).unwrap();
-    }
-    std::fs::write(dir.join("readme.txt"), "not a machine").unwrap();
-    let names: Vec<String> = load_profiles(&dir).unwrap().into_iter().map(|m| m.name).collect();
-    assert_eq!(names, ["a", "b"]);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn a_bad_machine_file_is_an_error_that_names_the_file() {
     let dir = temp_dir("bad");
     let good = serde_json::to_value(machine(None)).unwrap();
@@ -393,12 +385,10 @@ fn a_bad_machine_file_is_an_error_that_names_the_file() {
     invalid["max_rate"][0] = 0.0.into();
     for text in ["{".to_string(), misspelled.to_string(), invalid.to_string()] {
         std::fs::write(dir.join("broken.json"), &text).unwrap();
-        let error = load_profiles(&dir).unwrap_err();
-        assert!(error.message.contains("broken.json"), "{error}");
-        assert!(Machine::load(&dir.join("broken.json")).is_err(), "{text}");
+        let error = Machine::load(&dir.join("broken.json")).unwrap_err();
+        assert!(error.message.contains("broken.json"), "{text}: {error}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(load_profiles(&dir).is_err(), "missing directory");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 use camulator::geom::{SegmentId, Vec3};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::voxel::{
-    blank, create, create_layers, dims, estimate_bytes, slabs, VoxelGrid, MATERIAL, NEVER,
+    blank, create, create_layers, dims, slabs, VoxelGrid, MATERIAL, NEVER,
 };
 
 const EPS: f64 = 1e-9;
@@ -212,33 +212,28 @@ fn debug_output_is_a_short_summary() {
     assert!(pretty.len() < 1000, "{} bytes", pretty.len());
 }
 
-// estimate_bytes
+// dims
 
 #[test]
-fn estimate_is_4_bytes_per_voxel() {
-    // 10 * 6 * 4 * 4
-    assert_eq!(estimate_bytes(&boxed(10.0, 6.0, 4.0), 1.0), 960);
-    // 1000 * 500 * 200 * 4, without allocating anything
-    assert_eq!(estimate_bytes(&boxed(100.0, 50.0, 20.0), 0.1), 400_000_000);
+fn dims_count_the_voxels_without_allocating_them() {
+    assert_eq!(dims(&boxed(10.0, 6.0, 4.0), 1.0).unwrap(), [10, 6, 4]);
+    assert_eq!(dims(&boxed(100.0, 50.0, 20.0), 0.1).unwrap(), [1000, 500, 200]);
 }
 
 #[test]
-fn estimate_counts_the_rounded_up_grid() {
-    // 4 * 2 * 2 * 4
-    assert_eq!(estimate_bytes(&boxed(10.0, 6.0, 4.0), 3.0), 64);
+fn dims_are_rounded_up() {
+    assert_eq!(dims(&boxed(10.0, 6.0, 4.0), 3.0).unwrap(), [4, 2, 2]);
 }
 
 #[test]
-fn estimate_of_a_cylinder_covers_its_bounding_box() {
-    // 10 * 10 * 10 * 4
-    assert_eq!(estimate_bytes(&cylinder(), 1.0), 4000);
+fn dims_of_a_cylinder_cover_its_bounding_box() {
+    assert_eq!(dims(&cylinder(), 1.0).unwrap(), [10, 10, 10]);
 }
 
 #[test]
-fn estimate_saturates_instead_of_overflowing() {
-    // 1e7 voxels a side: 4e21 bytes, more than u64 holds.
-    assert_eq!(estimate_bytes(&boxed(1e7, 1e7, 1e7), 1.0), u64::MAX);
-    assert_eq!(estimate_bytes(&boxed(1e300, 1e300, 1e300), 1e-300), u64::MAX);
+fn more_voxels_than_a_number_holds_is_an_error() {
+    assert!(dims(&boxed(1e7, 1e7, 1e7), 1.0).is_err());
+    assert!(dims(&boxed(1e300, 1e300, 1e300), 1e-300).is_err());
 }
 
 // create failures
@@ -305,13 +300,13 @@ fn create_of_a_grid_larger_than_available_memory_is_an_error() {
 fn a_whole_number_of_voxels_is_not_rounded_up_by_float_error() {
     // 2.1 / 0.7 = 3.0000000000000004 in f64
     assert_eq!(grid(&boxed(2.1, 2.1, 2.1), 0.7).dims(), [3, 3, 3]);
-    assert_eq!(estimate_bytes(&boxed(2.1, 2.1, 2.1), 0.7), 108);
+    assert_eq!(dims(&boxed(2.1, 2.1, 2.1), 0.7).unwrap(), [3, 3, 3]);
 }
 
 #[test]
-fn estimate_for_an_unusable_voxel_size_is_the_maximum() {
+fn dims_for_an_unusable_voxel_size_are_an_error() {
     for voxel in [0.0, -1.0, f64::NAN] {
-        assert_eq!(estimate_bytes(&boxed(10.0, 6.0, 4.0), voxel), u64::MAX, "voxel {voxel}");
+        assert!(dims(&boxed(10.0, 6.0, 4.0), voxel).is_err(), "voxel {voxel}");
     }
 }
 
