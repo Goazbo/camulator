@@ -81,7 +81,9 @@ class Tools:
 
     def canon(self, program, job, name):
         lc = os.path.join(self.prefix, "lcnc", "usr")
-        env = dict(os.environ, PYTHONHOME=lc,
+        # rs274 keeps the tool table in $HOME/.tool.mmap, which runs side by side
+        # would overwrite for each other.
+        env = dict(os.environ, PYTHONHOME=lc, HOME=self.out,
                    LD_LIBRARY_PATH=f"{lc}/lib:{lc}/lib/x86_64-linux-gnu")
         with open(program) as f:
             text = f.read()
