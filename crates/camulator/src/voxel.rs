@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::geom::{Error, Result, SegmentId, Vec3};
+use crate::geom::{positive, Error, Result, SegmentId, Vec3};
 use crate::stock::Stock;
 
 pub const NEVER: u32 = 0;
@@ -35,9 +35,7 @@ pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid> {
 /// voxel size is unusable, or there are too many voxels to ever simulate.
 pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
     stock.validate()?;
-    if !(voxel > 0.0 && voxel.is_finite()) {
-        return Err(Error::new(format!("voxel size must be more than zero, not {voxel}")));
-    }
+    positive("voxel size", voxel)?;
     let bounds = stock.bounds();
     let dims = [0, 1, 2].map(|i| {
         let exact = (bounds.max[i] - bounds.min[i]) / voxel;

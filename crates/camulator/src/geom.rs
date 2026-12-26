@@ -1,4 +1,4 @@
-//! Vectors, axis values, tool poses, ids.
+//! Vectors, axis values, tool poses, ids, errors and checks of settings.
 
 pub type Vec3 = [f64; 3];
 /// X Y Z A, absolute, in program coordinates.
@@ -53,3 +53,19 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+pub(crate) fn positive(what: &str, value: f64) -> Result<()> {
+    if value > 0.0 && value.is_finite() {
+        Ok(())
+    } else {
+        Err(Error::new(format!("{what} must be more than zero, not {value}")))
+    }
+}
+
+pub(crate) fn zero_or_more(what: &str, value: f64) -> Result<()> {
+    if value >= 0.0 && value.is_finite() {
+        Ok(())
+    } else {
+        Err(Error::new(format!("{what} must be zero or more, not {value}")))
+    }
+}

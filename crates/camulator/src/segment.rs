@@ -1,7 +1,7 @@
 //! Program -> segments of about 1 mm, each with its poses.
 
 use crate::gcode::{Motion, Move, Program};
-use crate::geom::{Axes, Error, LineId, MoveId, Pose, Result, SegmentId, Vec3};
+use crate::geom::{positive, Axes, Error, LineId, MoveId, Pose, Result, SegmentId, Vec3};
 use crate::machine::Machine;
 use crate::stock::Stock;
 
@@ -33,10 +33,7 @@ pub struct Segment {
 
 /// Each move is split into equal sections no longer than `granularity`.
 pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f64) -> Result<Vec<Segment>> {
-    if !(granularity > 0.0 && granularity.is_finite()) {
-        let message = format!("segment length must be more than zero, not {granularity}");
-        return Err(Error::new(message));
-    }
+    positive("segment length", granularity)?;
     if machine.rotary.is_none() {
         if let Some(line) = program.first_a_word() {
             return Err(Error::at(line, "the machine has no A axis"));

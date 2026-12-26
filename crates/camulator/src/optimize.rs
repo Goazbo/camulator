@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{plane_axes, Motion, Move, Program};
-use crate::geom::{Axes, Error, LineId, MoveId, Result};
+use crate::geom::{zero_or_more, Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::segment::Segment;
 use crate::stock::Stock;
@@ -333,9 +333,7 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
         ("plunge feed", settings.plunge_feed),
     ];
     for (name, value) in values {
-        if !(value.is_finite() && value >= 0.0) {
-            return Err(Error::new(format!("the {name} must be zero or more, not {value}")));
-        }
+        zero_or_more(&format!("the {name}"), value)?;
     }
     if settings.plunge_feed == 0.0 {
         return Err(Error::new("the plunge feed must be more than zero"));

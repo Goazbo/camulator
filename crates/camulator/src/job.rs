@@ -10,7 +10,7 @@ use crate::analysis::{Analysis, Settings};
 use crate::emit::emit;
 use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::Program;
-use crate::geom::{Axes, Error, Result};
+use crate::geom::{zero_or_more, Axes, Error, Result};
 use crate::machine::Machine;
 use crate::optimize::{plan, OptimizeSettings, Plan};
 use crate::segment::Segment;
@@ -126,10 +126,7 @@ impl Job {
         if !self.start.iter().all(|v| v.is_finite()) {
             return Err(Error::new(format!("start position must be numbers, not {:?}", self.start)));
         }
-        let margin = self.analysis.air_margin;
-        if !(margin >= 0.0 && margin.is_finite()) {
-            return Err(Error::new(format!("air margin must be zero or more, not {margin}")));
-        }
+        zero_or_more("air margin", self.analysis.air_margin)?;
         Ok(self.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect())
     }
 }

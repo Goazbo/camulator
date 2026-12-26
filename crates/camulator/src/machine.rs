@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{file_error, read_json, write_json};
-use crate::geom::{Axes, Error, Pose, Result};
+use crate::geom::{positive, zero_or_more, Axes, Error, Pose, Result};
 use crate::stock::Stock;
 
 /// Where a controller's gcode differs from the usual.
@@ -82,13 +82,8 @@ impl Machine {
             a.feed_rule.validate()?;
         }
         for index in self.axes() {
-            let rate = self.max_rate[index];
-            if !(rate > 0.0 && rate.is_finite()) {
-                let letter = ['X', 'Y', 'Z', 'A'][index];
-                return Err(Error::new(
-                    format!("speed limit of axis {letter} must be more than zero, not {rate}"),
-                ));
-            }
+            let letter = ['X', 'Y', 'Z', 'A'][index];
+            positive(&format!("speed limit of axis {letter}"), self.max_rate[index])?;
         }
         if self.dialect.max_line_length == Some(0) {
             return Err(Error::new("maximum line length must be more than zero"));
@@ -176,11 +171,7 @@ impl FeedRule {
         let numbers =
             [("extra", extra), ("min_radius", min_radius), ("rotary_only_max", rotary_only_max)];
         for (name, value) in numbers {
-            if !(value >= 0.0 && value.is_finite()) {
-                return Err(Error::new(
-                    format!("feed rule {name} must be zero or more, not {value}"),
-                ));
-            }
+            zero_or_more(&format!("feed rule {name}"), value)?;
         }
         if extra == 0.0 && min_radius == 0.0 {
             return Err(Error::new("feed rule extra and min_radius cannot both be zero"));

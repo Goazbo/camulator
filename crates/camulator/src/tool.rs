@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{read_json, write_json};
-use crate::geom::{Error, Result};
+use crate::geom::{positive, zero_or_more, Error, Result};
 
 /// Angles are the full included angle, in degrees.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,11 +41,7 @@ impl CutterShape {
             CutterShape::V { angle, tip_diameter, diameter } => {
                 included_angle(angle)?;
                 positive("diameter", diameter)?;
-                if !(tip_diameter >= 0.0 && tip_diameter.is_finite()) {
-                    return Err(Error::new(
-                        format!("tip diameter must be zero or more, not {tip_diameter}"),
-                    ));
-                }
+                zero_or_more("tip diameter", tip_diameter)?;
                 tip_fits("tip diameter", tip_diameter, diameter)
             }
             CutterShape::TaperedBall { angle, tip_radius, diameter } => {
@@ -162,14 +158,6 @@ impl ToolLibrary {
     }
 }
 
-fn positive(what: &str, value: f64) -> Result<()> {
-    if value > 0.0 && value.is_finite() {
-        Ok(())
-    } else {
-        Err(Error::new(format!("{what} must be more than zero, not {value}")))
-    }
-}
-
 fn included_angle(angle: f64) -> Result<()> {
     if angle > 0.0 && angle < 180.0 {
         Ok(())
@@ -187,7 +175,7 @@ fn tip_fits(what: &str, width: f64, diameter: f64) -> Result<()> {
 }
 
 /// Radians between the axis and the flank.
-fn half_angle(included_degrees: f64) -> f64 {
+pub(crate) fn half_angle(included_degrees: f64) -> f64 {
     (included_degrees / 2.0).to_radians()
 }
 
@@ -197,7 +185,7 @@ fn sphere_radius_at(radius: f64, height: f64) -> f64 {
 }
 
 /// (radial, height) where the flank of a tapered ball leaves the tip sphere.
-fn tangent_point(angle: f64, tip_radius: f64) -> (f64, f64) {
+pub(crate) fn tangent_point(angle: f64, tip_radius: f64) -> (f64, f64) {
     let (sin, cos) = half_angle(angle).sin_cos();
     (tip_radius * cos, tip_radius * (1.0 - sin))
 }

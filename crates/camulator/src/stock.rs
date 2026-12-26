@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::geom::{Aabb, Error, Result, Vec3};
+use crate::geom::{positive, Aabb, Error, Result, Vec3};
 
 /// Stock frame: X along the length from 0. For both shapes, Y=0 Z=0 is the
 /// center of the cross-section.
@@ -40,9 +40,7 @@ impl Stock {
             }
         };
         for (what, size) in sizes {
-            if !(size > 0.0 && size.is_finite()) {
-                return Err(Error::new(format!("{what} must be more than zero, not {size}")));
-            }
+            positive(what, size)?;
         }
         for (what, value) in [("X zero", self.xy_zero[0]), ("Y zero", self.xy_zero[1])] {
             if !value.is_finite() {
