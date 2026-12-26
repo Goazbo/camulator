@@ -21,17 +21,16 @@ pub fn cut(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape) {
     let sweep = Sweep::new(grid, cutter, 0.0);
     sweep.parts(&segment.path, |pieces, upright| {
         sweep.columns(pieces, |x, y, mut run| {
-            // Reading is much cheaper than an atomic update, and most voxels
-            // have been cut by a neighboring segment already.
-            let open = |z: &usize| grid.get(x, y, *z) > segment.id;
             if !upright {
-                // One run, so only its ends are sought.
-                let inside = |z: &usize| open(z) && sweep.hit(pieces, x, y, *z);
-                let Some(first) = run.clone().find(inside) else { return false };
-                let last = (first + 1..run.end).rev().find(inside).unwrap_or(first);
-                run = first..last + 1;
+                // One run, so only the ends of what is left of it are sought.
+                let open = segment.id + 1;
+                let mut inside = |z| sweep.hit(pieces, x, y, z);
+                let first = grid.find(x, y, run.clone(), open, false, &mut inside);
+                let Some(first) = first else { return false };
+                let last = grid.find(x, y, first + 1..run.end, open, true, &mut inside);
+                run = first..last.unwrap_or(first) + 1;
             }
-            run.filter(open).for_each(|z| grid.cut(x, y, z, segment.id));
+            grid.cut_run(x, y, run, segment.id);
             false
         })
     });
@@ -46,13 +45,15 @@ pub fn touches(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape, ma
     let sweep = Sweep::new(grid, cutter, margin.max(0.0));
     sweep.parts(&segment.path, |pieces, upright| {
         sweep.columns(pieces, |x, y, run| {
-            let mut present = run.rev().filter(|&z| grid.present(x, y, z, segment.id));
+            let present = |wanted: &mut dyn FnMut(usize) -> bool| {
+                grid.find(x, y, run.clone(), segment.id, true, wanted)
+            };
             if upright {
                 // What is swept reaches up without end, so the highest
                 // material is inside if any material is.
-                present.next().map_or(false, |z| sweep.hit(pieces, x, y, z))
+                present(&mut |_| true).map_or(false, |z| sweep.hit(pieces, x, y, z))
             } else {
-                present.any(|z| sweep.hit(pieces, x, y, z))
+                present(&mut |z| sweep.hit(pieces, x, y, z)).is_some()
             }
         })
     })

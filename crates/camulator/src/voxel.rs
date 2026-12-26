@@ -27,6 +27,30 @@ pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId);
     /// Material just before this segment runs? True when the value is >= at.
     fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool;
+
+    /// `cut` every voxel of a run in a column along Z.
+    fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId) {
+        for z in run {
+            if self.present(x, y, z, by + 1) {
+                self.cut(x, y, z, by);
+            }
+        }
+    }
+
+    /// The first z of the run, going up or down, where the voxel is `present`
+    /// just before segment `at` and `wanted` returns true. `wanted` is only
+    /// asked about present voxels.
+    fn find(
+        &self,
+        x: usize,
+        y: usize,
+        run: Range<usize>,
+        at: SegmentId,
+        downward: bool,
+        wanted: &mut dyn FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        in_order(run, downward).find(|&z| self.present(x, y, z, at) && wanted(z))
+    }
 }
 
 /// u64::MAX when it does not fit, or when the voxel size is unusable.
@@ -89,6 +113,9 @@ const MAX_VOXELS: u64 = 1 << 40;
 
 pub(crate) const BYTES_PER_VOXEL: u64 = std::mem::size_of::<AtomicU32>() as u64;
 
+/// Voxels of a column that share a bound: as many as fill a cache line.
+const STRETCH: usize = 16;
+
 /// One number per voxel. Z runs fastest, then Y, then X.
 struct DenseGrid {
     size: f64,
@@ -97,6 +124,20 @@ struct DenseGrid {
     origin: Vec3,
     first_layer: usize,
     voxels: Vec<AtomicU32>,
+    /// For every stretch of every column a number that none of its voxels
+    /// exceeds, so that what has been cut away is not read again. Values only
+    /// ever decrease: the highest value seen in a stretch stays such a number,
+    /// whatever other threads do, and even if stored over a lower one.
+    bounds: Vec<AtomicU32>,
+}
+
+/// The part of a run in a column that lies in one stretch.
+struct Stretch<'a> {
+    bound: &'a AtomicU32,
+    first: usize,
+    voxels: &'a [AtomicU32],
+    /// All of the stretch, so the highest value in it may become the bound.
+    whole: bool,
 }
 
 impl DenseGrid {
@@ -117,7 +158,12 @@ impl DenseGrid {
         let mut voxels = Vec::new();
         voxels.try_reserve_exact(count).map_err(|_| too_large())?;
         voxels.resize_with(count, || AtomicU32::new(MATERIAL));
-        Ok(DenseGrid { size, dims, origin, first_layer: 0, voxels })
+        // Little beside the voxels: one for every STRETCH of them.
+        let stretches = dims[0] * dims[1] * dims[2].div_ceil(STRETCH);
+        let mut bounds = Vec::new();
+        bounds.try_reserve_exact(stretches).map_err(|_| too_large())?;
+        bounds.resize_with(stretches, || AtomicU32::new(MATERIAL));
+        Ok(DenseGrid { size, dims, origin, first_layer: 0, voxels, bounds })
     }
 
     #[inline]
@@ -126,6 +172,25 @@ impl DenseGrid {
         // The flat index alone would accept a Y or Z that is too large.
         assert!(x < nx && y < ny && z < nz, "voxel ({x}, {y}, {z}) is outside {:?}", self.dims);
         (x * ny + y) * nz + z
+    }
+
+    fn stretches(
+        &self,
+        x: usize,
+        y: usize,
+        run: Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = Stretch<'_>> {
+        let nz = self.dims[2];
+        let start = self.index(x, y, 0);
+        let column = &self.voxels[start..][..nz];
+        let count = nz.div_ceil(STRETCH);
+        let bounds = &self.bounds[start / nz * count..][..count];
+        (run.start / STRETCH..run.end.div_ceil(STRETCH)).map(move |i| {
+            let all = i * STRETCH..nz.min((i + 1) * STRETCH);
+            let part = run.start.max(all.start)..run.end.min(all.end);
+            let whole = part == all;
+            Stretch { bound: &bounds[i], first: part.start, voxels: &column[part], whole }
+        })
     }
 
     /// Mark the voxels whose center is not in the stock. Both shapes have the
@@ -183,6 +248,56 @@ impl VoxelGrid for DenseGrid {
     fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool {
         self.get(x, y, z) >= at
     }
+
+    fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId) {
+        for stretch in self.stretches(x, y, run) {
+            if stretch.bound.load(Ordering::Relaxed) <= by {
+                continue;
+            }
+            let mut highest = NEVER;
+            for voxel in stretch.voxels {
+                // Reading is much cheaper than an atomic update, and most
+                // voxels have been cut by a neighboring segment already.
+                let mut value = voxel.load(Ordering::Relaxed);
+                if value > by {
+                    voxel.fetch_min(by, Ordering::Relaxed);
+                    value = by;
+                }
+                highest = highest.max(value);
+            }
+            if stretch.whole {
+                stretch.bound.store(highest, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn find(
+        &self,
+        x: usize,
+        y: usize,
+        run: Range<usize>,
+        at: SegmentId,
+        downward: bool,
+        wanted: &mut dyn FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        for stretch in in_order(self.stretches(x, y, run), downward) {
+            if stretch.bound.load(Ordering::Relaxed) < at {
+                continue;
+            }
+            let mut highest = NEVER;
+            for (i, voxel) in in_order(stretch.voxels.iter().enumerate(), downward) {
+                let value = voxel.load(Ordering::Relaxed);
+                if value >= at && wanted(stretch.first + i) {
+                    return Some(stretch.first + i);
+                }
+                highest = highest.max(value);
+            }
+            if stretch.whole {
+                stretch.bound.store(highest, Ordering::Relaxed);
+            }
+        }
+        None
+    }
 }
 
 impl std::fmt::Debug for DenseGrid {
@@ -194,6 +309,13 @@ impl std::fmt::Debug for DenseGrid {
             .field("first_layer", &self.first_layer)
             .finish()
     }
+}
+
+fn in_order<I: DoubleEndedIterator>(
+    mut items: I,
+    downward: bool,
+) -> impl Iterator<Item = I::Item> {
+    std::iter::from_fn(move || if downward { items.next_back() } else { items.next() })
 }
 
 fn fail<T>(message: String) -> Result<T> {

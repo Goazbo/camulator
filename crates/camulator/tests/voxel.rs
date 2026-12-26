@@ -1,4 +1,4 @@
-use camulator::geom::Vec3;
+use camulator::geom::{SegmentId, Vec3};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::voxel::{
     blank, create, create_layers, dims, estimate_bytes, slabs, VoxelGrid, MATERIAL, NEVER,
@@ -388,5 +388,99 @@ fn a_blank_grid_is_all_material() {
     assert_eq!((g.size(), g.dims(), g.origin()), (2.0, [3, 2, 1], [1.0, 2.0, 3.0]));
     for [x, y, z] in every_voxel(g.as_ref()) {
         assert_eq!(g.get(x, y, z), MATERIAL);
+    }
+}
+
+// runs in a column
+
+/// A run in one of a few columns, so that the runs overlap, and a segment id.
+fn random_run(state: &mut u64) -> (usize, std::ops::Range<usize>, SegmentId) {
+    let mut below = |n: usize| {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        (*state % n as u64) as usize
+    };
+    // 50 voxels, mostly to near the top, as under a tool.
+    let start = below(51);
+    let end = if below(2) == 0 { 50 } else { start + below(51 - start) };
+    (below(3), start..end, 1 + below(1000) as SegmentId)
+}
+
+/// The column through the middle of a cylinder starts and ends with NEVER.
+fn run_grid() -> Box<dyn VoxelGrid> {
+    grid(&cylinder(), 0.2)
+}
+
+fn column(grid: &dyn VoxelGrid, y: usize) -> Vec<u32> {
+    (0..50).map(|z| grid.get(0, y * 12, z)).collect()
+}
+
+/// `find` in both directions against a loop over `values`.
+#[track_caller]
+fn check_find(grid: &dyn VoxelGrid, values: &[u32], state: &mut u64, y: usize) {
+    let (_, run, at) = random_run(state);
+    for downward in [false, true] {
+        for unwanted in [1, 3] {
+            let wanted = |z: usize| z % unwanted == 0;
+            let mut expected = run.clone().filter(|&z| values[z] >= at && wanted(z));
+            let expected = if downward { expected.next_back() } else { expected.next() };
+            let got = grid.find(0, y * 12, run.clone(), at, downward, &mut |z| {
+                assert!(values[z] >= at, "asked about {z}, which is not present");
+                wanted(z)
+            });
+            assert_eq!(got, expected, "run {run:?} at {at}, downward {downward}");
+        }
+    }
+}
+
+#[test]
+fn cut_run_and_find_match_a_plain_loop() {
+    let grid = run_grid();
+    let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(grid.as_ref(), y)).collect();
+    assert!(columns[0].contains(&NEVER) && columns[2].contains(&MATERIAL));
+    let mut state = 1;
+    for i in 0..3000 {
+        let (y, run, by) = random_run(&mut state);
+        // Falling ids now and then cut again what is already cut.
+        let by = by + (3000 - i) / 2;
+        grid.cut_run(0, y * 12, run.clone(), by);
+        columns[y][run].iter_mut().for_each(|value| *value = (*value).min(by));
+        assert_eq!(column(grid.as_ref(), y), columns[y]);
+        check_find(grid.as_ref(), &columns[y], &mut state, y);
+    }
+}
+
+#[test]
+fn runs_cut_from_several_threads_leave_the_minimum() {
+    let grid = run_grid();
+    let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(grid.as_ref(), y)).collect();
+    let runs = |thread: u64| {
+        let mut state = thread + 1;
+        (0..2000u32).map(move |i| {
+            let (y, run, by) = random_run(&mut state);
+            (y, run, by + (2000 - i))
+        })
+    };
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let grid = grid.as_ref();
+            scope.spawn(move || {
+                for (y, run, by) in runs(thread) {
+                    grid.cut_run(0, y * 12, run.clone(), by);
+                    grid.find(0, y * 12, 0..50, by, thread % 2 == 0, &mut |_| false);
+                }
+            });
+        }
+    });
+    for (y, run, by) in (0..4).flat_map(runs) {
+        columns[y][run].iter_mut().for_each(|value| *value = (*value).min(by));
+    }
+    let mut state = 7;
+    for (y, values) in columns.iter().enumerate() {
+        assert_eq!(&column(grid.as_ref(), y), values);
+        for _ in 0..500 {
+            check_find(grid.as_ref(), values, &mut state, y);
+        }
     }
 }
