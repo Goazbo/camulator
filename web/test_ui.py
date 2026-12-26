@@ -125,10 +125,16 @@ class Browser:
         raise AssertionError(f"never true: {expression}\n{self.js('document.body.innerText')[:2000]}\n{self.errors}")
 
     def click(self, selector):
-        """A real click in the middle of the element."""
-        x, y = self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
-            e.scrollIntoView({{block: "nearest"}}); const r = e.getBoundingClientRect();
-            return [r.x + r.width / 2, r.y + r.height / 2]; }})()""")
+        """A real click in the middle of the element, once it stays in place."""
+        at = None
+        while True:
+            before, at = at, self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
+                e.scrollIntoView({{block: "nearest"}}); const r = e.getBoundingClientRect();
+                return [r.x + r.width / 2, r.y + r.height / 2]; }})()""")
+            if at == before:
+                break
+            time.sleep(0.1)
+        x, y = at
         for kind in ("mousePressed", "mouseReleased"):
             self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
 
@@ -181,6 +187,7 @@ def path(name):
 def flow(b, url, work, server_box):
     b.call("Page.navigate", url=url)
     status(b, "Ready")
+    b.wait("document.querySelector('#memory').textContent")  # the last thing to load
     assert disabled(b, "#simulate") and disabled(b, "#optimize") and disabled(b, "#save")
 
     # The library: two tools.
