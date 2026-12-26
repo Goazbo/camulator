@@ -1,6 +1,6 @@
 //! Air, contact, load, histogram.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -63,7 +63,7 @@ pub struct Totals {
 impl Totals {
     /// All four together.
     pub fn minutes(&self) -> f64 {
-        todo!()
+        self.cutting_minutes + self.contact_minutes + self.air_minutes + self.rapid_minutes
     }
 }
 
@@ -148,12 +148,25 @@ pub fn lines_in_range(analysis: &Analysis, segments: &[Segment], from: f64, to: 
 }
 
 pub fn totals(analysis: &Analysis, segments: &[Segment]) -> Totals {
-    todo!()
+    let mut totals = Totals::default();
+    for (segment, result) in segments.iter().zip(&analysis.results) {
+        totals.volume += result.volume;
+        let minutes = match result.class {
+            _ if segment.rapid => &mut totals.rapid_minutes,
+            Class::Cutting => &mut totals.cutting_minutes,
+            Class::Contact => &mut totals.contact_minutes,
+            Class::Air => &mut totals.air_minutes,
+        };
+        *minutes += segment.minutes;
+    }
+    totals
 }
 
 /// Lines whose G0 cuts material, ascending, each once.
 pub fn rapid_cut_lines(analysis: &Analysis, segments: &[Segment]) -> Vec<LineId> {
-    todo!()
+    // Segment ids start at 1.
+    let lines = analysis.rapid_cuts.iter().map(|&id| segments[id as usize - 1].line);
+    lines.collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// (load, segment) of the feed segments that cut.

@@ -1,6 +1,5 @@
 //! The command line program. See the "cli" section of interfaces.txt.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
@@ -9,8 +8,8 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use camulator::analysis::{histogram, Class};
-use camulator::geom::{Error, LineId};
+use camulator::analysis::{histogram, rapid_cut_lines, totals};
+use camulator::geom::LineId;
 use camulator::job::{save_gcode, Job, Optimized, Simulation};
 use camulator::optimize::Replacement;
 use camulator::sim::Progress;
@@ -115,7 +114,7 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
             let job = load(&input)?;
             check_not_an_input(&path, &input)?;
             let before = simulate(&job, err)?;
-            let lines = rapid_cut_lines(&before);
+            let lines = rapid_cut_lines(&before.analysis, &before.segments);
             if !lines.is_empty() {
                 let _ = writeln!(err, "warning: G0 cuts material in lines {}", list(&lines));
             }
@@ -158,19 +157,9 @@ fn check_not_an_input(out: &Path, input: &Input) -> Outcome {
 fn simulate(job: &Job, err: &mut dyn Write) -> Outcome<Simulation> {
     let simulation = with_progress("simulating", |p| job.simulate(p))?;
     for warning in &simulation.program.warnings {
-        // Error's display counts the line from 1.
-        let warning = Error { message: warning.message.clone(), line: warning.line };
         let _ = writeln!(err, "warning: {warning}");
     }
     Ok(simulation)
-}
-
-/// The lines, counted from 0, whose G0 cuts material.
-fn rapid_cut_lines(simulation: &Simulation) -> Vec<LineId> {
-    let ids = simulation.analysis.rapid_cuts.iter();
-    // Segment ids start at 1.
-    let lines: BTreeSet<_> = ids.map(|&id| simulation.segments[id as usize - 1].line).collect();
-    lines.into_iter().collect()
 }
 
 /// "4, 6" for the lines 3 and 5 counted from 0.
@@ -180,27 +169,14 @@ fn list(lines: &[LineId]) -> String {
 
 fn report_analysis(simulation: &Simulation, bins: bool, out: &mut dyn Write) -> Outcome {
     let Simulation { segments, analysis, .. } = simulation;
-    let (mut feed, mut rapid, mut volume) = ([0.0; 3], 0.0, 0.0);
-    for (segment, result) in segments.iter().zip(&analysis.results) {
-        volume += result.volume;
-        if segment.rapid {
-            rapid += segment.minutes;
-        } else {
-            let class = match result.class {
-                Class::Cutting => 0,
-                Class::Contact => 1,
-                Class::Air => 2,
-            };
-            feed[class] += segment.minutes;
-        }
-    }
-    writeln!(out, "total {:.2} min", feed.iter().sum::<f64>() + rapid)?;
-    for (name, minutes) in ["cutting", "contact", "air"].iter().zip(feed) {
-        writeln!(out, "{name} {minutes:.2} min")?;
-    }
-    writeln!(out, "G0 {rapid:.2} min")?;
-    writeln!(out, "removed {volume:.1} mm3")?;
-    let lines = rapid_cut_lines(simulation);
+    let totals = totals(analysis, segments);
+    writeln!(out, "total {:.2} min", totals.minutes())?;
+    writeln!(out, "cutting {:.2} min", totals.cutting_minutes)?;
+    writeln!(out, "contact {:.2} min", totals.contact_minutes)?;
+    writeln!(out, "air {:.2} min", totals.air_minutes)?;
+    writeln!(out, "G0 {:.2} min", totals.rapid_minutes)?;
+    writeln!(out, "removed {:.1} mm3", totals.volume)?;
+    let lines = rapid_cut_lines(analysis, segments);
     if !lines.is_empty() {
         writeln!(out, "G0 cuts material in lines {}", list(&lines))?;
     }
