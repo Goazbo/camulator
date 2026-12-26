@@ -9,7 +9,9 @@ const UP: Vec3 = [0.0, 0.0, 1.0];
 
 /// A table through the origin.
 fn table_a() -> RotaryAxis {
-    RotaryAxis { center: [0.0; 2], reversed: false }
+    // A turn counts as the circumference alone, at least that of radius 1.
+    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
 }
 
 fn machine(rotary: Option<RotaryAxis>) -> Machine {
@@ -19,7 +21,6 @@ fn machine(rotary: Option<RotaryAxis>) -> Machine {
         rotary,
         // XYZ in mm/min, A in degrees/min.
         max_rate: [1000.0, 1000.0, 500.0, 3600.0],
-        feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),
@@ -127,71 +128,52 @@ fn assert_minutes(m: &Machine, from: Axes, to: Axes, path_mm: f64, feed: Option<
     assert!((got - expected).abs() < EPS, "got {got}, expected {expected}");
 }
 
-fn with_rule(rule: FeedRule) -> Machine {
-    Machine { feed_rule: rule, ..machine(Some(table_a())) }
+fn with_rule(feed_rule: FeedRule) -> Machine {
+    machine(Some(RotaryAxis { feed_rule, ..table_a() }))
 }
 
-const RULES: [FeedRule; 2] = [FeedRule::XyzOnly, FeedRule::DegreesAsMm];
+/// With and without an A axis.
+fn both_machines() -> [Machine; 2] {
+    [machine(None), machine(Some(table_a()))]
+}
+
 const HOME: Axes = [0.0; 4];
 
 #[test]
 fn feed_time_of_a_linear_move_is_length_over_feed() {
-    for rule in RULES {
+    for m in both_machines() {
         let to = axes(100.0, 0.0, 0.0, 0.0);
-        assert_minutes(&with_rule(rule), HOME, to, 100.0, Some(200.0), 0.5);
-    }
-}
-
-#[test]
-fn xyz_only_feed_ignores_degrees() {
-    // 30 / 100
-    let to = axes(30.0, 0.0, 0.0, 40.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, 30.0, Some(100.0), 0.3);
-}
-
-#[test]
-fn degrees_as_mm_counts_degrees_in_the_distance() {
-    // sqrt(30^2 + 40^2) / 100
-    let to = axes(30.0, 0.0, 0.0, 40.0);
-    assert_minutes(&with_rule(FeedRule::DegreesAsMm), HOME, to, 30.0, Some(100.0), 0.5);
-}
-
-#[test]
-fn rotary_only_feed_is_degrees_per_minute() {
-    for rule in RULES {
-        let to = axes(0.0, 0.0, 0.0, 360.0);
-        assert_minutes(&with_rule(rule), HOME, to, 0.0, Some(360.0), 1.0);
+        assert_minutes(&m, HOME, to, 100.0, Some(200.0), 0.5);
     }
 }
 
 #[test]
 fn arc_time_uses_the_path_length_not_the_chord() {
-    for rule in RULES {
+    for m in both_machines() {
         // Half circle of radius 5 between ends 10 apart.
         let to = axes(10.0, 0.0, 0.0, 0.0);
-        assert_minutes(&with_rule(rule), HOME, to, 5.0 * PI, Some(100.0), 5.0 * PI / 100.0);
+        assert_minutes(&m, HOME, to, 5.0 * PI, Some(100.0), 5.0 * PI / 100.0);
     }
 }
 
 #[test]
 fn full_circle_takes_time_although_its_ends_coincide() {
-    for rule in RULES {
-        assert_minutes(&with_rule(rule), HOME, HOME, 20.0 * PI, Some(100.0), PI / 5.0);
+    for m in both_machines() {
+        assert_minutes(&m, HOME, HOME, 20.0 * PI, Some(100.0), PI / 5.0);
     }
 }
 
 #[test]
 fn full_circle_with_rotation_is_not_a_rotary_only_move() {
     let to = axes(0.0, 0.0, 0.0, 40.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, 30.0, Some(100.0), 0.3);
-    assert_minutes(&with_rule(FeedRule::DegreesAsMm), HOME, to, 30.0, Some(100.0), 0.5);
+    assert_minutes(&machine(Some(table_a())), HOME, to, 30.0, Some(100.0), 0.3);
 }
 
 #[test]
 fn feed_time_is_limited_by_a_linear_axis() {
     // 100 mm at 1000 mm/min, not at F5000
     let to = axes(100.0, 0.0, 0.0, 0.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, 100.0, Some(5000.0), 0.1);
+    assert_minutes(&machine(Some(table_a())), HOME, to, 100.0, Some(5000.0), 0.1);
 }
 
 #[test]
@@ -199,7 +181,7 @@ fn feed_time_is_limited_by_the_slowest_axis_of_the_move() {
     // X needs 100/1000 = 0.1, Z needs 100/500 = 0.2
     let to = axes(100.0, 0.0, -100.0, 0.0);
     let path = 100.0 * 2.0_f64.sqrt();
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, path, Some(1e6), 0.2);
+    assert_minutes(&machine(Some(table_a())), HOME, to, path, Some(1e6), 0.2);
 }
 
 #[test]
@@ -207,28 +189,28 @@ fn axis_limits_apply_to_each_axis_not_to_the_path() {
     // X and Y each need 0.1 at their own limit.
     let to = axes(100.0, 100.0, 0.0, 0.0);
     let path = 100.0 * 2.0_f64.sqrt();
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, path, Some(1e6), 0.1);
+    assert_minutes(&machine(Some(table_a())), HOME, to, path, Some(1e6), 0.1);
 }
 
 #[test]
 fn feed_time_is_limited_by_a_rotary_axis() {
     // F alone gives 1/360 min; A needs 360/3600 = 0.1.
     let to = axes(1.0, 0.0, 0.0, 360.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, 1.0, Some(360.0), 0.1);
+    assert_minutes(&machine(Some(table_a())), HOME, to, 1.0, Some(360.0), 0.1);
 }
 
 #[test]
 fn rotary_only_feed_time_is_limited_by_the_axis() {
     let to = axes(0.0, 0.0, 0.0, -360.0);
-    assert_minutes(&with_rule(FeedRule::DegreesAsMm), HOME, to, 0.0, Some(7200.0), 0.1);
+    assert_minutes(&machine(Some(table_a())), HOME, to, 0.0, Some(7200.0), 0.1);
 }
 
 #[test]
 fn g0_time_is_that_of_the_slowest_axis() {
     // X 200/1000 = 0.2, A 360/3600 = 0.1
     let to = axes(200.0, 0.0, 0.0, 360.0);
-    for rule in RULES {
-        assert_minutes(&with_rule(rule), HOME, to, 200.0, None, 0.2);
+    for m in both_machines() {
+        assert_minutes(&m, HOME, to, 200.0, None, 0.2);
     }
 }
 
@@ -236,13 +218,13 @@ fn g0_time_is_that_of_the_slowest_axis() {
 fn g0_time_uses_each_axis_own_limit() {
     // A 720/3600 = 0.2, X 100/1000 = 0.1
     let to = axes(100.0, 0.0, 0.0, 720.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), HOME, to, 100.0, None, 0.2);
+    assert_minutes(&machine(Some(table_a())), HOME, to, 100.0, None, 0.2);
 }
 
 #[test]
 fn g0_time_does_not_depend_on_direction() {
     let from = axes(100.0, 0.0, 0.0, 0.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), from, HOME, 100.0, None, 0.1);
+    assert_minutes(&machine(Some(table_a())), from, HOME, 100.0, None, 0.1);
 }
 
 #[test]
@@ -250,14 +232,14 @@ fn rotary_travel_is_not_wrapped_at_360() {
     // 350 to -10 is 360 degrees: 360 / 3600
     let from = axes(0.0, 0.0, 0.0, 350.0);
     let to = axes(0.0, 0.0, 0.0, -10.0);
-    assert_minutes(&with_rule(FeedRule::XyzOnly), from, to, 0.0, None, 0.1);
+    assert_minutes(&machine(Some(table_a())), from, to, 0.0, None, 0.1);
 }
 
 #[test]
 fn a_move_that_goes_nowhere_takes_no_time() {
     for feed in [None, Some(100.0)] {
-        for rule in RULES {
-            assert_minutes(&with_rule(rule), HOME, HOME, 0.0, feed, 0.0);
+        for m in both_machines() {
+            assert_minutes(&m, HOME, HOME, 0.0, feed, 0.0);
         }
     }
 }
@@ -382,7 +364,7 @@ fn every_shipped_machine_file_loads_and_says_where_its_numbers_come_from() {
 fn a_machine_file_survives_a_round_trip() {
     let dir = temp_dir("round-trip");
     let mut m = machine(Some(table_a()));
-    m.feed_rule = TURN_LENGTH;
+    m.rotary = Some(RotaryAxis { feed_rule: TURN_LENGTH, ..table_a() });
     m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), max_line_length: Some(63) };
     m.save(&dir.join("m.json")).unwrap();
     assert_eq!(Machine::load(&dir.join("m.json")).unwrap(), m);
@@ -423,26 +405,26 @@ fn a_bad_machine_file_is_an_error_that_names_the_file() {
 fn validate_rejects_a_bad_feed_rule_or_dialect() {
     for bad in [-1.0, f64::NAN, f64::INFINITY] {
         for rule in [
-            FeedRule::TurnLength { extra: bad, min_radius: 1.0, rotary_only_max: 360.0 },
-            FeedRule::TurnLength { extra: 30.0, min_radius: bad, rotary_only_max: 360.0 },
-            FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: bad },
+            FeedRule { extra: bad, min_radius: 1.0, rotary_only_max: 360.0 },
+            FeedRule { extra: 30.0, min_radius: bad, rotary_only_max: 360.0 },
+            FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: bad },
         ] {
-            assert_invalid(Machine { feed_rule: rule, ..machine(Some(table_a())) });
+            assert_invalid(with_rule(rule));
         }
     }
-    let zero_length = FeedRule::TurnLength { extra: 0.0, min_radius: 0.0, rotary_only_max: 360.0 };
-    assert_invalid(Machine { feed_rule: zero_length, ..machine(Some(table_a())) });
-    let zero_max = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 0.0 };
-    assert_invalid(Machine { feed_rule: zero_max, ..machine(Some(table_a())) });
+    let zero_length = FeedRule { extra: 0.0, min_radius: 0.0, rotary_only_max: 360.0 };
+    assert_invalid(with_rule(zero_length));
+    let zero_max = FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: 0.0 };
+    assert_invalid(with_rule(zero_max));
     let mut m = machine(Some(table_a()));
     m.dialect.max_line_length = Some(0);
     assert_invalid(m);
 }
 
-// TurnLength feed rule: P = 2 pi r + 30, r from the end point's Y and Z
+// Feed rule: P = 2 pi r + 30, r from the end point's Y and Z
 
 const TURN_LENGTH: FeedRule =
-    FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
 
 #[test]
 fn turn_length_feed_of_a_mixed_move_uses_the_longer_of_path_and_rotation() {
@@ -476,7 +458,7 @@ fn turn_length_feed_counts_a_radius_below_1_as_1() {
 
 #[test]
 fn turn_length_feed_uses_the_numbers_from_the_machine_file() {
-    let rule = FeedRule::TurnLength { extra: 0.0, min_radius: 5.0, rotary_only_max: 10.0 };
+    let rule = FeedRule { extra: 0.0, min_radius: 5.0, rotary_only_max: 10.0 };
     // r = 5, P = 10 pi, capped at 10: 360 degrees count as 10 mm.
     let to = axes(0.0, 0.0, 0.0, 360.0);
     assert_minutes(&with_rule(rule), HOME, to, 0.0, Some(10.0), 1.0);
@@ -502,30 +484,24 @@ fn assert_distance(m: &Machine, from: Axes, to: Axes, path_mm: f64, expected: f6
 }
 
 #[test]
-fn feed_distance_follows_the_feed_rule() {
-    let to = axes(30.0, 0.0, 0.0, 40.0);
-    assert_distance(&with_rule(FeedRule::XyzOnly), HOME, to, 30.0, 30.0);
-    // sqrt(30^2 + 40^2)
-    assert_distance(&with_rule(FeedRule::DegreesAsMm), HOME, to, 30.0, 50.0);
-}
-
-#[test]
-fn feed_distance_of_a_rotary_only_move_is_the_angle() {
-    for rule in RULES {
-        let to = axes(0.0, 0.0, 0.0, -50.0);
-        assert_distance(&with_rule(rule), HOME, to, 0.0, 50.0);
+fn feed_distance_without_turning_a_is_the_xyz_path() {
+    let to = axes(30.0, 0.0, 0.0, 0.0);
+    for m in both_machines() {
+        assert_distance(&m, HOME, to, 30.0, 30.0);
     }
+    // Degrees mean nothing to a machine without an A axis.
+    assert_distance(&machine(None), HOME, axes(30.0, 0.0, 0.0, 40.0), 30.0, 30.0);
 }
 
 #[test]
 fn feed_distance_of_an_arc_is_its_path() {
-    for rule in RULES {
-        assert_distance(&with_rule(rule), HOME, HOME, 20.0 * PI, 20.0 * PI);
+    for m in both_machines() {
+        assert_distance(&m, HOME, HOME, 20.0 * PI, 20.0 * PI);
     }
 }
 
 #[test]
-fn feed_distance_under_turn_length_uses_the_radius_at_the_end() {
+fn feed_distance_of_a_turn_uses_the_radius_at_the_end() {
     let m = with_rule(TURN_LENGTH);
     // r = 10 at the end, 0 at the start: P = 20 pi + 30.
     let to = axes(10.0, 6.0, 8.0, 90.0);
@@ -536,7 +512,7 @@ fn feed_distance_under_turn_length_uses_the_radius_at_the_end() {
 }
 
 #[test]
-fn feed_distance_of_a_rotary_only_turn_length_move_counts_at_most_the_degrees() {
+fn feed_distance_of_a_rotary_only_move_counts_at_most_the_degrees() {
     let m = with_rule(TURN_LENGTH);
     let turn = |z: f64| (axes(0.0, 0.0, z, 0.0), axes(0.0, 0.0, z, 180.0));
     let (from, to) = turn(10.0);
@@ -548,9 +524,8 @@ fn feed_distance_of_a_rotary_only_turn_length_move_counts_at_most_the_degrees() 
 
 #[test]
 fn feed_distance_ignores_the_axis_limits_and_nothing_has_none() {
-    for rule in RULES {
-        assert_distance(&with_rule(rule), HOME, axes(100.0, 0.0, 0.0, 0.0), 100.0, 100.0);
-        assert_distance(&with_rule(rule), HOME, HOME, 0.0, 0.0);
+    for m in both_machines() {
+        assert_distance(&m, HOME, axes(100.0, 0.0, 0.0, 0.0), 100.0, 100.0);
+        assert_distance(&m, HOME, HOME, 0.0, 0.0);
     }
-    assert_distance(&with_rule(TURN_LENGTH), HOME, HOME, 0.0, 0.0);
 }

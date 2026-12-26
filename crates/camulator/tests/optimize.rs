@@ -26,7 +26,9 @@ const AIR10: &str = "aaaaaaaaaa";
 // ---------------------------------------------------------------- fixtures
 
 fn table() -> RotaryAxis {
-    RotaryAxis { center: [0.0; 2], reversed: false }
+    // A turn counts as the circumference alone, at least that of radius 1.
+    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
 }
 
 /// A 4 axis machine whose G0 is straight.
@@ -36,7 +38,6 @@ fn machine() -> Machine {
         notes: String::new(),
         rotary: Some(table()),
         max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
-        feed_rule: FeedRule::DegreesAsMm,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),

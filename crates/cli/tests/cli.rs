@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use camulator::analysis::Settings;
 use camulator::job::Job;
-use camulator::machine::{Dialect, FeedRule, Machine};
+use camulator::machine::{Dialect, Machine};
 use camulator::optimize::OptimizeSettings;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
@@ -53,7 +53,6 @@ fn machine() -> Machine {
         notes: "made up".to_string(),
         rotary: None,
         max_rate: [120.0, 120.0, 120.0, 3600.0],
-        feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),

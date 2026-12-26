@@ -14,13 +14,18 @@ const MIXED: &str = "G0 X10 Y0 Z30\nG1 Z22 F200\nG1 X20.3 Y4\nG2 X30.3 Y4 I5 J0\
                      G1 A90\nG0 Z40\nG1 X5 Z25 A-30\n";
 
 /// A table axis about X through the origin.
-fn machine(rule: FeedRule) -> Machine {
+fn machine() -> Machine {
     Machine {
         name: "test".to_string(),
         notes: String::new(),
-        rotary: Some(RotaryAxis { center: [0.0; 2], reversed: false }),
+        // A turn counts as more than 360 mm, so a move that only turns A takes
+        // F as degrees per minute.
+        rotary: Some(RotaryAxis {
+            center: [0.0; 2],
+            reversed: false,
+            feed_rule: FeedRule { extra: 360.0, min_radius: 1.0, rotary_only_max: 360.0 },
+        }),
         max_rate: [1000.0, 1000.0, 600.0, 3600.0],
-        feed_rule: rule,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),
@@ -40,14 +45,14 @@ fn program(text: &str, start: Axes) -> Program {
     parse(text, start, &Dialect::default()).expect("valid gcode")
 }
 
-fn run_with(rule: FeedRule, text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
+fn run_on(machine: &Machine, text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
     let program = program(text, start);
-    let segments = split(&program, &machine(rule), &stock(), granularity).expect("segments");
+    let segments = split(&program, machine, &stock(), granularity).expect("segments");
     (program, segments)
 }
 
 fn run(text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
-    run_with(FeedRule::XyzOnly, text, start, granularity)
+    run_on(&machine(), text, start, granularity)
 }
 
 /// The segments of each move that has any, with that move's index.
@@ -87,7 +92,7 @@ fn assert_pose(got: Pose, expected: Pose) {
 fn exact(program: &Program, segment: &Segment, u: f64) -> Pose {
     let mv = program.moves.iter().find(|m| m.id == segment.move_id).unwrap();
     let at = mv.at(segment.t0 + (segment.t1 - segment.t0) * u);
-    machine(FeedRule::XyzOnly).pose(&stock(), &at)
+    machine().pose(&stock(), &at)
 }
 
 // order and joins
@@ -271,7 +276,7 @@ fn an_arc_is_measured_along_the_arc() {
 fn a_bad_granularity_is_an_error() {
     let program = program("G1 X10 F100\n", START);
     for granularity in [0.0, -1.0, f64::NAN] {
-        let result = split(&program, &machine(FeedRule::XyzOnly), &stock(), granularity);
+        let result = split(&program, &machine(), &stock(), granularity);
         assert!(result.is_err(), "accepted {granularity}");
     }
 }
@@ -429,26 +434,13 @@ fn assert_shared_evenly(segments: &[Segment], total: f64) {
 }
 
 #[test]
-fn minutes_follow_the_xyz_only_rule() {
-    // 30 / 100
-    let (_, segments) = run_with(FeedRule::XyzOnly, "G1 X30 A40 F100\n", START, 1.0);
-    assert_shared_evenly(&segments, 0.3);
-}
-
-#[test]
-fn minutes_follow_the_degrees_as_mm_rule() {
-    // sqrt(30^2 + 40^2) / 100
-    let (_, segments) = run_with(FeedRule::DegreesAsMm, "G1 X30 A40 F100\n", START, 1.0);
-    assert_shared_evenly(&segments, 0.5);
-}
-
-#[test]
 fn minutes_follow_the_turn_length_rule_of_the_whole_move() {
     // r = 20 at the end point: 360 degrees * (40 pi + 30) / 360 / 100. The
     // radius at the end of each segment must not be used.
-    let rule = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    let mut machine = machine();
+    machine.rotary.as_mut().unwrap().feed_rule.extra = 30.0;
     let start = [0.0, 0.0, 5.0, 0.0];
-    let (_, segments) = run_with(rule, "G1 Z20 A360 F100\n", start, 1.0);
+    let (_, segments) = run_on(&machine, "G1 Z20 A360 F100\n", start, 1.0);
     assert_shared_evenly(&segments, (40.0 * PI + 30.0) / 100.0);
 }
 
@@ -492,7 +484,7 @@ fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
 
 #[test]
 fn an_a_word_on_a_machine_without_an_a_axis_is_an_error() {
-    let machine = Machine { rotary: None, ..machine(FeedRule::XyzOnly) };
+    let machine = Machine { rotary: None, ..machine() };
     // Also where it moves nothing, or is not a move at all.
     for line in ["G0 A90", "G91 G0 A0", "G92 A0", "G28 A0"] {
         let text = format!("G0 X1 (A)\n{line}\n");

@@ -28,7 +28,7 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// mm/min, or degrees/min when only rotary axes move. None for G0.
+    /// mm/min, or degrees/min when only A moves. None for G0.
     pub feed: Option<f64>,
     /// T number in the spindle.
     pub tool: u32,

@@ -109,19 +109,10 @@ impl Stock {
 --- machine ---
 Uses: geom, stock.
 
-/// See clarified_architecture.txt section 4.
-#[derive(Clone, Copy, Debug)]
-pub enum FeedRule {
-    XyzOnly,
-    DegreesAsMm,
-    /// A full turn counts as the circumference at the tool plus `extra` mm.
-    TurnLength { extra: f64, min_radius: f64, rotary_only_max: f64 },
-}
-
 /// Where a controller's gcode differs from the usual.
 #[derive(Clone, Debug, Default)]
 pub struct Dialect {
-    /// The line that drops whole turns of a rotary axis without moving it.
+    /// The line that drops whole turns of A without moving it.
     pub drop_turns: Option<String>,
     /// Longest line the controller reads, without the line ending.
     pub max_line_length: Option<usize>,
@@ -133,6 +124,16 @@ pub struct RotaryAxis {
     /// Y and Z of the axis, in the stock frame.
     pub center: [f64; 2],
     pub reversed: bool,
+    pub feed_rule: FeedRule,
+}
+
+/// How F counts turning, see clarified_architecture.txt section 4.
+#[derive(Clone, Copy, Debug)]
+pub struct FeedRule {
+    /// A full turn counts as the circumference at the tool plus this, in mm.
+    pub extra: f64,
+    pub min_radius: f64,
+    pub rotary_only_max: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -144,7 +145,6 @@ pub struct Machine {
     pub rotary: Option<RotaryAxis>,
     /// mm/min or degrees/min.
     pub max_rate: Axes,
-    pub feed_rule: FeedRule,
     pub rapid_is_straight: bool,
     /// What the controller resolves. F is written with these; emit writes
     /// coordinates with up to 6.
@@ -165,11 +165,11 @@ impl Machine {
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<f64>) -> f64;
-    /// What F divides to give the time, in the unit of the feed rule. Ignores
-    /// the axis limits.
+    /// What F divides to give the time: the XYZ path, or more when A turns.
+    /// Ignores the axis limits.
     pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64;
     /// Z in program coordinates that is `clearance` above the stock, using the
-    /// largest radius when the program turns a rotary axis.
+    /// largest radius when the program turns A.
     pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64;
 }
 
@@ -196,7 +196,7 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// mm/min, or degrees/min when only rotary axes move. None for G0.
+    /// mm/min, or degrees/min when only A moves. None for G0.
     pub feed: Option<f64>,
     /// T number in the spindle.
     pub tool: u32,

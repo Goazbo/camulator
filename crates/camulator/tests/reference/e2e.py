@@ -128,7 +128,8 @@ def camulator_job(job, gcode, machine, voxel):
     # camulator: +A turns the tool right handed about +X relative
     # to the stock, so the stock turns left handed unless "reversed".
     # refsim "stock": +A turns the stock right handed about +X.
-    machine["rotary"] = {"center": center, "reversed": job["sense"] == "stock"}
+    machine["rotary"] = dict(machine["rotary"], center=center,
+                             reversed=job["sense"] == "stock")
     tools = {str(n): {"id": str(n), "name": f"T{n}", "shape": cutter(*t)}
              for n, t in job["tools"].items()}
     if job["start_tool"] is not None:  # camulator starts with tool 0
@@ -155,21 +156,16 @@ def feed_minutes(rule, p0, p1, path, feed, unit):
         raise Failure("feed move without a feed rate")
     if turn == 0:
         return path / f
-    if rule == "XyzOnly":
-        return (path or turn) / f
-    if rule == "DegreesAsMm":
-        return math.hypot(path, turn) / f
-    r = rule["TurnLength"]
-    around = 2 * math.pi * max(math.hypot(p1[1], p1[2]), r["min_radius"]) + r["extra"]
+    around = 2 * math.pi * max(math.hypot(p1[1], p1[2]), rule["min_radius"]) + rule["extra"]
     if path < 1e-9:
-        return turn * min(around, r["rotary_only_max"]) / 360 / f
+        return turn * min(around, rule["rotary_only_max"]) / 360 / f
     return max(path, turn * around / 360) / f
 
 
 def seconds(canon, machine):
     """Run time from the moves rs274 reports. No acceleration; a G0 takes as
     long as its slowest axis. The first move is the one to the start."""
-    rate, rule = machine["max_rate"], machine["feed_rule"]
+    rate, rule = machine["max_rate"], machine["rotary"]["feed_rule"]
     pos, feed, unit, plane, total, first = [0.0] * 4, 0.0, 1.0, (0, 1), 0.0, True
     with open(canon) as f:
         for line in f:

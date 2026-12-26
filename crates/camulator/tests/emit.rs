@@ -27,7 +27,9 @@ const PLUNGE_FEED: f64 = 150.0;
 // ---------------------------------------------------------------- fixtures
 
 fn table() -> RotaryAxis {
-    RotaryAxis { center: [0.0; 2], reversed: false }
+    // A turn counts as the circumference alone, at least that of radius 1.
+    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
 }
 
 fn machine() -> Machine {
@@ -36,7 +38,6 @@ fn machine() -> Machine {
         notes: String::new(),
         rotary: Some(table()),
         max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
-        feed_rule: FeedRule::DegreesAsMm,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),
@@ -1353,12 +1354,9 @@ fn an_inserted_code_respects_the_line_length() {
 // ---------------------------------------------------------------- speed of split pieces
 
 fn turn_length() -> Machine {
+    let feed_rule = FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
     Machine {
-        feed_rule: FeedRule::TurnLength {
-            extra: 30.0,
-            min_radius: 1.0,
-            rotary_only_max: 360.0,
-        },
+        rotary: Some(RotaryAxis { feed_rule, ..table() }),
         ..machine()
     }
 }
@@ -1419,20 +1417,6 @@ fn a_speed_within_1_percent_is_left_alone() {
     let text = "G0 Z10\nG1 X10 Z10.1 A720 F600\n";
     let out = check_on(text, &[rapid((1, 0.5), (1, 1.0))], &turn_length());
     assert_eq!(out.matches('F').count(), 1, "{out}");
-}
-
-#[test]
-fn f_is_not_scaled_under_the_other_feed_rules() {
-    for rule in [FeedRule::XyzOnly, FeedRule::DegreesAsMm] {
-        let machine = Machine {
-            feed_rule: rule,
-            ..machine()
-        };
-        for text in [WIDENING, NARROWING] {
-            let out = check_on(text, &[rapid((1, 0.25), (1, 0.75))], &machine);
-            assert_eq!(out.matches('F').count(), 1, "{out}");
-        }
-    }
 }
 
 // ---------------------------------------------------------------- bad plans

@@ -176,23 +176,21 @@ cutting feed segments. A segment of zero minutes has load 0.
 
 The machine is a settings file.
 
-Settings: the A axis if there is one (center in Y and Z, sign), speed limit per
-axis, F rule, whether G0 moves in a straight line, the controller's decimals. A
+Settings: the A axis if there is one (center in Y and Z, sign, F rule), speed
+limit per axis, whether G0 moves in a straight line, the controller's decimals. A
 is always a table along X. An A word on a machine without an A axis is an error.
 
-F rule, for moves that mix XYZ and rotary axes:
-  XyzOnly         F applies to the XYZ distance
-  DegreesAsMm     degrees count as mm in the distance
-  When only rotary axes move, F is degrees per minute.
-  TurnLength      a full turn counts as P mm, for controllers that work that
-                  way. Its three numbers come from the machine file:
+Feed distance is what F divides to give the time. Without turning A, and so
+always on a machine without an A axis, it is the XYZ path. The F rule says how
+turning counts: a full turn counts as P mm. Its three numbers come from the
+machine file:
       P = 2 pi r + extra, where r is the distance of the end point from
           program Y0 Z0, but at least min_radius
-      XYZ and rotary together:  max(XYZ path, degrees * P / 360) / F
-      rotary only:              degrees * min(P, rotary_only_max) / 360 / F
+      XYZ and A together:  max(XYZ path, degrees * P / 360) / F
+      only A:              degrees * min(P, rotary_only_max) / 360 / F
 
 Nothing about a specific machine is in the code. Each machine is a JSON file in
-machines/, which the user can edit or copy: axes, limits, feed rule, and a
+machines/, which the user can edit or copy: axes, limits, and a
 "dialect" for gcode that only this controller has. Its notes field says where
 the numbers come from.
 
@@ -254,9 +252,8 @@ become unknown. G28/G30/G53 with axis words affect those axes; without, all.
 
 Details [ASSUMED]:
   - The machine's drop_turns line, such as "G92.4 A0 S0", drops whole turns of
-    A, without moving. It is a barrier and only changes the G92 shift of A. If
-    A as the program sees it is beyond 360 either
-    way, it becomes the remainder of its value / 360, keeping its sign. Exactly
+    A, without moving. It must name A. It is a barrier and only changes the G92
+    shift of A. If A as the program sees it is beyond 360 either way, it becomes the remainder of its value / 360, keeping its sign. Exactly
     360 stays. The line is recognized by its words, whatever their case, order,
     spacing or number format; a comment or line number may be added. Without
     this setting, or in any other form, G92.4 is refused.
@@ -295,7 +292,7 @@ Details [ASSUMED]:
     of the line, with a warning. G4 is a barrier whatever words it has.
   - M6 on a move line takes effect before the move.
   - An axis is "mentioned" by any G0-G3 line, also one that is only a barrier.
-  - F is stored in mm/min. A move that turns only rotary axes takes F as
+  - F is stored in mm/min. A move that turns only A takes F as
     degrees/min, so in an inch file its feed is the unconverted number.
   - Before the first tool change a program is often only making G0 moves. Those
     need no cutter: sim skips a G0 whose tool is not defined. A feed move whose
@@ -354,7 +351,7 @@ Within one straight feed move, on a machine whose G0 is straight:
 Everything else, so also several lines, an arc, or a G0 that is not straight:
   Delete it and relink:
     G0 up to clear_z
-    G0 to the X, Y and rotary position where the run ends
+    G0 to the X, Y and A position where the run ends
     G0 down to plunge_from_z
     G1 the rest of the way at the plunge feed
   Steps that go nowhere are left out.
@@ -404,10 +401,10 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     machine's decimals resolve for one point, which reads as a full circle. A
     tiny piece with such ends is written as G1. A piece that is nearly a full
     circle also has them; it stays an arc, without end words in the plane.
-  - A kept piece of a split move moves at the speed it had. Under a feed rule
-    where the piece's share of the feed distance is not its share of the move
-    (turn length, with a changing radius), its F is scaled by the ratio, when
-    that is more than 1% off.
+  - A kept piece of a split move moves at the speed it had. Where the piece's
+    share of the feed distance is not its share of the move (turning A at a
+    changing radius), its F is scaled by the ratio, when that is more than 1%
+    off.
   - Rapid is an error over several moves, along an arc, or on a machine whose
     G0 is not straight. Edits that touch without overlapping are fine.
   - New lines have the line ending of the line they replace, no line number,

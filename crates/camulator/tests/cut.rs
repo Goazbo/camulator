@@ -105,9 +105,12 @@ fn on_table(x: f64, y: f64, z: f64, a: f64) -> Pose {
     let machine = Machine {
         name: "test".to_string(),
         notes: String::new(),
-        rotary: Some(RotaryAxis { center: [0.0; 2], reversed: false }),
+        rotary: Some(RotaryAxis {
+            center: [0.0; 2],
+            reversed: false,
+            feed_rule: FeedRule { extra: 0.0, min_radius: 5.0, rotary_only_max: 360.0 },
+        }),
         max_rate: [1000.0; 4],
-        feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),

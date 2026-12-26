@@ -1,11 +1,12 @@
 {
   "name": "Makera Z1 Pro (unconfirmed)",
   "notes": "Speed limits, A direction, feed rule, drop_turns and max_line_length are those of a Makera Z1 on firmware 1.1.2 and 1.1.3, as published by the OpenChuckCAM project (machines/makera-z1.toml, decision 0007); its owner measured most of them. That was a Z1, not a Z1 Pro. Assumed: the rotary center, and that G0 may not be straight.",
-  "rotary": { "center": [0.0, 0.0], "reversed": true },
-  "max_rate": [1200.0, 1200.0, 600.0, 1800.0],
-  "feed_rule": {
-    "TurnLength": { "extra": 30.0, "min_radius": 1.0, "rotary_only_max": 360.0 }
+  "rotary": {
+    "center": [0.0, 0.0],
+    "reversed": true,
+    "feed_rule": { "extra": 30.0, "min_radius": 1.0, "rotary_only_max": 360.0 }
   },
+  "max_rate": [1200.0, 1200.0, 600.0, 1800.0],
   "rapid_is_straight": false,
   "decimals": 3,
   "dialect": {

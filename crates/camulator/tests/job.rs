@@ -31,7 +31,6 @@ fn machine() -> Machine {
         notes: "made up".to_string(),
         rotary: None,
         max_rate: [1200.0, 1200.0, 1200.0, 36000.0],
-        feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
         dialect: Dialect::default(),
@@ -40,7 +39,9 @@ fn machine() -> Machine {
 
 /// A table A axis along X through the stock centerline.
 fn rotary_machine() -> Machine {
-    let a = RotaryAxis { center: [0.0, 0.0], reversed: true };
+    // A turn counts as the circumference alone, at least that of radius 1.
+    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    let a = RotaryAxis { center: [0.0, 0.0], reversed: true, feed_rule };
     Machine { rotary: Some(a), ..machine() }
 }
 
@@ -208,13 +209,16 @@ const AWKWARD_GCODE: &str = "(Fräse Ø4 – 深さ \"1\" \\ 🙂)\r\nG21\tG90\r
 /// Every field, also the nested ones, differs from what `job` has.
 fn unusual_job() -> Job {
     let shape = StockShape::Cylinder { length: 41.5, diameter: 12.25 };
-    let rotary = RotaryAxis { center: [2.0, -3.5], reversed: true };
+    let rotary = RotaryAxis {
+        center: [2.0, -3.5],
+        reversed: true,
+        feed_rule: FeedRule { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
+    };
     let machine = Machine {
         name: "other".to_string(),
         notes: "measured: ±0.1 µm".to_string(),
         rotary: Some(rotary),
         max_rate: [1100.0, 1200.5, 600.0, 1800.0],
-        feed_rule: FeedRule::TurnLength { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
         rapid_is_straight: false,
         decimals: 4,
         dialect: Dialect {

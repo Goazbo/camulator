@@ -9,21 +9,11 @@ use crate::files::replace_file;
 use crate::geom::{Axes, Error, Pose, Result};
 use crate::stock::Stock;
 
-/// See clarified_architecture.txt section 4.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub enum FeedRule {
-    XyzOnly,
-    DegreesAsMm,
-    /// A full turn counts as the circumference at the tool plus `extra` mm.
-    TurnLength { extra: f64, min_radius: f64, rotary_only_max: f64 },
-}
-
 /// Where a controller's gcode differs from the usual.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Dialect {
-    /// The line that drops whole turns of a rotary axis without moving it.
+    /// The line that drops whole turns of A without moving it.
     pub drop_turns: Option<String>,
     /// Longest line the controller reads, without the line ending.
     pub max_line_length: Option<usize>,
@@ -36,6 +26,17 @@ pub struct RotaryAxis {
     /// Y and Z of the axis, in the stock frame.
     pub center: [f64; 2],
     pub reversed: bool,
+    pub feed_rule: FeedRule,
+}
+
+/// How F counts turning, see clarified_architecture.txt section 4.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedRule {
+    /// A full turn counts as the circumference at the tool plus this, in mm.
+    pub extra: f64,
+    pub min_radius: f64,
+    pub rotary_only_max: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,7 +49,6 @@ pub struct Machine {
     pub rotary: Option<RotaryAxis>,
     /// mm/min or degrees/min.
     pub max_rate: Axes,
-    pub feed_rule: FeedRule,
     pub rapid_is_straight: bool,
     /// What the controller resolves. F is written with these; emit writes
     /// coordinates with up to 6.
@@ -96,6 +96,7 @@ impl Machine {
             if !a.center.iter().all(|c| c.is_finite()) {
                 return fail(format!("center of axis A is not a point: {:?}", a.center));
             }
+            a.feed_rule.validate()?;
         }
         for index in self.axes() {
             let rate = self.max_rate[index];
@@ -104,7 +105,6 @@ impl Machine {
                 return fail(format!("speed limit of axis {letter} must be more than zero, not {rate}"));
             }
         }
-        self.feed_rule.validate()?;
         if self.dialect.max_line_length == Some(0) {
             return fail("maximum line length must be more than zero".to_string());
         }
@@ -147,29 +147,26 @@ impl Machine {
         }
     }
 
-    /// What F divides to give the time, in the unit of the feed rule. Ignores
-    /// the axis limits.
+    /// What F divides to give the time: the XYZ path, or more when A turns.
+    /// Ignores the axis limits.
     pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64 {
+        let a = match &self.rotary {
+            Some(a) => a,
+            None => return path_mm,
+        };
+        let FeedRule { extra, min_radius, rotary_only_max } = a.feed_rule;
         let degrees = (to[3] - from[3]).abs();
-        let rotary_only = path_mm == 0.0;
-        match self.feed_rule {
-            FeedRule::XyzOnly | FeedRule::DegreesAsMm if rotary_only => degrees,
-            FeedRule::XyzOnly => path_mm,
-            FeedRule::DegreesAsMm => path_mm.hypot(degrees),
-            FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
-                let radius = to[1].hypot(to[2]).max(min_radius);
-                let turn = 2.0 * PI * radius + extra;
-                if rotary_only {
-                    degrees * turn.min(rotary_only_max) / 360.0
-                } else {
-                    path_mm.max(degrees * turn / 360.0)
-                }
-            }
+        let radius = to[1].hypot(to[2]).max(min_radius);
+        let turn = 2.0 * PI * radius + extra;
+        if path_mm == 0.0 {
+            degrees * turn.min(rotary_only_max) / 360.0
+        } else {
+            path_mm.max(degrees * turn / 360.0)
         }
     }
 
     /// Z in program coordinates that is `clearance` above the stock, using the
-    /// largest radius when the program turns a rotary axis.
+    /// largest radius when the program turns A.
     pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64 {
         let top = match &self.rotary {
             Some(a) if rotates => {
@@ -190,9 +187,7 @@ impl Machine {
 
 impl FeedRule {
     fn validate(&self) -> Result<()> {
-        let FeedRule::TurnLength { extra, min_radius, rotary_only_max } = *self else {
-            return Ok(());
-        };
+        let FeedRule { extra, min_radius, rotary_only_max } = *self;
         let numbers =
             [("extra", extra), ("min_radius", min_radius), ("rotary_only_max", rotary_only_max)];
         for (name, value) in numbers {
