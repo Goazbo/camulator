@@ -9,40 +9,24 @@
 //!   c  cutting (on a G0: a rapid that cuts)
 //! An empty string is a move without segments.
 
+mod common;
+
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Machine};
 use camulator::optimize::{
     line_fates, plan, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement,
 };
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
 
-const ZERO: Axes = [0.0; 4];
+use common::{edit, machine, Random, ZERO};
+
 /// Ten one mm segments of air on a 10 mm move.
 const AIR10: &str = "aaaaaaaaaa";
 
 // ---------------------------------------------------------------- fixtures
-
-fn table() -> RotaryAxis {
-    // A turn counts as the circumference alone, at least that of radius 1.
-    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
-    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
-}
-
-/// A 4 axis machine whose G0 is straight.
-fn machine() -> Machine {
-    Machine {
-        name: "test".into(),
-        notes: String::new(),
-        rotary: Some(table()),
-        max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
-        rapid_is_straight: true,
-        decimals: 3,
-        dialect: Dialect::default(),
-    }
-}
 
 /// G0 is not straight, so only a move along one axis can become a G0 in place:
 /// runs of moves along two or more are relinked.
@@ -183,20 +167,6 @@ fn planned(text: &str, classes: &[&str]) -> Plan {
 /// The same on the machine that must relink.
 fn relinked(text: &str, classes: &[&str]) -> Plan {
     plan_on(&program(text), classes, &dogleg(), &stock(), &settings())
-}
-
-fn edit(from: (u32, f64), to: (u32, f64), replacement: Replacement) -> Edit {
-    Edit {
-        from: Cursor {
-            move_id: from.0,
-            t: from.1,
-        },
-        to: Cursor {
-            move_id: to.0,
-            t: to.1,
-        },
-        replacement,
-    }
 }
 
 fn rapid(from: (u32, f64), to: (u32, f64)) -> Edit {
@@ -1299,18 +1269,6 @@ fn a_blocked_run_does_not_block_a_later_one() {
 }
 
 // ---------------------------------------------------------------- random analyses
-
-/// xorshift64.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n as u64) as usize
-    }
-}
 
 fn random_program(random: &mut Random) -> String {
     let mut text = String::from("G0 X0 Y0 Z0 A0\nF600\n");

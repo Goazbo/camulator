@@ -1,12 +1,15 @@
+mod common;
+
 use std::f64::consts::PI;
 
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose, Vec3};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::segment::{split, Path, Segment};
-use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::stock::{Stock, StockShape};
 
-const EPS: f64 = 1e-9;
+use common::{centerline_stock, EPS};
+
 /// 30 mm above the centerline, clear of the stock.
 const START: Axes = [0.0, 0.0, 30.0, 0.0];
 /// Lines, arcs, a rotary move, a rapid and all of them at once.
@@ -34,11 +37,7 @@ fn machine() -> Machine {
 
 /// Largest radius 20. Program coordinates are stock coordinates.
 fn stock() -> Stock {
-    Stock {
-        shape: StockShape::Cylinder { length: 100.0, diameter: 40.0 },
-        z_zero: ZZero::Centerline,
-        xy_zero: [0.0, 0.0],
-    }
+    centerline_stock(StockShape::Cylinder { length: 100.0, diameter: 40.0 })
 }
 
 /// The start position is taken as certain, except in `unsure`.

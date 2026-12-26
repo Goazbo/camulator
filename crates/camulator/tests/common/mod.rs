@@ -1,0 +1,233 @@
+//! Helpers that more than one test file uses, with `mod common;`.
+
+// Each test file uses only some of them.
+#![allow(dead_code)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread::ThreadId;
+use std::time::Duration;
+
+use camulator::geom::{Axes, Vec3};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::optimize::{Cursor, Edit, Replacement};
+use camulator::sim::Progress;
+use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::voxel::{create, VoxelGrid};
+
+pub const EPS: f64 = 1e-9;
+/// All axes at zero.
+pub const ZERO: Axes = [0.0; 4];
+/// The axis of an upright cutter.
+pub const UP: Vec3 = [0.0, 0.0, 1.0];
+/// Values that are never a usable size.
+pub const BAD_SIZES: [f64; 5] = [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+#[track_caller]
+pub fn assert_vec(got: Vec3, expected: Vec3) {
+    for i in 0..3 {
+        assert!((got[i] - expected[i]).abs() < EPS, "got {got:?}, expected {expected:?}");
+    }
+}
+
+// files
+
+/// A directory of its own, removed when dropped.
+pub struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new() -> TempDir {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, Ordering::SeqCst);
+        let name = format!("camulator-test-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        // Left over from an earlier process with the same id.
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        TempDir(path)
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// random numbers
+
+/// xorshift64. The seed must not be zero.
+pub struct Random(pub u64);
+
+impl Random {
+    /// 0..n
+    pub fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    pub fn chance(&mut self, one_in: usize) -> bool {
+        self.below(one_in) == 0
+    }
+
+    pub fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len())]
+    }
+}
+
+// stock and voxels
+
+/// Program zero at X0 Y0 and on the top of the stock.
+pub fn surface_stock(shape: StockShape) -> Stock {
+    Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] }
+}
+
+/// Program zero at X0 Y0 and on the centerline of the stock.
+pub fn centerline_stock(shape: StockShape) -> Stock {
+    Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] }
+}
+
+pub fn surface_grid(shape: StockShape, voxel: f64) -> VoxelGrid {
+    create(&surface_stock(shape), voxel).expect("a small grid")
+}
+
+pub fn centerline_grid(shape: StockShape, voxel: f64) -> VoxelGrid {
+    create(&centerline_stock(shape), voxel).expect("a small grid")
+}
+
+/// X 0..8, Y -3..3, Z -2..2: the top is at z = 2.
+pub fn block(voxel: f64) -> VoxelGrid {
+    centerline_grid(StockShape::Box { x: 8.0, y: 6.0, z: 4.0 }, voxel)
+}
+
+pub fn every_voxel(grid: &VoxelGrid) -> Vec<[usize; 3]> {
+    let [nx, ny, nz] = grid.dims();
+    (0..nx)
+        .flat_map(|x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
+        .collect()
+}
+
+// machine and edits
+
+pub fn table() -> RotaryAxis {
+    // A turn counts as the circumference alone, at least that of radius 1.
+    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
+}
+
+/// A 4 axis machine whose G0 is straight.
+pub fn machine() -> Machine {
+    Machine {
+        name: "test".into(),
+        notes: String::new(),
+        rotary: Some(table()),
+        max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
+        rapid_is_straight: true,
+        decimals: 3,
+        dialect: Dialect::default(),
+    }
+}
+
+/// An edit between two points, each a move and a fraction of it.
+pub fn edit(from: (u32, f64), to: (u32, f64), replacement: Replacement) -> Edit {
+    let cursor = |(move_id, t)| Cursor { move_id, t };
+    Edit { from: cursor(from), to: cursor(to), replacement }
+}
+
+// progress of sim and analysis
+
+/// Records the reports as they arrive. Every other one is slow to arrive, and
+/// each check for cancelling takes `pause`.
+pub struct SlowReceiver {
+    pause: Duration,
+    calls: AtomicUsize,
+    pub seen: Mutex<Vec<(usize, usize)>>,
+}
+
+impl SlowReceiver {
+    pub fn new(pause: Duration) -> Self {
+        SlowReceiver { pause, calls: AtomicUsize::new(0), seen: Mutex::default() }
+    }
+}
+
+impl Progress for SlowReceiver {
+    fn report(&self, done: usize, total: usize) {
+        if self.calls.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        self.seen.lock().unwrap().push((done, total));
+    }
+
+    fn cancelled(&self) -> bool {
+        std::thread::sleep(self.pause);
+        false
+    }
+}
+
+/// Says "cancelled" from the call after the first `allowed` ones, and records.
+pub struct Limited {
+    allowed: usize,
+    pub calls: AtomicUsize,
+    pub seen: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Limited {
+    pub fn new(allowed: usize) -> Self {
+        Limited { allowed, calls: AtomicUsize::new(0), seen: Mutex::default() }
+    }
+}
+
+impl Progress for Limited {
+    fn report(&self, done: usize, total: usize) {
+        self.seen.lock().unwrap().push((done, total));
+    }
+
+    fn cancelled(&self) -> bool {
+        self.calls.fetch_add(1, Ordering::SeqCst) >= self.allowed
+    }
+}
+
+/// Panics on any thread but the one that started the run, which is held back
+/// so that the others get work.
+struct PanicOnWorker {
+    caller: ThreadId,
+    in_report: bool,
+}
+
+impl Progress for PanicOnWorker {
+    fn report(&self, _done: usize, _total: usize) {
+        if self.in_report && std::thread::current().id() != self.caller {
+            panic!("boom in report");
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        let caller = std::thread::current().id() == self.caller;
+        if !self.in_report && !caller {
+            panic!("boom in cancelled");
+        }
+        std::thread::sleep(Duration::from_millis(if caller { 20 } else { 1 }));
+        false
+    }
+}
+
+/// The message of the panic that comes out of `run`, when a worker panics in
+/// report or in cancelled. Fails when it hangs.
+#[track_caller]
+pub fn panic_of(in_report: bool, run: fn(&dyn Progress)) -> String {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let progress = PanicOnWorker { caller: std::thread::current().id(), in_report };
+        let result = std::panic::catch_unwind(|| run(&progress));
+        let message = result.err().and_then(|e| e.downcast_ref::<&str>().map(|m| m.to_string()));
+        send.send(message.unwrap_or_else(|| "no panic with a message".to_string())).unwrap();
+    });
+    receive.recv_timeout(Duration::from_secs(5)).expect("the run hangs")
+}

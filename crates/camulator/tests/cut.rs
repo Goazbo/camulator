@@ -1,12 +1,16 @@
+mod common;
+
 use std::f64::consts::PI;
 
 use camulator::cut::{cut, touches};
 use camulator::geom::{Pose, SegmentId, Vec3};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::segment::{Path, Segment};
-use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::stock::StockShape;
 use camulator::tool::CutterShape;
-use camulator::voxel::{blank, create, VoxelGrid, MATERIAL, NEVER};
+use camulator::voxel::{blank, VoxelGrid, MATERIAL, NEVER};
+
+use common::{block, centerline_grid, centerline_stock, UP};
 
 // A voxel is cut when its center is inside the cutter somewhere along the path.
 // Exact sweeping, curve fitting and fine sampling can disagree for centers
@@ -19,8 +23,6 @@ const HAIR: f64 = 0.01;
 const SPACING: f64 = 0.01;
 /// Samples the oracle can rule out together.
 const CHUNK: usize = 16;
-
-const UP: Vec3 = [0.0, 0.0, 1.0];
 
 fn flat(diameter: f64) -> CutterShape {
     CutterShape::Flat { diameter }
@@ -36,21 +38,8 @@ fn cutters() -> [CutterShape; 4] {
     ]
 }
 
-/// X 0..8, Y -3..3, Z -2..2: the top is at z = 2.
-fn block(voxel: f64) -> VoxelGrid {
-    grid(StockShape::Box { x: 8.0, y: 6.0, z: 4.0 }, voxel)
-}
-
 fn rod(length: f64, diameter: f64, voxel: f64) -> VoxelGrid {
-    grid(StockShape::Cylinder { length, diameter }, voxel)
-}
-
-fn stock(shape: StockShape) -> Stock {
-    Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] }
-}
-
-fn grid(shape: StockShape, voxel: f64) -> VoxelGrid {
-    create(&stock(shape), voxel).expect("a small grid")
+    centerline_grid(StockShape::Cylinder { length, diameter }, voxel)
 }
 
 fn upright(tip: Vec3) -> Pose {
@@ -114,7 +103,7 @@ fn on_table(x: f64, y: f64, z: f64, a: f64) -> Pose {
         dialect: Dialect::default(),
     };
     // With centerline zero at the origin, any stock gives the same pose.
-    let any = stock(StockShape::Cylinder { length: 1.0, diameter: 1.0 });
+    let any = centerline_stock(StockShape::Cylinder { length: 1.0, diameter: 1.0 });
     machine.pose(&any, &[x, y, z, a])
 }
 
@@ -654,7 +643,7 @@ fn check_thin_cutter(grid: &VoxelGrid, cutter: &CutterShape) {
 
 #[test]
 fn a_cutter_thinner_than_its_segment_leaves_no_gaps_in_a_narrow_block() {
-    let narrow = grid(StockShape::Box { x: 8.0, y: 1.2, z: 4.0 }, 0.1);
+    let narrow = centerline_grid(StockShape::Box { x: 8.0, y: 1.2, z: 4.0 }, 0.1);
     check_thin_cutter(&narrow, &flat(0.4));
 }
 
@@ -706,7 +695,7 @@ fn turning_at_a_large_radius_leaves_no_gaps() {
 
 /// X 0..6, Y -1.5..1.5, Z -2..2, with 0.1 mm voxels.
 fn short_block() -> VoxelGrid {
-    grid(StockShape::Box { x: 6.0, y: 3.0, z: 4.0 }, 0.1)
+    centerline_grid(StockShape::Box { x: 6.0, y: 3.0, z: 4.0 }, 0.1)
 }
 
 /// A trench 2 wide and 1 deep through the whole block, cut by segment 2. Its

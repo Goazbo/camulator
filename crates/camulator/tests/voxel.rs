@@ -1,21 +1,19 @@
-use camulator::geom::{SegmentId, Vec3};
-use camulator::stock::{Stock, StockShape, ZZero};
+mod common;
+
+use camulator::geom::SegmentId;
+use camulator::stock::{Stock, StockShape};
 use camulator::voxel::{
     blank, create, create_layers, dims, slabs, VoxelGrid, MATERIAL, NEVER,
 };
 
-const EPS: f64 = 1e-9;
-
-fn stock(shape: StockShape) -> Stock {
-    Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] }
-}
+use common::{assert_vec, every_voxel, surface_stock};
 
 fn boxed(x: f64, y: f64, z: f64) -> Stock {
-    stock(StockShape::Box { x, y, z })
+    surface_stock(StockShape::Box { x, y, z })
 }
 
 fn cylinder() -> Stock {
-    stock(StockShape::Cylinder { length: 10.0, diameter: 10.0 })
+    surface_stock(StockShape::Cylinder { length: 10.0, diameter: 10.0 })
 }
 
 fn grid(stock: &Stock, voxel: f64) -> VoxelGrid {
@@ -25,18 +23,6 @@ fn grid(stock: &Stock, voxel: f64) -> VoxelGrid {
 /// 10 x 6 x 4 voxels of 1 mm, all material.
 fn small() -> VoxelGrid {
     grid(&boxed(10.0, 6.0, 4.0), 1.0)
-}
-
-fn every_voxel(grid: &VoxelGrid) -> impl Iterator<Item = [usize; 3]> {
-    let [nx, ny, nz] = grid.dims();
-    (0..nx).flat_map(move |x| (0..ny).flat_map(move |y| (0..nz).map(move |z| [x, y, z])))
-}
-
-#[track_caller]
-fn assert_vec(got: Vec3, expected: Vec3) {
-    for i in 0..3 {
-        assert!((got[i] - expected[i]).abs() < EPS, "got {got:?}, expected {expected:?}");
-    }
 }
 
 // layout
@@ -148,7 +134,7 @@ fn cut_never_revives_a_never_material_voxel() {
 fn threads_cutting_the_same_voxels_leave_the_smallest_id() {
     const THREADS: u32 = 8;
     let g = grid(&boxed(16.0, 16.0, 16.0), 1.0);
-    let voxels: Vec<_> = every_voxel(&g).collect();
+    let voxels: Vec<_> = every_voxel(&g);
     std::thread::scope(|scope| {
         for t in 0..THREADS {
             let (g, voxels) = (&g, &voxels);

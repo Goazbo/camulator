@@ -9,7 +9,8 @@
 
 A long test is marked #[ignore = "long"]. A module's long tests are due when
 something they depend on changed since they last passed: the module, any module
-it or its test uses, the test itself, the test data, or the build settings.
+it or its test uses, the test itself, the shared helpers in tests/common, the
+test data, or the build settings.
 "reference" is the external simulators against tests/reference; it needs
 tests/reference/setup.sh target/reference/prefix once. "e2e" optimizes the test
 programs and has the external simulators compare the stock before and after.
@@ -73,6 +74,8 @@ def inputs(target):
     files += [test, CRATE / "src/lib.rs", CRATE / "Cargo.toml", ROOT / "Cargo.toml",
               ROOT / "Cargo.lock"]
     text = test.read_text()
+    if "mod common;" in text:
+        files.append(CRATE / "tests/common/mod.rs")
     if "tests/data" in text:
         files += data
     if "machines" in text:

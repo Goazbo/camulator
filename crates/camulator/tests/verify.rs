@@ -1,23 +1,23 @@
+mod common;
+
 use std::ops::Range;
 
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::geom::{LineId, Pose, SegmentId};
 use camulator::segment::{Path, Segment};
-use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::stock::StockShape;
 use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
-use camulator::voxel::{create, create_layers, VoxelGrid, MATERIAL};
+use camulator::voxel::{create_layers, VoxelGrid, MATERIAL};
+
+use common::{surface_grid, surface_stock, EPS};
 
 // The grids are cut directly, as sim would have. Voxels are 1 mm, so a box of
 // x by y by z mm has voxels 0..x, 0..y, 0..z.
 
-const EPS: f64 = 1e-9;
-
 type Voxel = [usize; 3];
 
 fn grid_of(x: f64, y: f64, z: f64, voxel: f64) -> VoxelGrid {
-    let shape = StockShape::Box { x, y, z };
-    let stock = Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] };
-    create(&stock, voxel).expect("a small grid")
+    surface_grid(StockShape::Box { x, y, z }, voxel)
 }
 
 fn cube(side: usize) -> VoxelGrid {
@@ -504,7 +504,7 @@ fn grids_at_different_positions_are_an_error() {
 fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
     let [nx, ny, nz] = before.grid.dims();
     let shape = StockShape::Box { x: nx as f64, y: ny as f64, z: nz as f64 };
-    let stock = Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] };
+    let stock = surface_stock(shape);
     let mut comparison = Comparison::default();
     for start in (0..nx).step_by(layers) {
         let core = start..nx.min(start + layers);

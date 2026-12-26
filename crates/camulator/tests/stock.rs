@@ -1,26 +1,15 @@
-use camulator::geom::Vec3;
+mod common;
+
 use camulator::stock::{Stock, StockShape, ZZero};
 
-const EPS: f64 = 1e-9;
-const BAD_SIZES: [f64; 5] = [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
-
-fn stock(shape: StockShape) -> Stock {
-    Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] }
-}
+use common::{assert_vec, surface_stock, BAD_SIZES, EPS};
 
 fn boxed() -> Stock {
-    stock(StockShape::Box { x: 100.0, y: 50.0, z: 20.0 })
+    surface_stock(StockShape::Box { x: 100.0, y: 50.0, z: 20.0 })
 }
 
 fn cylinder() -> Stock {
-    stock(StockShape::Cylinder { length: 80.0, diameter: 30.0 })
-}
-
-#[track_caller]
-fn assert_vec(got: Vec3, expected: Vec3) {
-    for i in 0..3 {
-        assert!((got[i] - expected[i]).abs() < EPS, "got {got:?}, expected {expected:?}");
-    }
+    surface_stock(StockShape::Cylinder { length: 80.0, diameter: 30.0 })
 }
 
 #[test]
@@ -121,7 +110,7 @@ fn centerline_zero_is_on_the_axis_of_a_cylinder() {
 #[test]
 fn box_max_radius_reaches_the_corner() {
     // sqrt((6/2)^2 + (8/2)^2) = 5
-    let s = stock(StockShape::Box { x: 100.0, y: 6.0, z: 8.0 });
+    let s = surface_stock(StockShape::Box { x: 100.0, y: 6.0, z: 8.0 });
     assert!((s.max_radius() - 5.0).abs() < EPS);
 }
 
@@ -151,17 +140,17 @@ fn assert_invalid(s: Stock) {
 #[test]
 fn validate_rejects_a_bad_box_size_on_any_side() {
     for bad in BAD_SIZES {
-        assert_invalid(stock(StockShape::Box { x: bad, y: 1.0, z: 1.0 }));
-        assert_invalid(stock(StockShape::Box { x: 1.0, y: bad, z: 1.0 }));
-        assert_invalid(stock(StockShape::Box { x: 1.0, y: 1.0, z: bad }));
+        assert_invalid(surface_stock(StockShape::Box { x: bad, y: 1.0, z: 1.0 }));
+        assert_invalid(surface_stock(StockShape::Box { x: 1.0, y: bad, z: 1.0 }));
+        assert_invalid(surface_stock(StockShape::Box { x: 1.0, y: 1.0, z: bad }));
     }
 }
 
 #[test]
 fn validate_rejects_a_bad_cylinder_size() {
     for bad in BAD_SIZES {
-        assert_invalid(stock(StockShape::Cylinder { length: bad, diameter: 1.0 }));
-        assert_invalid(stock(StockShape::Cylinder { length: 1.0, diameter: bad }));
+        assert_invalid(surface_stock(StockShape::Cylinder { length: bad, diameter: 1.0 }));
+        assert_invalid(surface_stock(StockShape::Cylinder { length: 1.0, diameter: bad }));
     }
 }
 

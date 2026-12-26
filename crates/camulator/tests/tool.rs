@@ -1,11 +1,8 @@
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
 
 use camulator::tool::{CutterShape, Tool, ToolLibrary};
 
-const EPS: f64 = 1e-9;
-/// Values that are never a usable size.
-const BAD_SIZES: [f64; 5] = [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+use common::{TempDir, BAD_SIZES, EPS};
 
 fn flat() -> CutterShape {
     CutterShape::Flat { diameter: 6.0 }
@@ -350,33 +347,6 @@ fn validate_rejects_a_tapered_angle_outside_0_to_180() {
 }
 
 // library
-
-/// A directory of its own, removed when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> TempDir {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let name = format!(
-            "camulator-tool-{}-{}-{nanos}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        );
-        let path = std::env::temp_dir().join(name);
-        std::fs::create_dir(&path).unwrap();
-        TempDir(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn library() -> ToolLibrary {
     let tool = |id: &str, shape| Tool { id: id.to_string(), name: format!("{id} cutter"), shape };
