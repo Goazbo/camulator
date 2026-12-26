@@ -101,7 +101,7 @@ PHASE 2B - SIMPLIFY
 
 PHASE 3 - FIRST USABLE VERSION
 
-[ ] 3.1  cli. needs 2.14
+[x] 3.1  cli. needs 2.14
 [ ] 3.2  End to end test with the external simulator: original and optimized
          gcode leave the same stock, and camulator's stock matches the
          external one within about a voxel. needs 1.5, 1.6
