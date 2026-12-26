@@ -5,9 +5,6 @@
 //!
 //! A module may only use modules above it in this list.
 
-// Remove once the bodies are implemented.
-#![allow(unused_variables)]
-
 mod files;
 
 pub mod geom;
