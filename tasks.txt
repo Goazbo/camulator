@@ -58,7 +58,7 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
          with M5 on the same line is flagged; T alone does not load a tool;
          arcs by IJK and R in all planes; G91; inches; position unknown after
          G28.
-[ ] 2.6  segment. needs 2.3, 2.4, 2.5
+[x] 2.6  segment. needs 2.3, 2.4, 2.5
          check: segments join end to end and none exceeds the granularity;
          A-only moves on the centerline still split; the fitted curve is well
          within a voxel of the exact path.
