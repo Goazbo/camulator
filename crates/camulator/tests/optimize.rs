@@ -984,6 +984,16 @@ fn plan_with(settings: &OptimizeSettings, classes: &str) -> camulator::geom::Res
 }
 
 #[test]
+fn an_inch_program_is_refused_naming_the_first_inch_line() {
+    for (text, line) in [("G20\nG1 X1 F10\n", 0), ("G1 X10 F600\nG20\nG21\n", 1)] {
+        let program = program(text);
+        let (segments, analysis) = analysed(&program, &[AIR10]);
+        let result = plan(&program, &segments, &analysis, &machine(), &stock(), &settings());
+        assert_eq!(result.expect_err(text).line, Some(line));
+    }
+}
+
+#[test]
 fn negative_and_non_finite_settings_are_errors() {
     for (name, field) in FIELDS {
         for value in [-1.0, -1e-9, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {

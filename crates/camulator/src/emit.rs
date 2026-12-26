@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use crate::gcode::{ControllerState, Line, LineContent, Motion, Move, Plane, Program};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
-use crate::optimize::{Cursor, Edit, Plan, Replacement};
+use crate::optimize::{check_mm, Cursor, Edit, Plan, Replacement};
 
-/// An empty plan returns the input byte for byte. Coordinates are written with
-/// the G92 shift that applies at that line.
+/// An empty plan returns the input byte for byte. Otherwise the program must be
+/// in mm. Coordinates are written with the G92 shift that applies at that line.
 pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String> {
     if plan.edits.is_empty() {
         return Ok(program.lines.iter().map(|line| line.text.as_str()).collect());
@@ -44,7 +44,6 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
     Ok(writer.finish())
 }
 
-const MM_PER_INCH: f64 = 25.4;
 /// How far the radii of a written arc may disagree, in mm, as for input.
 const ARC_TOLERANCE: f64 = 0.05;
 /// Values closer than this differ only by floating point error.
@@ -65,6 +64,7 @@ fn error<T>(line: Option<LineId>, message: impl Into<String>) -> Result<T> {
 // ---------------------------------------------------------------- checking the plan
 
 fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
+    check_mm(program)?;
     let mut done: Option<Cursor> = None;
     for edit in &plan.edits {
         let (from, to) = (edit.from, edit.to);
@@ -138,48 +138,28 @@ struct Modes {
     motion: Option<u8>,
     plane: Plane,
     absolute: bool,
-    inches: bool,
-    /// mm/min.
     feed: Option<f64>,
-    /// The F number as written.
-    written_feed: Option<f64>,
 }
 
 impl Modes {
     /// Takes in the G and F words of a kept line.
     fn read(&mut self, text: &str) {
-        let mut feed = None;
         for (letter, value) in words(text) {
             match letter {
-                'F' => feed = Some(value),
-                'G' => self.read_code((value * 10.0).round() as i64),
+                'F' => self.feed = Some(value),
+                'G' => match (value * 10.0).round() as i64 {
+                    tenths @ (0 | 10 | 20 | 30) => self.motion = Some((tenths / 10) as u8),
+                    170 => self.plane = Plane::XY,
+                    180 => self.plane = Plane::ZX,
+                    190 => self.plane = Plane::YZ,
+                    800 => self.motion = None,
+                    900 => self.absolute = true,
+                    910 => self.absolute = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
-        // F is in the units of its own line.
-        if let Some(number) = feed {
-            self.set_feed(number);
-        }
-    }
-
-    fn read_code(&mut self, tenths: i64) {
-        match tenths {
-            0 | 10 | 20 | 30 => self.motion = Some((tenths / 10) as u8),
-            170 => self.plane = Plane::XY,
-            180 => self.plane = Plane::ZX,
-            190 => self.plane = Plane::YZ,
-            200 => self.inches = true,
-            210 => self.inches = false,
-            800 => self.motion = None,
-            900 => self.absolute = true,
-            910 => self.absolute = false,
-            _ => {}
-        }
-    }
-
-    fn set_feed(&mut self, number: f64) {
-        self.written_feed = Some(number);
-        self.feed = Some(number * unit(self.inches));
     }
 }
 
@@ -230,14 +210,6 @@ fn code_position(text: &str) -> usize {
 
 // ---------------------------------------------------------------- numbers and lines
 
-fn unit(inches: bool) -> f64 {
-    if inches {
-        MM_PER_INCH
-    } else {
-        1.0
-    }
-}
-
 /// Without trailing zeros and never -0.
 fn number(value: f64, decimals: usize) -> String {
     let mut text = format!("{value:.decimals$}");
@@ -283,15 +255,6 @@ fn swept(start: [f64; 2], end: [f64; 2], center: [f64; 2], ccw: bool) -> f64 {
     }
 }
 
-/// The F a new move line needs.
-#[derive(Clone, Copy)]
-enum Feed {
-    /// Of a move of only rotary axes: the number as written.
-    Degrees(f64),
-    /// mm/min.
-    Distance(f64),
-}
-
 /// An arc piece, as far as it takes to write it.
 #[derive(Clone, Copy)]
 struct Arc {
@@ -309,7 +272,8 @@ struct MotionLine {
     to: Axes,
     /// Axes to write even if they do not change.
     stated: [bool; 6],
-    feed: Option<Feed>,
+    /// mm/min, or degrees/min when only rotary axes move.
+    feed: Option<f64>,
     arc: Option<Arc>,
 }
 
@@ -355,9 +319,7 @@ impl<'a> Writer<'a> {
                 motion: None,
                 plane: Plane::XY,
                 absolute: true,
-                inches: false,
                 feed: None,
-                written_feed: None,
             },
             drift: [0.0; 6],
             source: 0,
@@ -386,14 +348,19 @@ impl<'a> Writer<'a> {
 
     fn keep(&mut self, line: &Line) -> Result<()> {
         let mut text = Cow::Borrowed(line.text.as_str());
-        if let LineContent::Move { id, .. } = line.content {
-            let m = &self.program.moves[id as usize];
+        let m = match line.content {
+            LineContent::Move { id, .. } => Some(&self.program.moves[id as usize]),
+            _ => None,
+        };
+        if let Some(m) = m {
             let mode = line.state_after.motion;
             // The line relies on a G2 or G3 that was not restored.
             if let Some(code) = mode.filter(|_| !m.states_motion && self.modes.motion != mode) {
                 text = Cow::Owned(self.with_code(line, code)?);
             }
-            self.modes.read(&text);
+        }
+        self.modes.read(&text);
+        if let Some(m) = m {
             self.check_kept_arc(m)?;
             self.check_kept_speed(m)?;
             for (drift, stated) in self.drift.iter_mut().zip(m.stated) {
@@ -401,9 +368,6 @@ impl<'a> Writer<'a> {
                     *drift = 0.0;
                 }
             }
-        }
-        if !matches!(line.content, LineContent::Move { .. }) {
-            self.modes.read(&text);
         }
         self.out.push_str(&text);
         if !ending(&line.text).is_empty() {
@@ -427,6 +391,15 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// Where the output's controller takes a kept move to start and end.
+    fn kept_ends(&self, m: &Move) -> (Axes, Axes) {
+        let start = std::array::from_fn(|k| m.start[k] + self.drift[k]);
+        let end = std::array::from_fn(|k| {
+            m.end[k] + if m.stated[k] { 0.0 } else { self.drift[k] }
+        });
+        (start, end)
+    }
+
     /// A kept arc is read from where the output really is. Rounding there must
     /// not turn a tiny turn into a full one, or the reverse.
     fn check_kept_arc(&self, m: &Move) -> Result<()> {
@@ -442,8 +415,8 @@ impl<'a> Writer<'a> {
         if axes.iter().all(|&k| self.drift[k].abs() < SAME) {
             return Ok(());
         }
-        let start = axes.map(|k| m.start[k] + self.drift[k]);
-        let end = axes.map(|k| m.end[k] + if m.stated[k] { 0.0 } else { self.drift[k] });
+        let (start, end) = self.kept_ends(m);
+        let (start, end) = (axes.map(|k| start[k]), axes.map(|k| end[k]));
         let center = axes.map(|k| center[k] + self.drift[k]);
         if (swept(start, end, center, sweep > 0.0) - sweep).abs() > 180.0 {
             return error(
@@ -460,23 +433,10 @@ impl<'a> Writer<'a> {
         if m.motion != Motion::Linear || self.drift.iter().all(|d| d.abs() < SAME) {
             return Ok(());
         }
-        let start: Axes = std::array::from_fn(|k| m.start[k] + self.drift[k]);
-        let end: Axes = std::array::from_fn(|k| {
-            m.end[k] + if m.stated[k] { 0.0 } else { self.drift[k] }
-        });
-        let goes = |k: usize| (end[k] - start[k]).abs() > NO_TRAVEL;
-        let only_rotary = !(0..3).any(goes) && (3..6).any(goes);
-        let feed = if only_rotary {
-            self.modes.written_feed
-        } else {
-            self.modes.feed
-        };
-        let minutes = |from: &Axes, to: &Axes, path: f64, feed| {
-            self.machine.duration(from, to, path, feed)
-        };
+        let (start, end) = self.kept_ends(m);
         let path = (0..3).map(|k| end[k] - start[k]).fold(0.0, f64::hypot);
-        let before = minutes(&m.start, &m.end, m.path_mm(), m.feed);
-        let after = minutes(&start, &end, path, feed);
+        let before = self.machine.duration(&m.start, &m.end, m.path_mm(), m.feed);
+        let after = self.machine.duration(&start, &end, path, self.modes.feed);
         if (after - before).abs() > 0.01 * before + 1e-4 {
             return error(
                 Some(m.line),
@@ -552,7 +512,7 @@ impl<'a> Writer<'a> {
                     from: down,
                     to: end,
                     stated: NONE,
-                    feed: Some(Feed::Distance(plunge_feed)),
+                    feed: Some(plunge_feed),
                     arc: None,
                 })?;
                 self.stated_written = Some(last.id);
@@ -606,24 +566,17 @@ impl<'a> Writer<'a> {
     }
 
     /// The F that lets a piece of a move keep the speed of the whole.
-    fn piece_feed(&self, m: &Move, a: f64, b: f64) -> Option<Feed> {
+    fn piece_feed(&self, m: &Move, a: f64, b: f64) -> Option<f64> {
         let feed = m.feed?;
         let path = m.path_mm();
         let share = self.machine.feed_distance(&m.start, &m.end, path) * (b - a);
         let (from, to) = (m.at(a), m.at(b));
         let own = self.machine.feed_distance(&from, &to, path * (b - a));
         let ratio = if share > 0.0 { own / share } else { 1.0 };
-        let feed = if (ratio - 1.0).abs() > 0.01 {
+        Some(if (ratio - 1.0).abs() > 0.01 {
             feed * ratio
         } else {
             feed
-        };
-        let goes = |k: usize| (m.end[k] - m.start[k]).abs() > NO_TRAVEL;
-        let only_rotary = m.motion == Motion::Linear && !(0..3).any(goes);
-        Some(if only_rotary {
-            Feed::Degrees(feed)
-        } else {
-            Feed::Distance(feed)
         })
     }
 
@@ -637,8 +590,9 @@ impl<'a> Writer<'a> {
 
     // ------------------------------------------------------------ new lines
 
-    fn decimals(&self, inches: bool) -> usize {
-        usize::from(self.machine.decimals) + if inches { 2 } else { 0 }
+    /// A value as written, with the machine's decimals.
+    fn number(&self, value: f64) -> String {
+        number(value, usize::from(self.machine.decimals))
     }
 
     fn shift(&self) -> Axes {
@@ -648,11 +602,9 @@ impl<'a> Writer<'a> {
     /// The word for a true position on an axis, and the true position the
     /// controller takes it for.
     fn axis_word(&self, axis: usize, position: f64) -> (String, f64) {
-        let inches = self.modes.inches;
-        let unit = if axis < 3 { unit(inches) } else { 1.0 };
         let shift = self.shift()[axis];
-        let text = number((position - shift) / unit, self.decimals(inches));
-        let read = text.parse::<f64>().map_or(position, |v| v * unit + shift);
+        let text = self.number(position - shift);
+        let read = text.parse::<f64>().map_or(position, |v| v + shift);
         (text, read)
     }
 
@@ -677,15 +629,14 @@ impl<'a> Writer<'a> {
                 written.map_or(line.from[k] + self.drift[k], |word| word.2)
             });
             let mut center = start;
-            let inches = self.modes.inches;
             // In the order I, J, K.
             let mut by_letter = plane;
             by_letter.sort_unstable();
             for k in by_letter {
                 let side = usize::from(k == plane[1]);
-                let offset = (arc.center[k] - start[side]) / unit(inches);
-                let text = number(offset, self.decimals(inches));
-                center[side] += text.parse::<f64>().unwrap_or(offset) * unit(inches);
+                let offset = arc.center[k] - start[side];
+                let text = self.number(offset);
+                center[side] += text.parse::<f64>().unwrap_or(offset);
                 offsets.push(format!("{}{text}", OFFSET_LETTERS[k]));
             }
             let read = swept(start, end, center, arc.sweep > 0.0);
@@ -711,7 +662,7 @@ impl<'a> Writer<'a> {
         }
 
         let feed = match line.feed {
-            Some(Feed::Distance(value)) if code == 1 => Some(self.feed_as_read(&line, &axes, value)),
+            Some(value) if code == 1 => Some(self.feed_as_read(&line, &axes, value)),
             feed => feed,
         };
         let mut words = Vec::new();
@@ -760,7 +711,7 @@ impl<'a> Writer<'a> {
     /// The feed for a G1 of mm/min, as the controller will read the words. When
     /// rounding leaves a mixed move no XYZ travel, F means degrees/min: it is
     /// then lowered as far as the move's time needs, never raised.
-    fn feed_as_read(&self, line: &MotionLine, axes: &[(usize, String, f64)], value: f64) -> Feed {
+    fn feed_as_read(&self, line: &MotionLine, axes: &[(usize, String, f64)], value: f64) -> f64 {
         let held: Axes = std::array::from_fn(|k| line.from[k] + self.drift[k]);
         let mut read = held;
         for &(k, _, position) in axes {
@@ -768,39 +719,30 @@ impl<'a> Writer<'a> {
         }
         let goes = |k: usize| (read[k] - held[k]).abs() > NO_TRAVEL;
         if (0..3).any(goes) || !(3..6).any(goes) {
-            return Feed::Distance(value);
+            return value;
         }
         let path = (0..3).map(|k| line.to[k] - line.from[k]).fold(0.0, f64::hypot);
         let meant = self.machine.feed_distance(&line.from, &line.to, path);
         let turned = self.machine.feed_distance(&held, &read, 0.0);
-        Feed::Degrees(if path > NO_TRAVEL && turned < meant {
+        if path > NO_TRAVEL && turned < meant {
             value * turned / meant
         } else {
             value
-        })
+        }
     }
 
     /// The F word, if the controller does not have that feed already.
-    fn feed_word(&mut self, feed: Option<Feed>) -> Result<Option<String>> {
+    fn feed_word(&mut self, feed: Option<f64>) -> Result<Option<String>> {
         let Some(feed) = feed else {
             return Ok(None);
         };
-        let inches = self.modes.inches;
-        let (wanted, current) = match feed {
-            Feed::Degrees(value) => (value, self.modes.written_feed),
-            Feed::Distance(value) => {
-                let current = self.modes.feed.map(|f| f / unit(inches));
-                (value / unit(inches), current)
-            }
-        };
-        let decimals = self.decimals(inches);
-        let text = number(wanted, decimals);
-        if current.is_some_and(|current| number(current, decimals) == text) {
+        let text = self.number(feed);
+        if self.modes.feed.is_some_and(|current| self.number(current) == text) {
             return Ok(None);
         }
         match text.parse::<f64>() {
             Ok(value) if value > 0.0 => {
-                self.modes.set_feed(value);
+                self.modes.feed = Some(value);
                 Ok(Some(format!("F{text}")))
             }
             _ => error(Some(self.source), "a feed rate rounds to zero"),
@@ -875,18 +817,6 @@ impl<'a> Writer<'a> {
     /// Sets what the replaced lines had set. G2 and G3 are left to the next line
     /// that relies on them.
     fn restore(&mut self, target: &ControllerState) -> Result<()> {
-        let feed = self.feed_to_restore(target);
-        // An F number written in the other unit goes on a line in that unit.
-        let mut in_line = None;
-        if let Some((ref number, inches)) = feed {
-            let word = format!("F{number}");
-            if inches == target.inches {
-                in_line = Some(word);
-            } else {
-                self.push_words(&[units_code(inches).to_string(), word])?;
-                self.modes.inches = inches;
-            }
-        }
         let mut words = Vec::new();
         if let Some(code @ (0 | 1)) = target.motion {
             if self.modes.motion != target.motion {
@@ -894,22 +824,19 @@ impl<'a> Writer<'a> {
                 self.modes.motion = target.motion;
             }
         }
-        words.extend(in_line);
+        if let Some(wanted) = target.feed.map(|feed| self.number(feed)) {
+            if self.modes.feed.map(|feed| self.number(feed)).as_ref() != Some(&wanted) {
+                self.modes.feed = wanted.parse().ok();
+                words.push(format!("F{wanted}"));
+            }
+        }
         if self.modes.plane != target.plane {
             words.push(plane_code(target.plane).to_string());
             self.modes.plane = target.plane;
         }
-        if self.modes.inches != target.inches {
-            words.push(units_code(target.inches).to_string());
-            self.modes.inches = target.inches;
-        }
         if self.modes.absolute != target.absolute {
             words.push(if target.absolute { "G90" } else { "G91" }.to_string());
             self.modes.absolute = target.absolute;
-        }
-        if let Some((number, inches)) = feed {
-            self.modes.written_feed = number.parse().ok();
-            self.modes.feed = self.modes.written_feed.map(|f| f * unit(inches));
         }
         if words.is_empty() {
             return Ok(());
@@ -918,24 +845,7 @@ impl<'a> Writer<'a> {
             self.push_line(&line);
             return Ok(());
         }
-        // One word to a line, the units first since F depends on them.
-        words.sort_by_key(|word| !matches!(word.as_str(), "G20" | "G21"));
-        words
-            .into_iter()
-            .try_for_each(|word| self.push_words(&[word]))
-    }
-
-    /// The F number to write and whether it is in inches, if the controller does
-    /// not have the target's feed.
-    fn feed_to_restore(&self, target: &ControllerState) -> Option<(String, bool)> {
-        let written = |feed: Option<f64>, number_written: Option<f64>| {
-            let (feed, value) = (feed?, number_written?);
-            let inches = (feed - value).abs() > SAME;
-            Some((number(value, self.decimals(inches)), inches))
-        };
-        let wanted = written(target.feed, target.written_feed)?;
-        let current = written(self.modes.feed, self.modes.written_feed);
-        (current.as_ref() != Some(&wanted)).then_some(wanted)
+        words.into_iter().try_for_each(|word| self.push_words(&[word]))
     }
 }
 
@@ -944,13 +854,5 @@ fn plane_code(plane: Plane) -> &'static str {
         Plane::XY => "G17",
         Plane::ZX => "G18",
         Plane::YZ => "G19",
-    }
-}
-
-fn units_code(inches: bool) -> &'static str {
-    if inches {
-        "G20"
-    } else {
-        "G21"
     }
 }

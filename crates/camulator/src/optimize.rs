@@ -68,6 +68,7 @@ pub fn plan(
     stock: &Stock,
     settings: &OptimizeSettings,
 ) -> Result<Plan> {
+    check_mm(program)?;
     check_settings(settings)?;
     if analysis.results.len() != segments.len() {
         return fail("the analysis does not belong to these segments");
@@ -94,6 +95,17 @@ pub fn plan(
         at = end;
     }
     Ok(Plan { edits })
+}
+
+/// Only programs in mm throughout are optimized.
+pub(crate) fn check_mm(program: &Program) -> Result<()> {
+    match program.lines.iter().find(|line| line.state_after.inches) {
+        Some(line) => Err(Error {
+            message: "inch programs can be simulated but not optimized".to_string(),
+            line: Some(line.id),
+        }),
+        None => Ok(()),
+    }
 }
 
 /// One entry per program line.

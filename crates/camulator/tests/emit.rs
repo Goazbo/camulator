@@ -647,12 +647,6 @@ fn coordinates_are_written_with_the_g92_shift() {
 }
 
 #[test]
-fn inch_files_get_two_more_decimals() {
-    let out = emitted("G20\nG1 X1 F10\n", &[rapid((0, 1.0 / 3.0), (0, 2.0 / 3.0))]);
-    assert_eq!(out, "G20\nG1 X0.33333 F10\nG0 X0.66667\nG1 X1\n");
-}
-
-#[test]
 fn mm_files_are_rounded_to_the_machine_decimals() {
     let text = "G1 X10 F600\n";
     let edits = [rapid((0, 1.0 / 3.0), (0, 2.0 / 3.0))];
@@ -798,13 +792,6 @@ fn a_distance_mode_set_on_a_deleted_line_still_applies() {
 }
 
 #[test]
-fn units_set_on_a_deleted_line_still_apply() {
-    check_relink("G1 X10 F600\nG20 X1 F20\nX2\nX3\n", 0, 1);
-    check_relink("G20\nG1 X1 F20\nG21 X40 F600\nX50\n", 0, 1);
-    check_relink("G1 X10 F600\nG20 X1\nX2\n", 0, 1);
-}
-
-#[test]
 fn a_plane_set_on_a_deleted_line_still_applies() {
     // The last line is an arc in the plane the deleted line chose.
     check_relink("G1 X10 F600\nG18 X20\nG2 X30 I5\n", 0, 1);
@@ -814,7 +801,7 @@ fn a_plane_set_on_a_deleted_line_still_applies() {
 
 #[test]
 fn modes_set_on_a_split_line_apply_to_every_piece() {
-    let text = "G1 X10 F600\nG91 G20 G1 X1 F10\nX1\n";
+    let text = "G1 X10 F600\nG91 G1 X1 F10\nX1\n";
     for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75)] {
         check(text, &[rapid((1, from), (1, to))]);
         check(text, &[relink(text, (1, from), (1, to))]);
@@ -824,7 +811,7 @@ fn modes_set_on_a_split_line_apply_to_every_piece() {
 #[test]
 fn mode_only_lines_inside_an_edit_stay_and_the_state_is_right_after_them() {
     for line in [
-        "F100", "G1 F100", "G91", "G20", "G18", "G19", "G91 G20 F5", "N7 F80",
+        "F100", "G1 F100", "G91", "G18", "G19", "G91 F5", "N7 F80",
     ] {
         // The second move repeats every mode the line may have changed.
         let text = format!("G1 X10 F600\n{line}\nG90 G21 G17 G1 X20 F500\nX30\n");
@@ -875,57 +862,25 @@ fn a_line_after_drop_turns_keeps_its_place() {
     );
 }
 
-// ---------------------------------------------------------------- restoring F for rotary moves
-
 #[test]
-fn the_f_number_for_a_later_rotary_move_survives_a_unit_change() {
-    // F600 was given in mm. The turn after G20 takes the number 600 as
-    // degrees/min, so restoring "F23.622" in inches would slow it 25 times.
-    check_relink("G1 X10 F600\nG20\nG1 X1\nG1 A90\n", 1, 1);
-    check_relink("G20\nG1 X1 F20\nG21\nG1 X40\nG1 A90\n", 1, 1);
+fn a_plan_for_a_program_with_an_inch_line_is_an_error_that_names_the_first() {
+    let program = program("G1 X10 F600\nG1 X20\nG20\nG1 X1\nG21\n");
+    let plan = Plan {
+        edits: vec![rapid((0, 0.0), (0, 1.0))],
+    };
+    let error = emit(&program, &plan, &machine()).expect_err("an inch line");
+    assert_eq!(error.line, Some(2), "{error}");
 }
 
-#[test]
-fn an_f_written_in_the_other_unit_is_restored_inside_that_unit() {
-    let text = "G1 X10 F600\nG20\nG1 X1\nG1 A90\n";
-    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
-    // 10 mm = 0.3937 in, 1 mm = 0.03937 in, 150 mm/min = 5.90551 in/min.
-    assert_eq!(
-        out,
-        "G1 X10 F600\nG20\nG0 Z0.3937\nG0 X1\nG0 Z0.03937\nG1 Z0 F5.90551\n\
-         G21 F600\nG20\nG1 A90\n"
-    );
-    let text = "G20\nG1 X1 F20\nG21\nG1 X40\nG1 A90\n";
-    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
-    assert!(out.ends_with("\nG20 F20\nG21\nG1 A90\n"), "{out}");
-}
+// ---------------------------------------------------------------- G91 and G92
+
+const MODES: [&str; 4] = ["", "G91\n", "G92 X1 Y2 Z3\n", "G92 X1 Y2 Z3\nG91\n"];
 
 #[test]
-fn an_f_written_in_the_current_unit_is_restored_on_one_line() {
-    let text = "G20\nG1 X1 F20\nG1 X2\nG1 A90\n";
-    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
-    assert!(out.ends_with("G1 Z0 F5.90551\nF20\nG1 A90\n"), "{out}");
-}
-
-// ---------------------------------------------------------------- G91, inches, G92
-
-const MODES: [(&str, &str); 8] = [
-    ("", ""),
-    ("", "G91\n"),
-    ("G20\n", ""),
-    ("G20\n", "G91\n"),
-    ("", "G92 X1 Y2 Z3\n"),
-    ("", "G92 X1 Y2 Z3\nG91\n"),
-    ("G20\n", "G92 X1 Y2 Z3\n"),
-    ("G20\n", "G92 X1 Y2 Z3\nG91\n"),
-];
-
-#[test]
-fn rapid_and_relink_in_every_combination_of_g91_inches_and_g92() {
-    for (units, modes) in MODES {
-        let text = format!(
-            "{units}G0 X1 Y1 Z1\n{modes}G1 X2 F20\nG1 X3 Y2\nG1 Z2\nG1 X4 Y3\nX5\nM5\n"
-        );
+fn rapid_and_relink_in_every_combination_of_g91_and_g92() {
+    for modes in MODES {
+        let text =
+            format!("G0 X1 Y1 Z1\n{modes}G1 X2 F20\nG1 X3 Y2\nG1 Z2\nG1 X4 Y3\nX5\nM5\n");
         // Split at both ends, in the middle, and whole.
         check(&text, &[relink(&text, (1, 0.5), (3, 1.0))]);
         check(&text, &[relink(&text, (1, 0.0), (4, 0.25))]);
@@ -998,11 +953,9 @@ const ARCS: &[&str] = &[
 #[test]
 fn split_arcs_keep_their_center_direction_and_ends() {
     for arc in ARCS {
-        for units in ["", "G20\n"] {
-            let text = format!("{units}{arc} F20\nG1 X1 Y1 Z1\n");
-            for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.1, 0.9), (0.0, 1.0)] {
-                check(&text, &[relink(&text, (0, from), (0, to))]);
-            }
+        let text = format!("{arc} F20\nG1 X1 Y1 Z1\n");
+        for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.1, 0.9), (0.0, 1.0)] {
+            check(&text, &[relink(&text, (0, from), (0, to))]);
         }
     }
 }
@@ -1071,19 +1024,15 @@ fn a_tiny_piece_of_a_steep_helix_is_a_g1_not_a_full_circle() {
 // ---------------------------------------------------------------- rotary
 
 #[test]
-fn rotary_words_are_split_like_the_others_and_never_converted() {
-    for units in ["", "G20\n"] {
-        let text = format!(
-            "{units}G0 X0 A10\nG1 X2 A370 F20\nG1 A720\nG1 X4 A-90\nG1 X5\n"
-        );
-        for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.0, 1.0)] {
-            for m in 1..3 {
-                check(&text, &[rapid((m, from), (m, to))]);
-                check(&text, &[relink(&text, (m, from), (m, to))]);
-            }
+fn rotary_words_are_split_like_the_others() {
+    let text = "G0 X0 A10\nG1 X2 A370 F20\nG1 A720\nG1 X4 A-90\nG1 X5\n";
+    for (from, to) in [(0.0, 0.5), (0.5, 1.0), (0.25, 0.75), (0.0, 1.0)] {
+        for m in 1..3 {
+            check(text, &[rapid((m, from), (m, to))]);
+            check(text, &[relink(text, (m, from), (m, to))]);
         }
-        check(&text, &[relink(&text, (1, 0.5), (3, 0.5))]);
     }
+    check(text, &[relink(text, (1, 0.5), (3, 0.5))]);
 }
 
 #[test]
@@ -1108,13 +1057,13 @@ fn zero_is_never_negative_and_numbers_have_no_trailing_zeros() {
     check(text, &[relink(text, (0, 0.0), (0, 1.0))]);
 }
 
-const LONG: &str = "G20\n\
-    G0 X-12.345 Y-12.345 Z-12.345 A-3600.125 B-3600.125 C-3600.125\n\
-    G1 X-23.4567 Y-23.4567 Z-23.4567 A-7200.125 B-7200.125 C-7200.125 F10\n\
+const LONG: &str = "\
+    G0 X-1234.567 Y-1234.567 Z-1234.567 A-3600.125 B-3600.125 C-3600.125\n\
+    G1 X-2345.678 Y-2345.678 Z-2345.678 A-7200.125 B-7200.125 C-7200.125 F10\n\
     G1 X1\n";
 
 #[test]
-fn six_axes_in_inches_fit_in_63_characters() {
+fn six_axes_fit_in_63_characters() {
     // With spaces the G0 is too long; without them it fits. A G1 piece fits
     // only if its F goes on a line of its own. `check_on` measures new lines.
     let machine = limited(Some(63));
@@ -1436,8 +1385,6 @@ fn split_pieces_keep_their_speed_while_the_radius_changes() {
             assert_pieces_keep_their_time(text, relink(text, (1, from), (1, to)));
             assert_pieces_keep_their_time(text, rapid((1, from), (1, to)));
         }
-        let inches = format!("G20\n{text}");
-        assert_pieces_keep_their_time(&inches, rapid((1, 0.25), (1, 0.75)));
     }
 }
 
@@ -1611,21 +1558,16 @@ fn number(value: f64) -> String {
 /// One random line, given the state of the program so far.
 fn random_line(random: &mut Random, state: &ControllerState) -> String {
     use camulator::gcode::Plane;
-    let unit = if state.inches { 25.4 } else { 1.0 };
-    let small = if state.inches { 0.25 } else { 2.0 };
+    let small = 2.0;
     // What the program would have to write to stay where it is.
-    let written = |axis: usize| {
-        let scale = if axis < 3 { unit } else { 1.0 };
-        (state.position[axis].unwrap() - state.shift[axis]) / scale
-    };
+    let written = |axis: usize| state.position[axis].unwrap() - state.shift[axis];
     match random.below(12) {
         0 => format!("(comment {})", random.below(100)),
         1 => random
             .pick(&["G90", "G91", "G17", "G18", "G19"])
             .to_string(),
-        2 if random.chance(2) => (if state.inches { "G21" } else { "G20" }).to_string(),
-        2 if state.inches => format!("G21 F{}", 300 + random.below(600)),
-        2 => format!("G20 F{}", 10 + random.below(30)),
+        2 if random.chance(2) => "G21".to_string(),
+        2 => format!("F{}", 300 + random.below(600)),
         3 => {
             let letter = random.pick(&['X', 'Y', 'Z', 'A']);
             format!("G92 {letter}{}", random.below(9) as i64 - 4)

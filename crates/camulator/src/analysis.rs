@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::cut::touches;
 use crate::geom::{LineId, Result, SegmentId};
 use crate::segment::Segment;
-use crate::sim::{check_tools, for_each, in_parallel, Progress, Stop, ToolMap};
+use crate::sim::{for_each, in_parallel, Progress, Stop, ToolMap};
 use crate::voxel::VoxelGrid;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,6 +49,8 @@ pub struct Bin {
     pub minutes: f64,
 }
 
+/// Every feed segment must have a cutter in `tools`, as `sim::run` checks:
+/// panics otherwise.
 pub fn analyze(
     grid: &dyn VoxelGrid,
     segments: &[Segment],
@@ -56,7 +58,6 @@ pub fn analyze(
     settings: &Settings,
     progress: &dyn Progress,
 ) -> Result<Analysis> {
-    check_tools(segments, tools)?;
     let workers = settings.workers.max(1);
     let stop = Stop::new(progress);
     let owned = owned_voxels(grid, segments.len(), workers, &stop);

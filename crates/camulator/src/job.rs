@@ -1,7 +1,6 @@
 //! All user settings, save/load, runs the whole pipeline.
 
 use std::path::Path;
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +12,7 @@ use crate::geom::{Axes, Error, Result};
 use crate::machine::Machine;
 use crate::optimize::{plan, OptimizeSettings, Plan};
 use crate::segment::{split, Segment};
-use crate::sim::{self, Progress, ToolMap};
+use crate::sim::{self, check_tools, Progress, ToolMap};
 use crate::stock::Stock;
 use crate::tool::Tool;
 use crate::verify::{compare, Report, Simulated};
@@ -73,16 +72,12 @@ impl Job {
 
     pub fn simulate(&self, progress: &dyn Progress) -> Result<Simulation> {
         let tools = self.checked_tools()?;
-        let run = OneRun::new(progress);
-        let simulation = self.run_pipeline(&self.gcode, &tools, &run)?;
-        run.finish();
-        Ok(simulation)
+        self.run_pipeline(&self.gcode, &tools, progress)
     }
 
     /// Plans, emits, simulates the output and compares.
     pub fn optimize(&self, before: &Simulation, progress: &dyn Progress) -> Result<Optimized> {
         let tools = self.checked_tools()?;
-        check_cancelled(progress)?;
         let plan = plan(
             &before.program,
             &before.segments,
@@ -91,13 +86,9 @@ impl Job {
             &self.stock,
             &self.optimize,
         )?;
-        check_cancelled(progress)?;
         let gcode = emit(&before.program, &plan, &self.machine)?;
-        let run = OneRun::new(progress);
-        let simulation = self.run_pipeline(&gcode, &tools, &run)?;
+        let simulation = self.run_pipeline(&gcode, &tools, progress)?;
         let report = compare(&simulated(before), &simulated(&simulation))?;
-        check_cancelled(progress)?;
-        run.finish();
         Ok(Optimized { gcode, plan, simulation, report })
     }
 
@@ -122,24 +113,16 @@ impl Job {
     }
 
     /// The simulation of `gcode` with the settings of this job.
-    fn run_pipeline(&self, gcode: &str, tools: &ToolMap, run: &OneRun) -> Result<Simulation> {
-        check_cancelled(run)?;
+    fn run_pipeline(&self, gcode: &str, tools: &ToolMap, progress: &dyn Progress) -> Result<Simulation> {
         let program = parse(gcode, self.start, &self.machine.dialect)?;
-        check_cancelled(run)?;
         let segments = split(&program, &self.machine, &self.stock, self.granularity)?;
-        check_cancelled(run)?;
-        // Before the grid is allocated; the segments are in program order.
-        if let Some(s) = segments.iter().find(|s| !s.rapid && !tools.contains_key(&s.tool)) {
-            let message = format!("no cutter is set for tool {}", s.tool);
-            return Err(Error { message, line: Some(s.line) });
-        }
+        // Before the grid is allocated.
+        check_tools(&segments, tools)?;
         let grid = create(&self.stock, self.voxel)?;
-        check_cancelled(run)?;
-        sim::run(grid.as_ref(), &segments, tools, self.analysis.workers, run)?;
-        check_cancelled(run)?;
-        run.next_stage();
-        let analysis = analyze(grid.as_ref(), &segments, tools, &self.analysis, run)?;
-        check_cancelled(run)?;
+        let workers = self.analysis.workers;
+        sim::run(grid.as_ref(), &segments, tools, workers, &Stage { progress, before: 0 })?;
+        let second = Stage { progress, before: STAGE_STEPS };
+        let analysis = analyze(grid.as_ref(), &segments, tools, &self.analysis, &second)?;
         Ok(Simulation { program, segments, grid, analysis })
     }
 }
@@ -155,55 +138,23 @@ pub fn save_gcode(optimized: &Optimized, path: &Path, override_check: bool) -> R
 
 /// Progress steps of each long stage, whatever it counts.
 const STAGE_STEPS: usize = 1000;
-/// The simulation and the analysis.
-const ALL_STEPS: usize = 2 * STAGE_STEPS;
 
-/// Presents the two long stages to the caller as one run that never goes
-/// backwards.
-struct OneRun<'a> {
+/// Puts the progress of one of the two long stages, the simulation and the
+/// analysis, on a scale they share.
+struct Stage<'a> {
     progress: &'a dyn Progress,
-    /// (steps before the current stage, last steps reported). Locked while
-    /// reporting, to keep the reports of the workers in order.
-    state: Mutex<(usize, Option<usize>)>,
+    /// Steps of the stage before this one.
+    before: usize,
 }
 
-impl<'a> OneRun<'a> {
-    fn new(progress: &'a dyn Progress) -> OneRun<'a> {
-        OneRun { progress, state: Mutex::new((0, None)) }
-    }
-
-    fn next_stage(&self) {
-        self.state.lock().expect("progress does not panic").0 += STAGE_STEPS;
-    }
-
-    /// Only this reports the end, so that a run that fails never shows it.
-    fn finish(&self) {
-        self.progress.report(ALL_STEPS, ALL_STEPS);
-    }
-}
-
-impl Progress for OneRun<'_> {
+impl Progress for Stage<'_> {
     fn report(&self, done: usize, total: usize) {
-        let mut state = self.state.lock().expect("progress does not panic");
-        let (before, last) = *state;
-        let in_stage = if total == 0 { STAGE_STEPS } else { done.min(total) * STAGE_STEPS / total };
-        let steps = (before + in_stage).min(ALL_STEPS - 1);
-        if last.map_or(true, |last| steps > last) {
-            state.1 = Some(steps);
-            self.progress.report(steps, ALL_STEPS);
-        }
+        let steps = if total == 0 { STAGE_STEPS } else { done * STAGE_STEPS / total };
+        self.progress.report(self.before + steps, 2 * STAGE_STEPS);
     }
 
     fn cancelled(&self) -> bool {
         self.progress.cancelled()
-    }
-}
-
-fn check_cancelled(progress: &dyn Progress) -> Result<()> {
-    if progress.cancelled() {
-        Err(error("cancelled".to_string()))
-    } else {
-        Ok(())
     }
 }
 

@@ -218,8 +218,8 @@ pub struct ControllerState {
     pub inches: bool,
     /// Always mm/min, also when the file is in inches.
     pub feed: Option<f64>,
-    /// The F number as written, for moves where it means degrees/min. It was
-    /// written in inches when it differs from `feed`.
+    /// The F number as written, which is what a move of only A takes, in
+    /// degrees/min.
     pub written_feed: Option<f64>,
     /// Set by T. Not in the spindle until M6.
     pub selected_tool: u32,
@@ -405,6 +405,7 @@ pub struct Analysis {
 #[derive(Clone, Copy, Debug)]
 pub struct Bin { pub from: f64, pub to: f64, pub minutes: f64 }
 
+/// Every feed segment must have a cutter in `tools`, as sim::run checks.
 pub fn analyze(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<Analysis>;
 /// Cutting segments only, weighted by time.
 pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<Bin>;
@@ -458,7 +459,7 @@ pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate>;
 Uses: geom, machine, gcode, optimize.
 
 /// An empty plan returns the input byte for byte. Coordinates are written with
-/// the G92 shift that applies at that line.
+/// the G92 shift that applies at that line. Editing an inch program is an error.
 pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>;
 
 

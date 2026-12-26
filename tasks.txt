@@ -93,7 +93,7 @@ PHASE 2B - SIMPLIFY
 
 [ ] 2b.1 One A axis: a table along X. No B, C or tilting head.
 [ ] 2b.2 cut: the tool only leans in the YZ plane.
-[ ] 2b.3 Inch files are simulated but not optimized; check tools and order
+[x] 2b.3 Inch files are simulated but not optimized; check tools and order
          progress in one place.
          check for all: the optimized gcode of every test file in mm is
          byte for byte what it was before.

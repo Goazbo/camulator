@@ -412,16 +412,7 @@ fn cancelling_returns_an_error() {
     }
 }
 
-// unmapped tools
-
-#[test]
-fn a_feed_segment_with_an_unmapped_tool_is_an_error() {
-    let g = block();
-    cut_some(g.as_ref(), 1, 1);
-    let segment = Segment { tool: 9, ..some_feed(1) };
-    let result = analyze(g.as_ref(), &[segment], &tools(), &settings(VOXEL), &Quiet);
-    assert!(result.is_err());
-}
+// unmapped tools; feed segments are the caller's to check
 
 #[test]
 fn a_g0_with_an_unmapped_tool_is_air() {
@@ -751,17 +742,6 @@ fn an_analysis_cancelled_at_the_last_moment_never_reports_the_total() {
         assert!(analyze_with(g.as_ref(), &segments, workers, &progress).is_err());
         assert!(!progress.seen.into_inner().unwrap().contains(&(640, 640)));
     }
-}
-
-#[test]
-fn of_several_unmapped_tools_the_earliest_in_the_program_is_named() {
-    let g = block();
-    let mut segments: Vec<_> = (1..=20).map(some_feed).collect();
-    segments[5] = Segment { tool: 9, ..some_rapid(6) };
-    segments[8].tool = 9;
-    segments[15].tool = 8;
-    let error = analyze_with(g.as_ref(), &segments, 4, &Quiet).expect_err("two tools are unmapped");
-    assert_eq!(error.line, Some(segments[8].line));
 }
 
 /// A grid of 8 voxels in a row, so that few checks come before the segments.

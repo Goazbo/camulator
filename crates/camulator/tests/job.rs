@@ -684,16 +684,13 @@ fn air_is_removed_after_g92() {
 }
 
 #[test]
-fn air_is_removed_from_an_inch_file() {
+fn an_inch_file_is_simulated_but_not_optimized() {
     let job = job("G20\nT1 M6\nG0 X-0.6 Y0 Z0.2\nG0 Z-0.04\nG1 X0.9 F24\nG0 Z0.2\n");
-    let (before, optimized) = optimize(&job);
+    let before = simulate(&job);
     // 20 x 4 x 1 mm: 0.04 in is 1.016 mm, two layers of voxels.
     assert!((volume(&before) - 80.0).abs() < EPS, "{}", volume(&before));
-    assert_eq!(optimized.plan.edits.len(), 1);
-    assert_passed(&optimized);
-    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
-    assert!(saved_minutes(&optimized) > 0.0);
-    assert!(optimized.gcode.starts_with("G20\n"), "{}", optimized.gcode);
+    let error = job.optimize(&before, &Watch::default()).unwrap_err();
+    assert_eq!(error.line, Some(0), "{error}");
 }
 
 #[test]
