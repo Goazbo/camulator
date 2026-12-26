@@ -2,10 +2,12 @@
 //! output must look like for these tests to find the numbers, is in the "cli"
 //! section of interfaces.txt.
 
+#[path = "../../camulator/tests/common/mod.rs"]
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use camulator::analysis::Settings;
@@ -14,6 +16,7 @@ use camulator::machine::{Dialect, Machine};
 use camulator::optimize::OptimizeSettings;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
+use common::TempDir;
 
 // The stock is a 20 x 10 x 5 box of 0.5 mm voxels, X0 Y0 at the middle of its
 // left end, Z0 on top: X 0..20, Y -5..5, Z -5..0. T1 is a flat cutter of
@@ -88,31 +91,9 @@ fn job(gcode: &str) -> Job {
     }
 }
 
-/// A directory of its own, removed when dropped. The program runs in it, so
-/// that file names can be given without it.
-struct TempDir(PathBuf);
-
+/// The program runs in the directory, so that file names can be given without
+/// it.
 impl TempDir {
-    fn new() -> TempDir {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let name = format!(
-            "camulator-cli-{}-{}-{nanos}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        );
-        let path = std::env::temp_dir().join(name);
-        std::fs::create_dir(&path).unwrap();
-        TempDir(path)
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
     fn write(&self, name: &str, content: impl AsRef<[u8]>) {
         std::fs::write(self.file(name), content).unwrap();
     }
@@ -128,23 +109,8 @@ impl TempDir {
         std::fs::read(self.file(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
-    fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(&self.0)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-
     fn run(&self, args: &[&str]) -> Run {
         run_in(&self.0, args)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

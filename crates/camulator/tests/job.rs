@@ -1,6 +1,7 @@
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 use std::sync::Mutex;
 
 use camulator::analysis::{Analysis, Class, Settings};
@@ -15,33 +16,27 @@ use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
 use camulator::verify::Report;
 use camulator::voxel::{create, VoxelGrid, MATERIAL};
+use common::{centerline_stock, every_voxel, TempDir, EPS};
 
 // Unless a test says otherwise: a 20 x 10 x 5 box of 0.5 mm voxels, X0 Y0 at
 // the middle of its left end, Z0 on top. So the stock is X 0..20, Y -5..5,
 // Z -5..0 in program coordinates. T1 is a flat cutter of diameter 4, T2 of 2.
 // G0 is straight at 1200 mm/min, segments are 1 mm, the air margin 0.5 mm.
 
-const EPS: f64 = 1e-9;
-
 // helpers
 
 fn machine() -> Machine {
     Machine {
-        name: "test".to_string(),
         notes: "made up".to_string(),
         rotary: None,
         max_rate: [1200.0, 1200.0, 1200.0, 36000.0],
-        rapid_is_straight: true,
-        decimals: 3,
-        dialect: Dialect::default(),
+        ..common::machine()
     }
 }
 
 /// A table A axis along X through the stock centerline.
 fn rotary_machine() -> Machine {
-    // A turn counts as the circumference alone, at least that of radius 1.
-    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
-    let a = RotaryAxis { center: [0.0, 0.0], reversed: true, feed_rule };
+    let a = RotaryAxis { reversed: true, ..common::table() };
     Machine { rotary: Some(a), ..machine() }
 }
 
@@ -143,61 +138,13 @@ fn saved_minutes(optimized: &Optimized) -> f64 {
 /// Voxels that are material in one grid and not in the other.
 fn differences(a: &VoxelGrid, b: &VoxelGrid) -> usize {
     assert_eq!(a.dims(), b.dims());
-    let [nx, ny, nz] = a.dims();
-    let mut count = 0;
-    for x in 0..nx {
-        for y in 0..ny {
-            for z in 0..nz {
-                count += usize::from((a.get(x, y, z) == MATERIAL) != (b.get(x, y, z) == MATERIAL));
-            }
-        }
-    }
-    count
+    let material = |grid: &VoxelGrid, [x, y, z]: [usize; 3]| grid.get(x, y, z) == MATERIAL;
+    every_voxel(a).into_iter().filter(|&v| material(a, v) != material(b, v)).count()
 }
 
 #[track_caller]
 fn assert_passed(optimized: &Optimized) {
     assert!(optimized.report.passed, "{:?}", optimized.report);
-}
-
-/// A directory of its own, removed when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> TempDir {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let name = format!(
-            "camulator-job-{}-{}-{nanos}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        );
-        let path = std::env::temp_dir().join(name);
-        std::fs::create_dir(&path).unwrap();
-        TempDir(path)
-    }
-
-    fn file(&self, name: &str) -> PathBuf {
-        self.0.join(name)
-    }
-
-    fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(&self.0)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 // save and load
@@ -676,7 +623,7 @@ const FOUR_AXIS: &str = "T1 M6\nG0 X5 Y0 Z8 A0\nG1 Z4 F300\nG1 X15 F600\nG0 Z8\n
 fn air_on_a_table_rotary_axis_is_removed() {
     let mut job = job(FOUR_AXIS);
     let shape = StockShape::Cylinder { length: 20.0, diameter: 10.0 };
-    job.stock = Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] };
+    job.stock = centerline_stock(shape);
     job.machine = rotary_machine();
     let (before, optimized) = optimize(&job);
     assert!(!optimized.plan.edits.is_empty());
@@ -820,7 +767,7 @@ fn box_job(name: &str) -> Job {
 fn cylinder_job(name: &str) -> Job {
     let shape = StockShape::Cylinder { length: 40.0, diameter: 20.0 };
     Job {
-        stock: Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] },
+        stock: centerline_stock(shape),
         machine: rotary_machine(),
         ..box_job(name)
     }
@@ -903,11 +850,7 @@ fn slab_jobs() -> Vec<(&'static str, Job)> {
     let flat_job = |gcode| Job { voxel: 0.3, ..job(gcode) };
     let round = |gcode| Job {
         machine: rotary_machine(),
-        stock: Stock {
-            shape: StockShape::Cylinder { length: 20.0, diameter: 8.0 },
-            z_zero: ZZero::Centerline,
-            xy_zero: [0.0, 0.0],
-        },
+        stock: centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 8.0 }),
         ..flat_job(gcode)
     };
     vec![("3 axis", flat_job(THREE_AXIS)), ("A turning", round(A_TURNING)), ("indexed", round(INDEXED))]
@@ -915,13 +858,8 @@ fn slab_jobs() -> Vec<(&'static str, Job)> {
 
 fn assert_same_grid(a: &VoxelGrid, b: &VoxelGrid, what: &str) {
     assert_eq!((a.size(), a.dims(), a.origin()), (b.size(), b.dims(), b.origin()), "{what}");
-    let [nx, ny, nz] = a.dims();
-    for x in 0..nx {
-        for y in 0..ny {
-            for z in 0..nz {
-                assert_eq!(a.get(x, y, z), b.get(x, y, z), "{what}: voxel {x} {y} {z}");
-            }
-        }
+    for [x, y, z] in every_voxel(a) {
+        assert_eq!(a.get(x, y, z), b.get(x, y, z), "{what}: voxel {x} {y} {z}");
     }
 }
 
@@ -962,13 +900,9 @@ fn a_view_of_too_many_voxels_holds_every_nth_one() {
                     assert!((corner(&view) - corner(&full)).abs() < EPS);
                 }
                 let sample = |i: usize, d: usize| (i * n + n / 2).min(d - 1);
-                for x in 0..dims[0] {
-                    for y in 0..dims[1] {
-                        for z in 0..dims[2] {
-                            let want = full.get(sample(x, nx), sample(y, ny), sample(z, nz));
-                            assert_eq!(view.get(x, y, z), want, "{what} {n}: {x} {y} {z}");
-                        }
-                    }
+                for [x, y, z] in every_voxel(&view) {
+                    let want = full.get(sample(x, nx), sample(y, ny), sample(z, nz));
+                    assert_eq!(view.get(x, y, z), want, "{what} {n}: {x} {y} {z}");
                 }
             }
         }

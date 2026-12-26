@@ -1,15 +1,18 @@
 //! The HTTP API as interfaces.txt describes it, seen from outside: every test
 //! starts a server on a free port with a data directory of its own.
 
+#[path = "../../camulator/tests/common/mod.rs"]
+mod common;
+
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use camulator::job::Job;
 use camulator::tool::ToolLibrary;
 use camulator_server::{start, ServerConfig};
+use common::TempDir;
 use serde_json::{json, Value};
 
 /// Longer than anything should take, also on a busy machine.
@@ -230,30 +233,11 @@ impl Events {
 
 // servers
 
-/// A directory of its own, removed when dropped. data_dir is "data" inside it
-/// and does not exist yet, so that anything written beside it shows.
-struct TempDir(PathBuf);
-
+/// data_dir is "data" inside the directory and does not exist yet, so that
+/// anything written beside it shows.
 impl TempDir {
-    fn new() -> TempDir {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let number = NEXT.fetch_add(1, Ordering::SeqCst);
-        let name = format!("camulator-server-{}-{number}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        // Left over from an earlier process with the same id.
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir(&path).unwrap();
-        TempDir(path)
-    }
-
     fn data(&self) -> PathBuf {
-        self.0.join("data")
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.file("data")
     }
 }
 

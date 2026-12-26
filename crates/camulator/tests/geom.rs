@@ -5,24 +5,16 @@ fn error(line: Option<u32>) -> Error {
 }
 
 #[test]
-fn display_counts_lines_from_one() {
-    assert_eq!(error(Some(11)).to_string(), "line 12: bad word");
-}
-
-#[test]
-fn display_shows_the_first_line_as_line_1() {
-    assert_eq!(error(Some(0)).to_string(), "line 1: bad word");
-}
-
-#[test]
-fn display_without_a_line_is_the_message_alone() {
-    assert_eq!(error(None).to_string(), "bad word");
-}
-
-#[test]
-fn display_of_the_largest_line_id_does_not_overflow() {
-    // u32::MAX + 1 = 4294967296
-    assert_eq!(error(Some(u32::MAX)).to_string(), "line 4294967296: bad word");
+fn display_counts_lines_from_one_and_shows_only_a_known_line() {
+    for (name, line, expected) in [
+        ("a line", Some(11), "line 12: bad word"),
+        ("the first line is line 1", Some(0), "line 1: bad word"),
+        ("without a line, the message alone", None, "bad word"),
+        // u32::MAX + 1 = 4294967296
+        ("the largest line id does not overflow", Some(u32::MAX), "line 4294967296: bad word"),
+    ] {
+        assert_eq!(error(line).to_string(), expected, "{name}");
+    }
 }
 
 #[test]
