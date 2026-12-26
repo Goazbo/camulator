@@ -83,6 +83,12 @@ pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<VoxelGrid> {
     VoxelGrid::new(size, dims, origin)
 }
 
+/// Where a grid of `count` voxels along an axis is seen as blocks of `step`
+/// voxels a side: the voxel that stands for block `i`, its center one.
+pub(crate) fn block_voxel(i: usize, step: usize, count: usize) -> usize {
+    (i * step).saturating_add(step / 2).min(count - 1)
+}
+
 /// About 4 TB as one grid.
 const MAX_VOXELS: u64 = 1 << 40;
 

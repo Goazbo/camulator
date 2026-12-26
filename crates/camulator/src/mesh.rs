@@ -1,7 +1,7 @@
 //! Voxel grid -> triangles for the 3D view.
 
 use crate::geom::SegmentId;
-use crate::voxel::{VoxelGrid, NEVER};
+use crate::voxel::{block_voxel, VoxelGrid, NEVER};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mesh {
@@ -51,8 +51,7 @@ impl Blocks<'_> {
     /// The value of the voxel that decides what the block looks like.
     fn value(&self, block: [usize; 3]) -> u32 {
         let dims = self.grid.dims();
-        let [x, y, z] =
-            [0, 1, 2].map(|i| (block[i] * self.step).saturating_add(self.step / 2).min(dims[i] - 1));
+        let [x, y, z] = [0, 1, 2].map(|i| block_voxel(block[i], self.step, dims[i]));
         self.grid.get(x, y, z)
     }
 
