@@ -7,7 +7,6 @@ use crate::machine::Dialect;
 
 mod block;
 
-pub(crate) use block::words;
 use block::{without_bom, Block, DropTurns, Words, G92, LineResult};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,6 +81,20 @@ pub enum LineContent {
     ModeOnly,
     /// Anything else. Air is never joined across it.
     Barrier,
+}
+
+impl LineContent {
+    /// A line that air is not joined across, and whose move is never edited.
+    pub(crate) fn is_blocking(self) -> bool {
+        matches!(
+            self,
+            LineContent::Barrier
+                | LineContent::Move {
+                    has_other_commands: true,
+                    ..
+                }
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,6 +233,45 @@ pub(crate) fn plane_axes(plane: Plane) -> [usize; 3] {
         Plane::XY => [0, 1, 2],
         Plane::ZX => [2, 0, 1],
         Plane::YZ => [1, 2, 0],
+    }
+}
+
+/// The modes that later lines rely on. The parser and the writer both follow
+/// them, and must agree on what a line does.
+pub(crate) struct Modes {
+    /// None before the first G0-G3 and after G80.
+    pub(crate) motion: Option<u8>,
+    pub(crate) plane: Plane,
+    pub(crate) absolute: bool,
+    /// As written.
+    pub(crate) feed: Option<f64>,
+}
+
+impl Modes {
+    fn apply(&mut self, block: &Block, rapid_has_own_feed: bool) {
+        self.plane = block.plane.unwrap_or(self.plane);
+        self.absolute = block.absolute.unwrap_or(self.absolute);
+        if block.cancel_motion {
+            self.motion = None;
+        }
+        self.motion = block.motion.or(self.motion);
+        let mut feed = block.feed;
+        if rapid_has_own_feed && feed.is_some() {
+            if block.motion.is_none() && !block.has_axes() {
+                self.motion = Some(1);
+            } else if self.motion == Some(0) {
+                feed = None;
+            }
+        }
+        self.feed = feed.or(self.feed);
+    }
+
+    /// Takes in a line that the parser has accepted. Only after the program's
+    /// end can there be one that it cannot read, and nothing depends on those.
+    pub(crate) fn read(&mut self, text: &str, rapid_has_own_feed: bool) {
+        if let Ok(block) = Block::read(without_bom(text)) {
+            self.apply(&block, rapid_has_own_feed);
+        }
     }
 }
 
@@ -385,22 +437,18 @@ impl Interpreter {
     /// Everything on a line that takes effect before its motion.
     fn apply_modes(&mut self, block: &Block) {
         let state = &mut self.state;
+        let mut modes = Modes {
+            motion: state.motion,
+            plane: state.plane,
+            absolute: state.absolute,
+            feed: None,
+        };
+        modes.apply(block, self.rapid_has_own_feed);
+        state.motion = modes.motion;
+        state.plane = modes.plane;
+        state.absolute = modes.absolute;
         state.inches = block.inches.unwrap_or(state.inches);
-        state.absolute = block.absolute.unwrap_or(state.absolute);
-        state.plane = block.plane.unwrap_or(state.plane);
-        if block.cancel_motion {
-            state.motion = None;
-        }
-        state.motion = block.motion.or(state.motion);
-        let mut feed = block.feed;
-        if self.rapid_has_own_feed && feed.is_some() {
-            if block.motion.is_none() && !block.has_axes() {
-                state.motion = Some(1);
-            } else if state.motion == Some(0) {
-                feed = None;
-            }
-        }
-        if let Some(feed) = feed {
+        if let Some(feed) = modes.feed {
             state.written_feed = Some(feed);
             state.feed = Some(if state.inches {
                 feed * MM_PER_INCH

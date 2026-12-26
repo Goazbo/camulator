@@ -91,12 +91,6 @@ impl<'a> Scanner<'a> {
 
 // ---------------------------------------------------------------- words
 
-/// The words of a line in the order written, as far as they can be read.
-pub(crate) fn words(line: &str) -> impl Iterator<Item = (u8, f64)> + '_ {
-    let mut scanner = Scanner::new(without_bom(line));
-    std::iter::from_fn(move || scanner.next_word().ok().flatten())
-}
-
 /// The words of a line other than its line number, in a fixed order, so that
 /// two ways of writing the same command compare equal.
 #[derive(PartialEq)]

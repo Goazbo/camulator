@@ -853,6 +853,16 @@ fn a_line_after_drop_turns_keeps_its_place() {
 }
 
 #[test]
+fn a_kept_line_sets_the_modes_that_the_parser_read_from_it() {
+    // The parser is in G1 after both, so X5 stays as it is.
+    for line in ["G1 G80", "G0.04"] {
+        let text = format!("G1 X30 F600\nG1 X0\n{line}\nX5 M5\n");
+        let out = emitted(&text, &[rapid((0, 0.0), (0, 1.0))]);
+        assert_eq!(out, format!("G0 X30\nF600\nG1 X0\n{line}\nX5 M5\n"));
+    }
+}
+
+#[test]
 fn the_f_of_a_kept_g0_line_is_not_taken_for_the_feed_of_g1() {
     let mut machine = machine();
     machine.dialect.rapid_has_own_feed = true;

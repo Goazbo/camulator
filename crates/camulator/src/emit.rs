@@ -6,12 +6,14 @@
 use std::borrow::Cow;
 
 use crate::gcode::{
-    plane_axes, words, ControllerState, Line, LineContent, Motion, Move, Plane, Program,
+    plane_axes, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
     AXIS_LETTERS, OFFSET_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
-use crate::optimize::{check_mm, is_one_axis, Cursor, Edit, Plan, Replacement};
+use crate::optimize::{
+    check_mm, rapid_keeps_to_path, relink_path, Cursor, Edit, Plan, Replacement,
+};
 
 /// An empty plan returns the input byte for byte. Otherwise the program must be
 /// in mm. Coordinates are written with the G92 shift that applies at that line.
@@ -84,7 +86,7 @@ fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
                 if first.id != last.id || matches!(first.motion, Motion::Arc { .. }) {
                     return Err(Error::at(line, "only part of one straight move can become a G0"));
                 }
-                if !(machine.rapid_is_straight || is_one_axis(&first.at(from.t), &first.at(to.t))) {
+                if !rapid_keeps_to_path(machine, &first.at(from.t), &first.at(to.t)) {
                     return Err(Error::at(line, "the G0 of this machine does not keep to the path"));
                 }
             }
@@ -113,70 +115,14 @@ fn is_before(a: Cursor, b: Cursor) -> bool {
 }
 
 fn check_lines(program: &Program, first: LineId, last: LineId) -> Result<()> {
-    for line in &program.lines[first as usize..=last as usize] {
-        let other = matches!(
-            line.content,
-            LineContent::Barrier
-                | LineContent::Move {
-                    has_other_commands: true,
-                    ..
-                }
-        );
-        if other {
-            return Err(Error::at(line.id, "an edit covers a line that must be kept"));
-        }
-    }
-    Ok(())
-}
-
-// ---------------------------------------------------------------- the controller
-
-/// What the controller of the output remembers, apart from the position.
-struct Modes {
-    /// None also after a line with only an F, which is a G1 to some.
-    motion: Option<u8>,
-    plane: Plane,
-    absolute: bool,
-    feed: Option<f64>,
-}
-
-impl Modes {
-    /// Takes in the G and F words of a kept line. The parser has accepted it,
-    /// unless it is after the program's end, where nothing is written anymore
-    /// that could depend on it.
-    fn read(&mut self, text: &str, rapid_has_own_feed: bool) {
-        let mut feed = None;
-        let mut only_modes = true;
-        for (letter, value) in words(text) {
-            match letter {
-                b'F' => feed = Some(value),
-                b'G' => match (value * 10.0).round() as i64 {
-                    tenths @ (0 | 10 | 20 | 30) => {
-                        self.motion = Some((tenths / 10) as u8);
-                        only_modes = false;
-                    }
-                    170 => self.plane = Plane::XY,
-                    180 => self.plane = Plane::ZX,
-                    190 => self.plane = Plane::YZ,
-                    800 => self.motion = None,
-                    900 => self.absolute = true,
-                    910 => self.absolute = false,
-                    _ => {}
-                },
-                b'X' | b'Y' | b'Z' | b'A' => only_modes = false,
-                _ => {}
-            }
-        }
-        if rapid_has_own_feed && feed.is_some() {
-            if only_modes {
-                self.motion = Some(1);
-            } else if self.motion == Some(0) {
-                feed = None;
-            }
-        }
-        self.feed = feed.or(self.feed);
+    let lines = &program.lines[first as usize..=last as usize];
+    match lines.iter().find(|line| line.content.is_blocking()) {
+        Some(line) => Err(Error::at(line.id, "an edit covers a line that must be kept")),
+        None => Ok(()),
     }
 }
+
+// ---------------------------------------------------------------- numbers and lines
 
 /// Where a G code goes in a line: after its line number, else before its first
 /// word.
@@ -197,8 +143,6 @@ fn code_position(text: &str) -> usize {
     }
     text.len() - rest.len()
 }
-
-// ---------------------------------------------------------------- numbers and lines
 
 /// Without trailing zeros and never -0.
 fn number(value: f64, decimals: usize) -> String {
@@ -253,6 +197,8 @@ struct Writer<'a> {
     program: &'a Program,
     machine: &'a Machine,
     out: String,
+    /// Of the controller that reads the output. No motion mode also after a line
+    /// with only an F, which is a G1 to some.
     modes: Modes,
     /// The input line that new lines replace.
     source: LineId,
@@ -383,13 +329,7 @@ impl<'a> Writer<'a> {
                 let replaced = &self.program.moves[first.id as usize..=last.id as usize];
                 let stated: [bool; 4] =
                     std::array::from_fn(|k| replaced.iter().any(|m| m.stated[k]));
-                let at_height = |mut p: Axes, z: f64| {
-                    p[2] = z;
-                    p
-                };
-                let up = at_height(start, clear_z);
-                let over = at_height(end, clear_z);
-                let down = at_height(end, plunge_from_z);
+                let [up, over, down] = relink_path(start, end, clear_z, plunge_from_z);
                 let only_z = [false, false, stated[2], false];
                 let but_z = [stated[0], stated[1], false, stated[3]];
                 self.motion_line(MotionLine::rapid(start, up, only_z))?;

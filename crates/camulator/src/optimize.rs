@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class};
-use crate::gcode::{LineContent, Motion, Move, Plane, Program};
+use crate::gcode::{plane_axes, Motion, Move, Program};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::segment::Segment;
@@ -50,6 +50,17 @@ pub struct Edit {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub edits: Vec<Edit>,
+}
+
+/// The points a relink from `start` to `end` goes through before it plunges: up,
+/// over and down.
+pub(crate) fn relink_path(start: Axes, end: Axes, clear_z: f64, plunge_from_z: f64) -> [Axes; 3] {
+    let at_height = |[x, y, _, a]: Axes, z: f64| [x, y, z, a];
+    [
+        at_height(start, clear_z),
+        at_height(end, clear_z),
+        at_height(end, plunge_from_z),
+    ]
 }
 
 /// What became of an original line. For the before/after view.
@@ -144,10 +155,10 @@ pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate> {
 /// Positions and lengths closer than this differ only by rounding.
 const SAME: f64 = 1e-9;
 
-/// Does at most one of X Y Z A change? Then a G0 keeps to the path on any
-/// machine.
-pub(crate) fn is_one_axis(from: &Axes, to: &Axes) -> bool {
-    (0..4).filter(|&k| (to[k] - from[k]).abs() > SAME).count() <= 1
+/// Does a G0 keep to the straight path between these points? On any machine it
+/// does if at most one of X Y Z A changes.
+pub(crate) fn rapid_keeps_to_path(machine: &Machine, from: &Axes, to: &Axes) -> bool {
+    machine.rapid_is_straight || (0..4).filter(|&k| (to[k] - from[k]).abs() > SAME).count() <= 1
 }
 
 struct Planner<'a> {
@@ -230,12 +241,12 @@ impl Planner<'_> {
             let m = &moves[0];
             let (t0, t1) = (first.t0, part[count - 1].t1);
             let (start, end) = (m.at(t0), m.at(t1));
-            let straight = self.machine.rapid_is_straight;
             // The G0 line also has the axes the replaced line states. If the
             // machine is not there, they make it a move along several axes.
-            let may_stray = !straight && (0..4).any(|k| m.stated[k] && !m.certain[k]);
+            let may_stray = !self.machine.rapid_is_straight
+                && (0..4).any(|k| m.stated[k] && !m.certain[k]);
             if m.motion != Motion::Linear
-                || !(straight || is_one_axis(&start, &end))
+                || !rapid_keeps_to_path(self.machine, &start, &end)
                 || may_stray
                 || !is_certain(moves, false)
             {
@@ -273,9 +284,7 @@ impl Planner<'_> {
         };
         let plunge_feed = self.settings.plunge_feed;
 
-        let at_height = |[x, y, _, a]: Axes, z: f64| [x, y, z, a];
-        let (up, over) = (at_height(start, clear_z), at_height(end, clear_z));
-        let down = at_height(end, plunge_from_z);
+        let [up, over, down] = relink_path(start, end, clear_z, plunge_from_z);
         let g0 = |from: &Axes, to: &Axes| self.machine.duration(from, to, 0.0, None);
         let plunge = plunge_from_z - end[2];
         let after = g0(&start, &up)
@@ -304,12 +313,9 @@ fn is_certain(moves: &[Move], relink: bool) -> bool {
         }
         // A full circle moves although it ends where it starts.
         if let Motion::Arc { plane, .. } = m.motion {
-            let in_plane = match plane {
-                Plane::XY => [0, 1],
-                Plane::ZX => [2, 0],
-                Plane::YZ => [1, 2],
-            };
-            in_plane.iter().for_each(|&axis| needed[axis] = true);
+            let [u, v, _] = plane_axes(plane);
+            needed[u] = true;
+            needed[v] = true;
         }
     }
     needed
@@ -337,18 +343,6 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
     Ok(())
 }
 
-/// A line that air is not joined across, and whose move is never edited.
-fn is_blocking(content: LineContent) -> bool {
-    matches!(
-        content,
-        LineContent::Barrier
-            | LineContent::Move {
-                has_other_commands: true,
-                ..
-            }
-    )
-}
-
 /// How many blocking lines come before each line.
 fn blocked_before(program: &Program) -> Vec<usize> {
     let mut count = 0;
@@ -357,7 +351,7 @@ fn blocked_before(program: &Program) -> Vec<usize> {
         .iter()
         .map(|line| {
             let before = count;
-            count += usize::from(is_blocking(line.content));
+            count += usize::from(line.content.is_blocking());
             before
         })
         .collect()
@@ -378,7 +372,7 @@ fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec
         program
             .lines
             .get(line as usize)
-            .is_some_and(|line| !is_blocking(line.content))
+            .is_some_and(|line| !line.content.is_blocking())
     };
     segments
         .iter()
