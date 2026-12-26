@@ -8,7 +8,7 @@ use crate::machine::Dialect;
 mod block;
 
 pub(crate) use block::words;
-use block::{without_bom, Block, DropTurns, Words, G92};
+use block::{without_bom, Block, DropTurns, Words, G92, LineResult};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plane {
@@ -308,7 +308,7 @@ impl Interpreter {
         Ok(())
     }
 
-    fn interpret(&mut self, id: LineId, code: &str) -> std::result::Result<LineContent, String> {
+    fn interpret(&mut self, id: LineId, code: &str) -> LineResult<LineContent> {
         let dropped = self.drop_turns.as_ref().and_then(|d| d.matches(code));
         if let Some(unclosed_comment) = dropped {
             if unclosed_comment {
@@ -370,11 +370,7 @@ impl Interpreter {
         });
     }
 
-    fn check_unknown_codes(
-        &mut self,
-        line: LineId,
-        block: &Block,
-    ) -> std::result::Result<(), String> {
+    fn check_unknown_codes(&mut self, line: LineId, block: &Block) -> LineResult<()> {
         for &code in &block.unknown_codes {
             if block.has_axes() {
                 return Err(format!("unknown code G{code} with axis words"));
@@ -419,7 +415,7 @@ impl Interpreter {
     }
 
     /// A G53 move that cuts would not be simulated.
-    fn check_machine_move(&self, block: &Block) -> std::result::Result<(), String> {
+    fn check_machine_move(&self, block: &Block) -> LineResult<()> {
         let cutting = matches!(self.state.motion, Some(1..=3));
         let explicit = matches!(block.motion, Some(1..=3));
         if block.machine_coords && (explicit || (cutting && block.has_axes())) {
@@ -429,7 +425,7 @@ impl Interpreter {
     }
 
     /// Changes what positions are called. Nothing moves.
-    fn apply_g92(&mut self, g92: G92, block: &Block) -> std::result::Result<(), String> {
+    fn apply_g92(&mut self, g92: G92, block: &Block) -> LineResult<()> {
         match g92 {
             G92::Set => {
                 for axis in 0..4 {
@@ -493,11 +489,7 @@ impl Interpreter {
     }
 
     /// Returns None for a G0 that starts from an unknown position.
-    fn run_motion(
-        &mut self,
-        line: LineId,
-        block: &Block,
-    ) -> std::result::Result<Option<MoveId>, String> {
+    fn run_motion(&mut self, line: LineId, block: &Block) -> LineResult<Option<MoveId>> {
         let Some(mode) = self.state.motion else {
             return Err("axis words without G0, G1, G2 or G3".into());
         };
@@ -535,12 +527,7 @@ impl Interpreter {
         Ok(Some(id))
     }
 
-    fn move_feed(
-        &self,
-        motion: Motion,
-        start: &Axes,
-        end: &Axes,
-    ) -> std::result::Result<f64, String> {
+    fn move_feed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
         // Unit conversions leave a restated position a hair off.
         let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
         let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && goes(3);
@@ -555,13 +542,7 @@ impl Interpreter {
         }
     }
 
-    fn arc(
-        &self,
-        block: &Block,
-        ccw: bool,
-        start: &Axes,
-        end: &Axes,
-    ) -> std::result::Result<Motion, String> {
+    fn arc(&self, block: &Block, ccw: bool, start: &Axes, end: &Axes) -> LineResult<Motion> {
         let plane = self.state.plane;
         let [u, v, w] = plane_axes(plane);
         let from = [start[u], start[v]];
@@ -628,7 +609,7 @@ fn center_from_radius(
     to: [f64; 2],
     radius: f64,
     ccw: bool,
-) -> std::result::Result<[f64; 2], String> {
+) -> LineResult<[f64; 2]> {
     let (du, dv) = (to[0] - from[0], to[1] - from[1]);
     let chord = du.hypot(dv);
     let half = chord / 2.0;

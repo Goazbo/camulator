@@ -2,6 +2,9 @@
 
 use super::{Plane, AXIS_LETTERS, OFFSET_LETTERS, SAME};
 
+/// Fails with what is wrong with a line; the caller adds which line.
+pub(super) type LineResult<T> = std::result::Result<T, String>;
+
 // ---------------------------------------------------------------- tokens
 
 struct Scanner<'a> {
@@ -30,7 +33,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// The next upper case letter and its number. A '%' counts as a word too.
-    fn next_word(&mut self) -> std::result::Result<Option<(u8, f64)>, String> {
+    fn next_word(&mut self) -> LineResult<Option<(u8, f64)>> {
         loop {
             self.skip_while(|b| b.is_ascii_whitespace());
             match self.peek() {
@@ -68,7 +71,7 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn number(&mut self, letter: u8) -> std::result::Result<f64, String> {
+    fn number(&mut self, letter: u8) -> LineResult<f64> {
         self.skip_while(|b| b == b' ' || b == b'\t');
         let from = self.at;
         if matches!(self.peek(), Some(b'+' | b'-')) {
@@ -101,7 +104,7 @@ pub(super) struct Words(Vec<(u8, f64)>);
 
 impl Words {
     /// The flag is true when a comment was left unclosed.
-    pub(super) fn read(text: &str) -> std::result::Result<(Words, bool), String> {
+    pub(super) fn read(text: &str) -> LineResult<(Words, bool)> {
         let mut words = Vec::new();
         let mut scanner = Scanner::new(text);
         while let Some(word) = scanner.next_word()? {
@@ -124,7 +127,7 @@ pub(super) struct DropTurns {
 }
 
 impl DropTurns {
-    pub(super) fn read(setting: &str) -> std::result::Result<DropTurns, String> {
+    pub(super) fn read(setting: &str) -> LineResult<DropTurns> {
         let (words, _) = Words::read(setting)?;
         let drop_turns = DropTurns { words };
         if !drop_turns.words.has(b'A') {
@@ -183,7 +186,7 @@ pub(super) struct Block {
 }
 
 impl Block {
-    pub(super) fn read(text: &str) -> std::result::Result<Block, String> {
+    pub(super) fn read(text: &str) -> LineResult<Block> {
         let mut block = Block::default();
         let mut scanner = Scanner::new(text);
         while let Some((letter, value)) = scanner.next_word()? {
@@ -199,7 +202,7 @@ impl Block {
     }
 
     /// Refuses codes that cannot share a line.
-    fn check_combinations(&self) -> std::result::Result<(), String> {
+    fn check_combinations(&self) -> LineResult<()> {
         if self.dwell && self.motion.is_some() {
             return Err("G4 together with a motion code is not supported".into());
         }
@@ -212,7 +215,7 @@ impl Block {
         }
     }
 
-    fn add(&mut self, letter: u8, value: f64) -> std::result::Result<(), String> {
+    fn add(&mut self, letter: u8, value: f64) -> LineResult<()> {
         if letter != b'G' && letter != b'M' {
             let bit = 1 << (letter - b'A');
             if self.letters & bit != 0 {
@@ -255,7 +258,7 @@ impl Block {
         Ok(())
     }
 
-    fn add_g(&mut self, value: f64) -> std::result::Result<(), String> {
+    fn add_g(&mut self, value: f64) -> LineResult<()> {
         // Codes are matched in tenths, so that 91.1 is exact.
         let tenths = (value * 10.0).round();
         let code = if (value * 10.0 - tenths).abs() < SAME {
@@ -309,7 +312,7 @@ impl Block {
         Ok(())
     }
 
-    fn add_m(&mut self, value: f64) -> std::result::Result<(), String> {
+    fn add_m(&mut self, value: f64) -> LineResult<()> {
         self.other = true;
         if value == 97.0 || value == 98.0 {
             return Err(format!("subprogram call M{value} is not supported"));
@@ -346,7 +349,7 @@ impl Block {
 }
 
 /// Records a code, refusing a second one of the same kind.
-fn set_mode<T>(slot: &mut Option<T>, value: T, kind: &str) -> std::result::Result<(), String> {
+fn set_mode<T>(slot: &mut Option<T>, value: T, kind: &str) -> LineResult<()> {
     match slot.replace(value) {
         None => Ok(()),
         Some(_) => Err(format!("two {kind} codes on one line")),
