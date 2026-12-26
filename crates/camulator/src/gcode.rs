@@ -95,6 +95,12 @@ pub struct Warning {
     pub message: String,
 }
 
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        todo!()
+    }
+}
+
 /// Joining the text of all lines gives back the input exactly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {

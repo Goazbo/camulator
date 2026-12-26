@@ -49,6 +49,24 @@ pub struct Bin {
     pub minutes: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Totals {
+    pub rapid_minutes: f64,
+    /// Feed moves only.
+    pub cutting_minutes: f64,
+    pub contact_minutes: f64,
+    pub air_minutes: f64,
+    /// mm3, by G0 too.
+    pub volume: f64,
+}
+
+impl Totals {
+    /// All four together.
+    pub fn minutes(&self) -> f64 {
+        todo!()
+    }
+}
+
 /// Every feed segment must have a cutter in `tools`, as `sim::run` checks:
 /// panics otherwise.
 pub fn analyze(
@@ -127,6 +145,15 @@ pub fn lines_in_range(analysis: &Analysis, segments: &[Segment], from: f64, to: 
     // Stable, so equal loads stay in line order.
     lines.sort_by(|a, b| b.1.total_cmp(&a.1));
     lines
+}
+
+pub fn totals(analysis: &Analysis, segments: &[Segment]) -> Totals {
+    todo!()
+}
+
+/// Lines whose G0 cuts material, ascending, each once.
+pub fn rapid_cut_lines(analysis: &Analysis, segments: &[Segment]) -> Vec<LineId> {
+    todo!()
 }
 
 /// (load, segment) of the feed segments that cut.

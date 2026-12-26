@@ -4,7 +4,9 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use camulator::gcode::{parse, ControllerState, LineContent, Motion, Move, Plane, Program};
+use camulator::gcode::{
+    parse, ControllerState, LineContent, Motion, Move, Plane, Program, Warning,
+};
 use camulator::geom::Axes;
 use camulator::machine::Dialect;
 
@@ -13,6 +15,13 @@ const ZERO: Axes = [0.0; 4];
 const START: Axes = [1.0, 2.0, 3.0, 4.0];
 /// sin 45 degrees = cos 45 degrees
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+#[test]
+fn a_warning_is_shown_with_its_line_counted_from_1() {
+    let warning = |line| Warning { line, message: "odd".to_string() };
+    assert_eq!(warning(Some(11)).to_string(), "line 12: odd");
+    assert_eq!(warning(None).to_string(), "odd");
+}
 
 // ---------------------------------------------------------------- helpers
 

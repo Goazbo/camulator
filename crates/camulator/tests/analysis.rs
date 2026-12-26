@@ -5,7 +5,8 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use camulator::analysis::{
-    analyze, histogram, lines_in_range, Analysis, Bin, Class, SegmentResult, Settings,
+    analyze, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
+    SegmentResult, Settings, Totals,
 };
 use camulator::geom::{LineId, Pose, SegmentId, Vec3};
 use camulator::segment::{Path, Segment};
@@ -764,4 +765,50 @@ fn a_panic_in_report_on_a_worker_reaches_the_caller() {
 #[test]
 fn a_panic_in_cancelled_on_a_worker_reaches_the_caller() {
     assert_eq!(panic_of(false, run_with), "boom in cancelled");
+}
+
+// totals and rapid_cut_lines
+
+fn result(class: Class, volume: f64) -> SegmentResult {
+    SegmentResult { class, volume, load: 0.0 }
+}
+
+#[test]
+fn totals_split_the_minutes_by_class_with_g0_apart() {
+    let timed = |segment: Segment, minutes| Segment { minutes, ..segment };
+    let segments = [
+        timed(some_feed(1), 1.0),
+        timed(some_feed(2), 2.0),
+        timed(some_feed(3), 4.0),
+        timed(some_feed(4), 8.0),
+        // Cutting and air G0: both only G0 time.
+        timed(some_rapid(5), 16.0),
+        timed(some_rapid(6), 32.0),
+    ];
+    let results = vec![
+        result(Class::Cutting, 0.5),
+        result(Class::Contact, 0.0),
+        result(Class::Air, 0.0),
+        result(Class::Cutting, 0.25),
+        result(Class::Cutting, 2.0),
+        result(Class::Air, 0.0),
+    ];
+    let got = totals(&Analysis { results, rapid_cuts: vec![5] }, &segments);
+    let expected = Totals {
+        rapid_minutes: 48.0,
+        cutting_minutes: 9.0,
+        contact_minutes: 2.0,
+        air_minutes: 4.0,
+        volume: 2.75,
+    };
+    assert_eq!(got, expected);
+    assert_eq!(got.minutes(), 63.0);
+}
+
+#[test]
+fn rapid_cut_lines_are_ascending_and_each_once() {
+    let on = |id, line| Segment { line, ..some_rapid(id) };
+    let segments = [on(1, 7), on(2, 3), on(3, 3), on(4, 5)];
+    let analysis = Analysis { results: vec![], rapid_cuts: vec![1, 2, 3] };
+    assert_eq!(rapid_cut_lines(&analysis, &segments), [3, 7]);
 }

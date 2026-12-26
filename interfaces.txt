@@ -258,6 +258,8 @@ pub struct Line {
 #[derive(Clone, Debug)]
 pub struct Warning { pub line: Option<LineId>, pub message: String }
 
+Warning implements Display, the same way as Error: "line 12: message".
+
 /// Joining the text of all lines gives back the input exactly.
 #[derive(Clone, Debug)]
 pub struct Program {
@@ -405,12 +407,31 @@ pub struct Analysis {
 #[derive(Clone, Copy, Debug)]
 pub struct Bin { pub from: f64, pub to: f64, pub minutes: f64 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Totals {
+    pub rapid_minutes: f64,
+    /// Feed moves only.
+    pub cutting_minutes: f64,
+    pub contact_minutes: f64,
+    pub air_minutes: f64,
+    /// mm3, by G0 too.
+    pub volume: f64,
+}
+
+impl Totals {
+    /// All four together.
+    pub fn minutes(&self) -> f64;
+}
+
 /// Every feed segment must have a cutter in `tools`, as sim::run checks.
 pub fn analyze(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<Analysis>;
 /// Cutting segments only, weighted by time.
 pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<Bin>;
 /// Lines with load in the range, highest first.
 pub fn lines_in_range(analysis: &Analysis, segments: &[Segment], from: f64, to: f64) -> Vec<(LineId, f64)>;
+pub fn totals(analysis: &Analysis, segments: &[Segment]) -> Totals;
+/// Lines whose G0 cuts material, ascending, each once.
+pub fn rapid_cut_lines(analysis: &Analysis, segments: &[Segment]) -> Vec<LineId>;
 
 
 --- optimize ---
