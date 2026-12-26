@@ -1,43 +1,87 @@
 //! One segment against the grid: which voxels does it touch.
 //!
-//! The work is done column by column along Z. The path is first turned into
-//! pieces during which every point moves linearly as seen from the tool. The
-//! cutter is convex, so with such a motion the best moment has a closed form,
-//! and the voxels one piece sweeps in one column are a single run.
+//! The tool only leans in the YZ plane, so in a slice of the grid with fixed X
+//! it has one angle. The path is turned into pieces during which every point
+//! moves linearly as seen from the tool. The cutter is convex, so with such a
+//! motion the best moment has a closed form, and the voxels one piece sweeps in
+//! a column along Z are a single run.
 
 use std::ops::Range;
 
-use crate::geom::{Pose, SegmentId, Vec3};
+use crate::geom::{Pose, Vec3};
 use crate::segment::{Path, Segment};
 use crate::tool::CutterShape;
 use crate::voxel::VoxelGrid;
 
 /// Remove everything the segment sweeps through.
 pub fn cut(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape) {
-    Sweep::new(grid, segment.id, cutter, 0.0, false).run(&segment.path);
+    let sweep = Sweep::new(grid, cutter, 0.0);
+    sweep.parts(&segment.path, |pieces, upright| {
+        sweep.columns(pieces, |x, y, mut run| {
+            // Reading is much cheaper than an atomic update, and most voxels
+            // have been cut by a neighboring segment already.
+            let open = |z: &usize| grid.get(x, y, *z) > segment.id;
+            if !upright {
+                // One run, so only its ends are sought.
+                let inside = |z: &usize| open(z) && sweep.hit(pieces, x, y, *z);
+                let Some(first) = run.clone().find(inside) else { return false };
+                let last = (first + 1..run.end).rev().find(inside).unwrap_or(first);
+                run = first..last + 1;
+            }
+            run.filter(open).for_each(|z| grid.cut(x, y, z, segment.id));
+            false
+        })
+    });
 }
 
 /// Does the cutter, grown by `margin` mm, touch material that was present
 /// just before this segment? Only valid after the whole simulation.
 pub fn touches(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape, margin: f64) -> bool {
-    Sweep::new(grid, segment.id, cutter, margin.max(0.0), true).run(&segment.path)
+    let sweep = Sweep::new(grid, cutter, margin.max(0.0));
+    sweep.parts(&segment.path, |pieces, upright| {
+        sweep.columns(pieces, |x, y, run| {
+            let mut present = run.rev().filter(|&z| grid.present(x, y, z, segment.id));
+            if upright {
+                // What is swept reaches up without end, so the highest
+                // material is inside if any material is.
+                present.next().map_or(false, |z| sweep.hit(pieces, x, y, z))
+            } else {
+                present.any(|z| sweep.hit(pieces, x, y, z))
+            }
+        })
+    })
 }
 
 /// How far, in mm, a point may stray from linear motion within one piece.
 const CURVE_TOLERANCE: f64 = 0.001;
-/// Halvings of a curved path, a stop for paths no real program has.
-const MAX_DEPTH: u32 = 8;
-/// Pieces whose columns are walked together.
-const GROUP: usize = 4;
 /// Accuracy of the search for a point within the margin, in mm.
 const MARGIN_TOLERANCE: f64 = 1e-4;
 /// Below this a direction counts as +Z and a motion as none.
 const TINY: f64 = 1e-9;
 
-const IDENTITY: Frame = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// A part of the path, by the poses at its ends. As seen from the tool, a point
+/// of the stock moves in a straight line between them.
+type Piece = [Pose; 2];
 
-/// Two directions across the tool and the tool's own.
-type Frame = [Vec3; 3];
+fn upright(piece: &Piece) -> bool {
+    piece.iter().all(|pose| pose.axis[1].abs() <= TINY && pose.axis[2] > 0.0)
+}
+
+/// A point as seen from the tool: across it in X, across it in the YZ plane,
+/// and along it.
+#[inline]
+fn seen(pose: &Pose, p: Vec3) -> Vec3 {
+    let [dx, dy, dz] = [0, 1, 2].map(|i| p[i] - pose.tip[i]);
+    let [_, sin, cos] = pose.axis;
+    [dx, cos * dy - sin * dz, sin * dy + cos * dz]
+}
+
+/// Where a point is, seen from the tool at the start, and how it moves.
+#[inline]
+fn motion(piece: &Piece, p: Vec3) -> (Vec3, Vec3) {
+    let (from, to) = (seen(&piece[0], p), seen(&piece[1], p));
+    (from, [0, 1, 2].map(|i| to[i] - from[i]))
+}
 
 /// The lower surface of the cutter: the height above the tip at each radius.
 /// Flat up to `flat`, a sphere up to `join`, a cone up to `radius`.
@@ -140,57 +184,24 @@ impl Profile {
     }
 }
 
-/// A part of the path. As seen from the tool, a point of the stock moves in a
-/// straight line from its coordinates at the start to those at the end.
-struct Piece {
-    tips: [Vec3; 2],
-    frames: [Frame; 2],
-}
-
-impl Piece {
-    fn upright(&self) -> bool {
-        self.frames == [IDENTITY; 2]
-    }
-
-    /// Where a point is, seen from the tool at the start, and how it moves.
-    #[inline]
-    fn motion(&self, p: Vec3) -> (Vec3, Vec3) {
-        let from = coordinates(&self.frames[0], self.tips[0], p);
-        let to = coordinates(&self.frames[1], self.tips[1], p);
-        (from, sub(to, from))
-    }
-}
-
 struct Sweep<'a> {
-    grid: &'a dyn VoxelGrid,
-    id: SegmentId,
     cutter: &'a CutterShape,
     profile: Profile,
     margin: f64,
-    /// Look for material instead of removing it.
-    find: bool,
     /// Nothing farther than this from the axis is ever swept.
     reach: f64,
+    // Of the grid, kept here because they are asked for in every column.
     origin: Vec3,
     size: f64,
     dims: [usize; 3],
 }
 
 impl<'a> Sweep<'a> {
-    fn new(
-        grid: &'a dyn VoxelGrid,
-        id: SegmentId,
-        cutter: &'a CutterShape,
-        margin: f64,
-        find: bool,
-    ) -> Sweep<'a> {
+    fn new(grid: &'a dyn VoxelGrid, cutter: &'a CutterShape, margin: f64) -> Sweep<'a> {
         Sweep {
-            grid,
-            id,
             cutter,
             profile: Profile::new(cutter),
             margin,
-            find,
             // A little extra for rounding and the curve tolerance.
             reach: cutter.max_radius() + margin + 2.0 * CURVE_TOLERANCE,
             origin: grid.origin(),
@@ -199,108 +210,63 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    /// True if material was found.
-    fn run(&self, path: &Path) -> bool {
+    /// Call `visit` with the pieces of the path that can be taken together,
+    /// and whether the tool is upright in them, until it returns true.
+    fn parts(&self, path: &Path, visit: impl Fn(&[Piece], bool) -> bool) -> bool {
         let pieces = self.pieces(path);
-        if pieces.iter().all(Piece::upright) {
-            self.upright(&pieces)
-        } else {
-            // Neighboring pieces share most columns, but the columns of a long
-            // path taken all at once would be mostly far from any one piece.
-            pieces.chunks(GROUP).any(|group| self.tilted(group))
-        }
+        // Upright, all that a piece sweeps in a column reaches up without end,
+        // so the runs of several pieces join into one. Otherwise they may not.
+        // Only a few are joined: the columns of a long path all at once would
+        // mostly be far from any one piece.
+        let joined = pieces.iter().all(upright);
+        pieces.chunks(if joined { 4 } else { 1 }).any(|group| visit(group, joined))
     }
 
     fn pieces(&self, path: &Path) -> Vec<Piece> {
-        match path {
-            Path::Straight { start, end } => {
-                let frame = frame_for(start.axis);
-                vec![Piece { tips: [start.tip, end.tip], frames: [frame; 2] }]
-            }
-            Path::Curved(_) => {
-                let mut pieces = Vec::new();
-                self.split(path, [0.0, 1.0], 0, &mut pieces);
-                pieces
-            }
-        }
-    }
-
-    /// Halve the part t of the path until each piece is close enough to linear.
-    fn split(&self, path: &Path, t: [f64; 2], depth: u32, pieces: &mut Vec<Piece>) {
-        let poses: [Pose; 5] =
-            [0, 1, 2, 3, 4].map(|i| path.at(t[0] + (t[1] - t[0]) * f64::from(i) / 4.0));
-        let mut bounds = Bounds::empty();
-        for pose in &poses {
-            self.outline(pose.tip, pose.axis).iter().for_each(|&p| bounds.add(p));
-        }
-        // The part of the grid this piece can reach.
-        let Some(corners) = self.clip(&bounds) else { return };
-
-        let (first, last) = (&poses[0], &poses[4]);
-        let frame = frame_for(first.axis);
-        let piece = Piece {
-            tips: [first.tip, last.tip],
-            frames: [frame, turned(&frame, first.axis, last.axis)],
-        };
-        // The largest error, squared. It is affine in the point, so it is
-        // largest at a corner.
+        let poses = [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| path.at(t));
+        // The largest error of a single piece. It is affine in the point, so it
+        // is largest at a corner of a box around all that is swept.
+        let points: Vec<Vec3> = poses.iter().flat_map(|pose| self.outline(pose)).collect();
+        let limits = [0, 1, 2].map(|i| extent(points.iter().map(|p| p[i]), self.reach));
         let mut worst: f64 = 0.0;
-        for i in 1..4 {
-            let exact = turned(&frame, first.axis, poses[i].axis);
-            for &corner in &corners {
-                let (from, step) = piece.motion(corner);
-                let is = coordinates(&exact, poses[i].tip, corner);
-                let off = sub(is, add(from, scale(step, i as f64 / 4.0)));
-                worst = worst.max(dot(off, off));
+        for n in 0..8 {
+            let corner = [0, 1, 2].map(|i| limits[i][n >> i & 1]);
+            let (from, step) = motion(&[poses[0], poses[4]], corner);
+            for i in 1..4 {
+                let is = seen(&poses[i], corner);
+                let off = [0, 1, 2].map(|k| is[k] - from[k] - step[k] * i as f64 / 4.0);
+                worst = worst.max(off.iter().map(|c| c * c).sum());
             }
         }
-        // Turned through a right angle or more, the corners can mislead.
-        let parts = if !(dot(first.axis, last.axis) > 0.0) {
-            2
-        } else {
-            // The error falls with the square of the number of parts.
-            (worst.sqrt() / CURVE_TOLERANCE).sqrt().ceil().min(8.0) as u32
-        };
-        if parts <= 1 || depth == MAX_DEPTH {
-            pieces.push(piece);
-        } else {
-            let at = |i| t[0] + (t[1] - t[0]) * f64::from(i) / f64::from(parts);
-            for i in 0..parts {
-                self.split(path, [at(i), at(i + 1)], depth + 1, pieces);
-            }
-        }
+        // The error falls with the square of the number of pieces. Long paths
+        // are also cut up, so that few columns are far from their piece.
+        let [a, b] = [poses[0].tip, poses[4].tip];
+        let long = (b[0] - a[0]).hypot(b[1] - a[1]) / (2.0 * self.reach);
+        let curved = (worst.sqrt() / CURVE_TOLERANCE).sqrt();
+        let count = curved.max(long).ceil().max(1.0).min(256.0) as u32;
+        let at = |i: u32| path.at(f64::from(i) / f64::from(count));
+        (0..count).map(|i| [at(i), at(i + 1)]).collect()
     }
 
     /// The ends of the part of the tool's axis that matters: from the tip up
     /// to where the cutter has left the grid for good.
-    fn outline(&self, tip: Vec3, axis: Vec3) -> [Vec3; 2] {
-        let end = self.origin;
-        let far = [0, 1, 2].map(|i| end[i] + (self.dims[i] - 1) as f64 * self.size);
-        let top: f64 = (0..3)
-            .map(|i| ((end[i] - tip[i]) * axis[i]).max((far[i] - tip[i]) * axis[i]))
+    fn outline(&self, pose: &Pose) -> [Vec3; 2] {
+        let near = self.origin;
+        let far = [0, 1, 2].map(|i| self.center(i, self.dims[i] - 1));
+        // The axis has no X component.
+        let top: f64 = (1..3)
+            .map(|i| {
+                let to = |end: Vec3| (end[i] - pose.tip[i]) * pose.axis[i];
+                to(near).max(to(far))
+            })
             .sum::<f64>()
             + self.reach;
-        [-self.margin, top.max(-self.margin)].map(|height| add(tip, scale(axis, height)))
-    }
-
-    /// The corners of the part of the grid within reach of a box around the
-    /// axis, or None.
-    fn clip(&self, bounds: &Bounds) -> Option<[Vec3; 8]> {
-        let mut limits = [[0.0; 2]; 3];
-        for (i, limit) in limits.iter_mut().enumerate() {
-            let far = self.origin[i] + (self.dims[i] - 1) as f64 * self.size;
-            let low = (bounds.min[i] - self.reach).max(self.origin[i]);
-            let high = (bounds.max[i] + self.reach).min(far);
-            if !(low <= high) {
-                return None;
-            }
-            *limit = [low, high];
-        }
-        Some([0, 1, 2, 3, 4, 5, 6, 7].map(|n| [0, 1, 2].map(|i| limits[i][n >> i & 1])))
+        let at = |height: f64| [0, 1, 2].map(|i| pose.tip[i] + pose.axis[i] * height);
+        [at(-self.margin), at(top.max(-self.margin))]
     }
 
     /// The voxels along one axis whose centers are within low..=high.
-    fn span(&self, axis: usize, low: f64, high: f64) -> Range<usize> {
+    fn span(&self, axis: usize, [low, high]: [f64; 2]) -> Range<usize> {
         let count = self.dims[axis] as f64;
         let index = |value: f64| (value - self.origin[axis]) / self.size;
         // Clamped while still f64: the values can be far outside the grid.
@@ -313,190 +279,88 @@ impl<'a> Sweep<'a> {
         self.origin[axis] + index as f64 * self.size
     }
 
-    /// The Y range of the columns in slice x that the swept axis comes near.
-    /// `points` span the area the axis sweeps, seen from above.
-    fn row(&self, points: &[Vec3], x: f64) -> Range<usize> {
-        let (left, right) = (x - self.reach, x + self.reach);
-        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
-        // Every edge of the area's hull is one of these.
-        for (i, &p) in points.iter().enumerate() {
-            for &q in &points[i..] {
-                let dx = q[0] - p[0];
-                let (from, to) = if dx.abs() > TINY {
-                    let (a, b) = ((left - p[0]) / dx, (right - p[0]) / dx);
-                    (a.min(b).max(0.0), a.max(b).min(1.0))
-                } else if p[0] >= left && p[0] <= right {
-                    (0.0, 1.0)
-                } else {
-                    continue;
-                };
-                if from <= to {
-                    for t in [from, to] {
-                        let y = p[1] + (q[1] - p[1]) * t;
-                        low = low.min(y);
-                        high = high.max(y);
-                    }
-                }
-            }
-        }
-        self.span(1, low - self.reach, high + self.reach)
-    }
-
-    fn columns_along_x(&self, points: &[Vec3]) -> Range<usize> {
-        let low = points.iter().fold(f64::INFINITY, |low, p| low.min(p[0]));
-        let high = points.iter().fold(f64::NEG_INFINITY, |high, p| high.max(p[0]));
-        self.span(0, low - self.reach, high + self.reach)
-    }
-
-    /// All pieces at once: in each column, everything from a floor upward.
-    fn upright(&self, pieces: &[Piece]) -> bool {
-        let bottom = pieces
-            .iter()
-            .flat_map(|piece| piece.tips)
-            .fold(f64::INFINITY, |low, tip| low.min(tip[2]));
-        for x in hull(pieces.iter().map(|piece| self.columns_along_x(&piece.tips))) {
-            let px = self.center(0, x);
-            for y in hull(pieces.iter().map(|piece| self.row(&piece.tips, px))) {
-                let py = self.center(1, y);
-                let found = if self.margin == 0.0 {
-                    let floor = pieces.iter().filter_map(|piece| {
-                        let [from, to] = piece.tips;
-                        let a = [px - from[0], py - from[1]];
-                        let e = [from[0] - to[0], from[1] - to[1]];
-                        self.profile.lowest(a, e, from[2], to[2] - from[2])
-                    });
-                    let floor = floor.fold(f64::INFINITY, f64::min);
-                    self.apply(x, y, self.span(2, floor, f64::INFINITY))
-                } else {
-                    // What is swept reaches up without end, so the highest
-                    // material is inside if any material is.
-                    let range = self.span(2, bottom - self.margin, f64::INFINITY);
-                    range.rev().find(|&z| self.present(x, y, z)).map_or(false, |z| {
-                        let p = [px, py, self.center(2, z)];
-                        pieces.iter().any(|piece| self.hit(piece.motion(p)))
-                    })
-                };
-                if found {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// What each piece can reach, as points spanning it.
-    fn area(&self, piece: &Piece) -> [Vec3; 4] {
-        let [a, b] = self.outline(piece.tips[0], piece.frames[0][2]);
-        let [c, d] = self.outline(piece.tips[1], piece.frames[1][2]);
-        [a, b, c, d]
-    }
-
-    fn tilted(&self, pieces: &[Piece]) -> bool {
-        let areas: Vec<([Vec3; 4], [f64; 2])> = pieces
-            .iter()
-            .map(|piece| {
-                let points = self.area(piece);
-                let mut bounds = Bounds::empty();
-                points.iter().for_each(|&p| bounds.add(p));
-                (points, [bounds.min[2] - self.reach, bounds.max[2] + self.reach])
-            })
-            .collect();
-        let slices = hull(areas.iter().map(|(points, _)| self.columns_along_x(points)));
-        for x in slices {
-            let px = self.center(0, x);
-            for y in hull(areas.iter().map(|(points, _)| self.row(points, px))) {
-                let py = self.center(1, y);
-                // Runs of neighboring pieces mostly overlap, so join them.
-                let mut run = 0..0;
-                for (piece, &(_, limits)) in pieces.iter().zip(&areas) {
-                    let Some(range) = self.column(piece, px, py, limits) else { continue };
-                    if run.start <= range.start && range.end <= run.end {
-                        continue;
-                    }
-                    let Some(found) = self.swept(piece, x, y, range) else { continue };
-                    if found.start <= run.end && run.start <= found.end && !run.is_empty() {
-                        run = run.start.min(found.start)..run.end.max(found.end);
-                    } else if self.apply(x, y, std::mem::replace(&mut run, found)) {
-                        return true;
-                    }
-                }
-                if self.apply(x, y, run) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
-
-    /// The voxels of a column that a tilted piece might sweep.
-    fn column(&self, piece: &Piece, px: f64, py: f64, limits: [f64; 2]) -> Option<Range<usize>> {
-        // At height z the point is at a + z b and moves by c + z g.
-        let (a, c) = piece.motion([px, py, 0.0]);
-        let b = [0, 1, 2].map(|i| piece.frames[0][i][2]);
-        let g = [0, 1, 2].map(|i| piece.frames[1][i][2] - b[i]);
-        let [mut low, mut high] = limits;
-        // The motion depends a little on z while the tool turns. Allow for
-        // that over low..high, then again over the narrower range.
-        let passes = if g == [0.0; 3] { 1 } else { 2 };
-        for _ in 0..passes {
-            let (middle, half) = ((low + high) / 2.0, (high - low) / 2.0);
-            let step = add(c, scale(g, middle));
-            let radius = self.reach + g[0].hypot(g[1]) * half;
-            let near = near_segment([a[0], a[1]], [b[0], b[1]], [step[0], step[1]], radius)?;
-            // Not below the tip.
-            let spare = a[2] + step[2].max(0.0) + g[2].abs() * half + self.margin + TINY;
-            let above = at_least_zero(spare, b[2])?;
-            low = low.max(near.0).max(above.0);
-            high = high.min(near.1).min(above.1);
-            if !(low <= high) {
-                return None;
-            }
-        }
-        let range = self.span(2, low - TINY, high + TINY);
-        (!range.is_empty()).then_some(range)
-    }
-
-    /// The swept voxels of a column are one run, so only its ends are sought.
-    fn swept(
+    /// Call `visit` with every column the pieces may sweep and the voxels of it
+    /// that may be inside, until it returns true.
+    fn columns(
         &self,
-        piece: &Piece,
-        x: usize,
-        y: usize,
-        mut range: Range<usize>,
-    ) -> Option<Range<usize>> {
-        let (px, py) = (self.center(0, x), self.center(1, y));
-        let inside = |z| self.hit(piece.motion([px, py, self.center(2, z)]));
-        if self.find {
-            // Only material matters, and it often settles the question alone.
-            let top = range.clone().rev().find(|&z| self.present(x, y, z))?;
-            if inside(top) {
-                return Some(top..top + 1);
+        pieces: &[Piece],
+        mut visit: impl FnMut(usize, usize, Range<usize>) -> bool,
+    ) -> bool {
+        let points: Vec<Vec3> =
+            pieces.iter().flatten().flat_map(|pose| self.outline(pose)).collect();
+        let [xs, ys] =
+            [0, 1].map(|i| self.span(i, extent(points.iter().map(|p| p[i]), self.reach)));
+        for x in xs {
+            let px = self.center(0, x);
+            for y in ys.clone() {
+                let py = self.center(1, y);
+                let run = pieces
+                    .iter()
+                    .map(|piece| self.run(piece, px, py))
+                    .filter(|run| !run.is_empty())
+                    .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
+                if run.map_or(false, |run| visit(x, y, run)) {
+                    return true;
+                }
             }
-            let bottom = range.clone().find(|&z| self.present(x, y, z))?;
-            range = bottom..top;
         }
-        let first = range.clone().find(|&z| inside(z))?;
-        let last = (first + 1..range.end).rev().find(|&z| inside(z)).unwrap_or(first);
-        Some(first..last + 1)
+        false
     }
 
-    /// Is the point within the cutter, or its margin, during the motion?
-    fn hit(&self, (from, step): (Vec3, Vec3)) -> bool {
-        let lowest =
-            self.profile.lowest([from[0], from[1]], [step[0], step[1]], -from[2], -step[2]);
-        if lowest.map_or(false, |lowest| lowest <= 0.0) {
-            return true;
+    /// The voxels of a column that the piece may sweep. All are swept in an
+    /// upright piece without margin.
+    fn run(&self, piece: &Piece, px: f64, py: f64) -> Range<usize> {
+        if self.margin == 0.0 && upright(piece) {
+            // Seen from height zero, the floor is a height in the grid.
+            let floor = self.floor(motion(piece, [px, py, 0.0]));
+            return floor.map_or(0..0, |floor| self.span(2, [floor, f64::INFINITY]));
         }
-        self.margin > 0.0 && self.within_margin(from, step, [0.0, 1.0])
+        // How near the axis comes in X, and so how wide the cutter is here.
+        let [a, b] = piece.map(|pose| pose.tip[0] - px);
+        let beside = a.min(b).max(0.0) - a.max(b).min(0.0);
+        if beside > self.reach {
+            return 0..0;
+        }
+        let across = (self.reach * self.reach - beside * beside).sqrt();
+        // At height z the point is seen at `value + z * rate`. It must come
+        // within the cutter's sides and above its tip, at one end or the other.
+        let ends = piece.map(|pose| {
+            let v = seen(&pose, [px, py, 0.0]);
+            let [_, sin, cos] = pose.axis;
+            [(across - v[1], sin), (across + v[1], -sin), (v[2] + self.margin + TINY, cos)]
+        });
+        let mut z = [f64::NEG_INFINITY, f64::INFINITY];
+        for i in 0..3 {
+            let [a, b] = [at_least_zero(ends[0][i]), at_least_zero(ends[1][i])];
+            z = [z[0].max(a[0].min(b[0])), z[1].min(a[1].max(b[1]))];
+        }
+        self.span(2, [z[0] - TINY, z[1] + TINY])
+    }
+
+    /// The height, seen from the point, above which the piece sweeps the point
+    /// at `from` moving by `step`: at or below zero, it is swept.
+    #[inline]
+    fn floor(&self, (from, step): (Vec3, Vec3)) -> Option<f64> {
+        self.profile.lowest([from[0], from[1]], [step[0], step[1]], -from[2], -step[2])
+    }
+
+    /// Is the voxel within the cutter, or its margin, during the motion?
+    fn hit(&self, pieces: &[Piece], x: usize, y: usize, z: usize) -> bool {
+        let p = [self.center(0, x), self.center(1, y), self.center(2, z)];
+        pieces.iter().any(|piece| {
+            let (from, step) = motion(piece, p);
+            self.floor((from, step)).map_or(false, |floor| floor <= 0.0)
+                || self.margin > 0.0 && self.within_margin(from, step, [0.0, 1.0])
+        })
     }
 
     /// The distance to the cutter changes no faster than the point moves, which
     /// rules out whole ranges of t at once.
     fn within_margin(&self, from: Vec3, step: Vec3, t: [f64; 2]) -> bool {
         let middle = (t[0] + t[1]) / 2.0;
-        let p = add(from, scale(step, middle));
+        let p = [0, 1, 2].map(|i| from[i] + step[i] * middle);
         let radial = p[0].hypot(p[1]);
-        let half = (t[1] - t[0]) / 2.0 * dot(step, step).sqrt();
+        let half = (t[1] - t[0]) / 2.0 * step.iter().map(|c| c * c).sum::<f64>().sqrt();
         if !self.cutter.contains(radial, p[2], self.margin + half.max(MARGIN_TOLERANCE)) {
             return false;
         }
@@ -505,150 +369,24 @@ impl<'a> Sweep<'a> {
             || self.within_margin(from, step, [t[0], middle])
             || self.within_margin(from, step, [middle, t[1]])
     }
-
-    fn present(&self, x: usize, y: usize, z: usize) -> bool {
-        self.grid.present(x, y, z, self.id)
-    }
-
-    /// Cut a run of a column, or look for material in it.
-    #[inline]
-    fn apply(&self, x: usize, y: usize, mut range: Range<usize>) -> bool {
-        if self.find {
-            return range.any(|z| self.present(x, y, z));
-        }
-        for z in range {
-            // Reading first is much cheaper than an atomic update, and most
-            // voxels have been cut by a neighboring segment already.
-            if self.grid.get(x, y, z) > self.id {
-                self.grid.cut(x, y, z, self.id);
-            }
-        }
-        false
-    }
 }
 
-struct Bounds {
-    min: Vec3,
-    max: Vec3,
+/// The smallest and largest value, widened by `by`.
+fn extent(values: impl Iterator<Item = f64>, by: f64) -> [f64; 2] {
+    let [low, high] = values
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], v| [low.min(v), high.max(v)]);
+    [low - by, high + by]
 }
 
-impl Bounds {
-    fn empty() -> Bounds {
-        Bounds { min: [f64::INFINITY; 3], max: [f64::NEG_INFINITY; 3] }
-    }
-
-    fn add(&mut self, p: Vec3) {
-        for i in 0..3 {
-            self.min[i] = self.min[i].min(p[i]);
-            self.max[i] = self.max[i].max(p[i]);
-        }
-    }
-}
-
-/// The smallest range holding all of them.
-fn hull(ranges: impl Iterator<Item = Range<usize>>) -> Range<usize> {
-    ranges
-        .filter(|range| !range.is_empty())
-        .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-        .unwrap_or(0..0)
-}
-
-/// The z for which `value + z * rate >= 0`.
-fn at_least_zero(value: f64, rate: f64) -> Option<(f64, f64)> {
-    if rate > TINY {
-        Some((-value / rate, f64::INFINITY))
-    } else if rate < -TINY {
-        Some((f64::NEG_INFINITY, -value / rate))
+/// The z for which `value + z * rate >= 0`. Empty is (inf, -inf).
+fn at_least_zero((value, rate): (f64, f64)) -> [f64; 2] {
+    if rate > 0.0 {
+        [-value / rate, f64::INFINITY]
+    } else if rate < 0.0 {
+        [f64::NEG_INFINITY, -value / rate]
+    } else if value >= 0.0 {
+        [f64::NEG_INFINITY, f64::INFINITY]
     } else {
-        // Over a grid such a rate changes nothing that matters.
-        (value >= -1e-6).then_some((f64::NEG_INFINITY, f64::INFINITY))
+        [f64::INFINITY, f64::NEG_INFINITY]
     }
-}
-
-/// The z for which the 2D point a + z b is within `radius` of the segment from
-/// 0 to -step: two discs and a rectangle, together convex.
-fn near_segment(a: [f64; 2], b: [f64; 2], step: [f64; 2], radius: f64) -> Option<(f64, f64)> {
-    let disc = |a: [f64; 2]| {
-        let square = b[0] * b[0] + b[1] * b[1];
-        let slack = radius * radius - (a[0] * a[0] + a[1] * a[1]);
-        if square <= TINY * TINY {
-            return (slack >= 0.0).then_some((f64::NEG_INFINITY, f64::INFINITY));
-        }
-        let middle = -(a[0] * b[0] + a[1] * b[1]) / square;
-        let cross = (a[0] * b[1] - a[1] * b[0]) / square.sqrt();
-        let half = ((radius * radius - cross * cross) / square).sqrt();
-        // NaN when the line misses.
-        (half >= 0.0).then_some((middle - half, middle + half))
-    };
-    let rectangle = || {
-        let length = step[0].hypot(step[1]);
-        if !(length > TINY) {
-            return None;
-        }
-        let along = [-step[0] / length, -step[1] / length];
-        let s = (a[0] * along[0] + a[1] * along[1], b[0] * along[0] + b[1] * along[1]);
-        let w = (a[0] * along[1] - a[1] * along[0], b[0] * along[1] - b[1] * along[0]);
-        let limits = [
-            at_least_zero(s.0, s.1)?,
-            at_least_zero(length - s.0, -s.1)?,
-            at_least_zero(radius + w.0, w.1)?,
-            at_least_zero(radius - w.0, -w.1)?,
-        ];
-        let (low, high) = limits
-            .into_iter()
-            .fold((f64::NEG_INFINITY, f64::INFINITY), |a, b| (a.0.max(b.0), a.1.min(b.1)));
-        (low <= high).then_some((low, high))
-    };
-    [disc(a), disc([a[0] + step[0], a[1] + step[1]]), rectangle()]
-        .into_iter()
-        .flatten()
-        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
-}
-
-/// Some frame whose third direction is the tool's.
-fn frame_for(axis: Vec3) -> Frame {
-    if axis[0].abs() <= TINY && axis[1].abs() <= TINY && axis[2] > 0.0 {
-        return IDENTITY;
-    }
-    let other = if axis[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-    let first = cross(other, axis);
-    let first = scale(first, 1.0 / dot(first, first).sqrt());
-    [first, cross(axis, first), axis]
-}
-
-/// The frame after the smallest rotation that takes `from` to `to`.
-fn turned(frame: &Frame, from: Vec3, to: Vec3) -> Frame {
-    if frame_for(to) == IDENTITY && *frame == IDENTITY {
-        return IDENTITY;
-    }
-    let (w, c) = (cross(from, to), dot(from, to));
-    let turn = |v| {
-        add(add(scale(v, c), cross(w, v)), scale(w, dot(w, v) / (1.0 + c).max(TINY)))
-    };
-    [turn(frame[0]), turn(frame[1]), to]
-}
-
-fn coordinates(frame: &Frame, tip: Vec3, p: Vec3) -> Vec3 {
-    let d = sub(p, tip);
-    [dot(frame[0], d), dot(frame[1], d), dot(frame[2], d)]
-}
-
-fn add(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-fn sub(a: Vec3, b: Vec3) -> Vec3 {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn scale(a: Vec3, s: f64) -> Vec3 {
-    [a[0] * s, a[1] * s, a[2] * s]
-}
-
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }

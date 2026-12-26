@@ -809,3 +809,152 @@ fn touches_changes_nothing() {
     }
     assert_eq!(values(grid.as_ref()), before);
 }
+
+// random motions against brute force
+
+/// A grid in which only one voxel is material, to ask `touches` about it.
+#[derive(Debug)]
+struct Only<'a>(&'a dyn VoxelGrid, [usize; 3]);
+
+impl VoxelGrid for Only<'_> {
+    fn size(&self) -> f64 {
+        self.0.size()
+    }
+    fn dims(&self) -> [usize; 3] {
+        self.0.dims()
+    }
+    fn origin(&self) -> Vec3 {
+        self.0.origin()
+    }
+    fn get(&self, x: usize, y: usize, z: usize) -> u32 {
+        self.0.get(x, y, z)
+    }
+    fn cut(&self, _: usize, _: usize, _: usize, _: SegmentId) {
+        panic!("touches must not cut");
+    }
+    fn present(&self, x: usize, y: usize, z: usize, _: SegmentId) -> bool {
+        [x, y, z] == self.1
+    }
+}
+
+/// Random straight, plunging, indexed and turning moves of random cutters: what
+/// is cut, and which single voxels are touched with a margin.
+fn check_random(cases: u32, voxel: f64) {
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    let mut random = move |low: f64, high: f64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        low + (high - low) * ((state >> 11) as f64 / (1u64 << 53) as f64)
+    };
+    let (mut cut_cases, mut margin_probes) = (0, 0);
+    for case in 0..cases {
+        let diameter = random(0.5, 3.0);
+        let cutter = match case % 4 {
+            0 => flat(diameter),
+            1 => CutterShape::Ball { diameter },
+            2 => CutterShape::V { angle: random(30.0, 150.0), tip_diameter: 0.2, diameter },
+            _ => CutterShape::TaperedBall {
+                angle: random(10.0, 90.0),
+                tip_radius: diameter / 8.0,
+                diameter,
+            },
+        };
+        // Upright, plunging, leaning, turning.
+        let kind = case / 4 % 4;
+        let from = [random(0.0, 4.0), random(-1.5, 1.5), random(-0.5, 2.5)];
+        let mut to = [random(0.0, 4.0), random(-1.5, 1.5), random(-0.5, 2.5)];
+        let a0 = match kind {
+            0 | 1 => 0.0,
+            // Sometimes flat or upside down.
+            2 if case % 3 == 0 => 90.0 * random(1.0, 4.0).floor(),
+            2 => random(-180.0, 180.0),
+            // Half of them turn near or through upright.
+            _ if case % 2 == 0 => random(-30.0, 30.0),
+            _ => random(-180.0, 180.0),
+        };
+        let a1 = if kind == 3 { a0 + random(-50.0, 50.0) } else { a0 };
+        if kind == 1 {
+            to = [from[0], from[1], to[2]];
+        }
+        let pose = |t: f64| {
+            let [x, y, z] = [0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * t);
+            on_table(x, y, z, a0 + (a1 - a0) * t)
+        };
+        let path = if kind == 3 {
+            Path::Curved([0.0, 0.25, 0.5, 0.75, 1.0].map(pose))
+        } else {
+            Path::Straight { start: pose(0.0), end: pose(1.0) }
+        };
+        let segment = segment(1, path, 1.0);
+        // No point within 6 mm of the tip moves farther than this.
+        let travel = (0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt()
+            + 6.0 * (a1 - a0).to_radians().abs();
+        let poses = samples(pose, travel.max(SPACING));
+
+        let grid = rod(4.0, 4.0, voxel);
+        let margin = random(0.05, 0.6);
+        // Inside the cutter grown by the first and by the second.
+        let reaches = |p: Vec3, sure: f64, grown: f64| {
+            let (mut near, mut inside) = (false, false);
+            for chunk in poses.chunks(CHUNK) {
+                let (radial, height) = relative(&chunk[chunk.len() / 2], p);
+                if !cutter.contains(radial, height, grown + CHUNK as f64 * SPACING) {
+                    continue;
+                }
+                for pose in chunk {
+                    let (radial, height) = relative(pose, p);
+                    near |= cutter.contains(radial, height, grown);
+                    inside |= cutter.contains(radial + HAIR, height - HAIR, sure);
+                }
+                if inside {
+                    break;
+                }
+            }
+            (inside, near)
+        };
+        // Single voxels just inside and just outside the margin.
+        let mut probes = [0; 2];
+        for (i, (v, p)) in voxels(grid.as_ref()).enumerate() {
+            if i % 7 != 0 || probes == [8, 8] {
+                continue;
+            }
+            let (inside, near) = reaches(p, margin, margin + HAIR);
+            let close = !reaches(p, 0.0, HAIR).1 && reaches(p, margin + 0.15, margin + 0.15).1;
+            if close && inside != near {
+                continue;
+            }
+            let side = usize::from(inside);
+            if close && probes[side] < 8 {
+                probes[side] += 1;
+                margin_probes += 1;
+                let got = touches(&Only(grid.as_ref(), v), &segment, &cutter, margin);
+                assert_eq!(got, inside, "case {case}: margin {margin} at {p:?}, {segment:?}");
+            }
+        }
+
+        cut(grid.as_ref(), &segment, &cutter);
+        for ([x, y, z], p) in voxels(grid.as_ref()) {
+            let value = grid.get(x, y, z);
+            if value == NEVER {
+                continue;
+            }
+            let (inside, near) = reaches(p, 0.0, HAIR);
+            assert!(!inside || is_cut(value), "case {case}: missed {p:?}, {cutter:?} {segment:?}");
+            assert!(near || !is_cut(value), "case {case}: extra {p:?}, {cutter:?} {segment:?}");
+        }
+        cut_cases += u32::from(values(grid.as_ref()).into_iter().any(is_cut));
+    }
+    assert!(cut_cases > cases / 2 && margin_probes > 4 * cases, "{cut_cases} {margin_probes}");
+}
+
+#[test]
+fn random_motions_match_brute_force() {
+    check_random(16, 0.4);
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_motions_match_brute_force() {
+    check_random(3000, 0.2);
+}
