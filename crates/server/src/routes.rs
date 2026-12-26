@@ -22,10 +22,18 @@ use crate::{begin, run, stream_events, Outcome, Server, Task};
 
 type Answer = Result<Response, Failure>;
 
+const SCRIPT: &str = "text/javascript; charset=utf-8";
+
 /// The UI, built in: path, content type, content.
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/", "text/html; charset=utf-8", include_bytes!("../../../web/index.html")),
     ("/index.html", "text/html; charset=utf-8", include_bytes!("../../../web/index.html")),
+    ("/style.css", "text/css; charset=utf-8", include_bytes!("../../../web/style.css")),
+    ("/api.js", SCRIPT, include_bytes!("../../../web/api.js")),
+    ("/app.js", SCRIPT, include_bytes!("../../../web/app.js")),
+    ("/results.js", SCRIPT, include_bytes!("../../../web/results.js")),
+    ("/setup.js", SCRIPT, include_bytes!("../../../web/setup.js")),
+    ("/view.js", SCRIPT, include_bytes!("../../../web/view.js")),
 ];
 
 const HISTOGRAM_BINS: usize = 50;

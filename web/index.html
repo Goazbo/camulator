@@ -1,4 +1,145 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>camulator</title>
-<p>The UI comes later.</p>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+
+<header>
+  <h1>camulator</h1>
+  <button id="simulate" disabled>Simulate</button>
+  <button id="optimize" disabled>Optimize</button>
+  <button id="cancel" disabled>Cancel</button>
+  <progress id="progress" max="1" value="0" aria-label="Progress of the run" hidden></progress>
+  <span id="status" role="status">Connecting</span>
+  <button id="save" disabled>Save optimized gcode</button>
+</header>
+<div id="message" role="alert" hidden>
+  <span></span>
+  <button class="goline" hidden></button>
+  <button class="close">Dismiss</button>
+</div>
+
+<main>
+<section id="setup" aria-label="Setup">
+  <fieldset id="lock">
+    <h2>Program</h2>
+    <label class="wide">Gcode file (or drop it on the page)
+      <input id="file" type="file" accept=".nc,.gcode,.ngc,.tap,.txt,.cnc">
+    </label>
+    <p id="fileInfo" class="note">No file loaded.</p>
+    <p id="jobError" class="bad" hidden><span></span> <button class="goline" hidden></button></p>
+
+    <h2>Stock</h2>
+    <label>Shape <select id="shape"><option value="Box">Box</option><option value="Cylinder">Cylinder along X</option></select></label>
+    <div id="Box">
+      <label>Length in X (mm) <input type="number" step="any" data-path="stock.shape.Box.x"></label>
+      <label>Width in Y (mm) <input type="number" step="any" data-path="stock.shape.Box.y"></label>
+      <label>Height in Z (mm) <input type="number" step="any" data-path="stock.shape.Box.z"></label>
+    </div>
+    <div id="Cylinder">
+      <label>Length in X (mm) <input type="number" step="any" data-path="stock.shape.Cylinder.length"></label>
+      <label>Diameter (mm) <input type="number" step="any" data-path="stock.shape.Cylinder.diameter"></label>
+    </div>
+    <label>Z zero is at <select id="zzero"><option value="Surface">the stock top surface</option><option value="Centerline">the stock centerline (rotary axis)</option></select></label>
+    <label>X zero, from the left end (mm) <input type="number" step="any" data-path="stock.xy_zero.0"></label>
+    <label>Y zero, from the centerline (mm) <input type="number" step="any" data-path="stock.xy_zero.1"></label>
+    <p id="zeroHint" class="note"></p>
+    <label>Start X (mm) <input type="number" step="any" data-path="start.0"></label>
+    <label>Start Y (mm) <input type="number" step="any" data-path="start.1"></label>
+    <label>Start Z (mm) <input type="number" step="any" data-path="start.2"></label>
+    <label id="startA">Start A (degrees) <input type="number" step="any" data-path="start.3"></label>
+    <label>Voxel size (mm) <input type="number" step="any" data-path="voxel"></label>
+    <p id="memory" class="note"></p>
+
+    <h2>Machine</h2>
+    <label class="wide">Profile <select id="machine"></select></label>
+    <p id="notes" class="note"></p>
+    <div id="rotary">
+      <label>Rotary center Y, from stock centerline (mm) <input type="number" step="any" data-path="machine.rotary.center.0"></label>
+      <label>Rotary center Z, from stock centerline (mm) <input type="number" step="any" data-path="machine.rotary.center.1"></label>
+    </div>
+
+    <h2>Tools</h2>
+    <table id="tools"><tbody></tbody></table>
+    <p id="missing" class="bad" hidden></p>
+    <button id="editTools" type="button">Edit tool library</button>
+
+    <details>
+      <summary>More settings</summary>
+      <label>Segment length (mm) <input type="number" step="any" data-path="granularity"></label>
+      <label>Air margin (mm) <input type="number" step="any" data-path="analysis.air_margin"></label>
+      <label>Workers (threads) <input type="number" step="1" min="0" data-path="analysis.workers"></label>
+      <h3>Optimize</h3>
+      <label>Shortest air run to remove (mm) <input type="number" step="any" data-path="optimize.min_air_run"></label>
+      <label>Lead-in before material (mm) <input type="number" step="any" data-path="optimize.lead_in"></label>
+      <label>Clearance above stock (mm) <input type="number" step="any" data-path="optimize.clearance"></label>
+      <label>Plunge gap (mm) <input type="number" step="any" data-path="optimize.plunge_gap"></label>
+      <label>Plunge feed (mm/min) <input type="number" step="any" data-path="optimize.plunge_feed"></label>
+    </details>
+  </fieldset>
+</section>
+
+<section id="center" aria-label="3D view">
+  <div class="bar">
+    <span id="which" role="group" aria-label="Which stock">
+      <button id="before" aria-pressed="true" disabled>Before</button>
+      <button id="after" aria-pressed="false" disabled>After</button>
+    </span>
+    <label><input id="colorLoad" type="checkbox" checked> Color by load</label>
+    <span id="legend" hidden>0 <i class="ramp"></i> <span></span> mm³/min <i class="rapidcut"></i> cut by G0</span>
+    <button id="fit">Fit view</button>
+  </div>
+  <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p id="viewNote">Simulate to see the stock.</p></div>
+  <div class="bar">
+    <input id="slider" type="range" min="1" max="1" value="1" aria-label="Segment: stock before this move" disabled>
+    <span id="sliderText"></span>
+  </div>
+  <p id="pickInfo" class="note"></p>
+</section>
+
+<section id="side" aria-label="Gcode and results">
+  <div id="gcode" role="listbox" tabindex="0" aria-label="Gcode lines"><div></div></div>
+  <div id="results">
+    <p class="warn">Chuck and clamps are not checked.</p>
+    <div id="report"></div>
+    <div id="summary"></div>
+    <div id="histogramBox" hidden>
+      <h2>Load, by time</h2>
+      <div id="histogram"></div>
+      <div class="axis"><span>0</span><span></span></div>
+      <div id="histLines"></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<dialog id="library" aria-labelledby="libraryTitle">
+  <h2 id="libraryTitle">Tool library</h2>
+  <div class="columns">
+    <div>
+      <select id="libList" size="10" aria-label="Tools"></select>
+      <button id="libAdd" type="button">Add</button>
+      <button id="libDelete" type="button">Delete</button>
+    </div>
+    <form id="libForm">
+      <label>Id <input name="id" required></label>
+      <label>Name <input name="name"></label>
+      <label>Shape <select name="shape">
+        <option value="Flat">Flat</option><option value="Ball">Ball nose</option>
+        <option value="V">V</option><option value="TaperedBall">Tapered ball nose</option>
+      </select></label>
+      <label data-for="V TaperedBall">Included angle (degrees) <input type="number" step="any" name="angle"></label>
+      <label data-for="V">Tip diameter (mm) <input type="number" step="any" name="tip_diameter"></label>
+      <label data-for="TaperedBall">Tip radius (mm) <input type="number" step="any" name="tip_radius"></label>
+      <label>Diameter (mm) <input type="number" step="any" name="diameter"></label>
+    </form>
+  </div>
+  <p id="libError" class="bad" role="alert"></p>
+  <div class="bar">
+    <button id="libSave" type="button">Save library</button>
+    <button id="libClose" type="button">Close without saving</button>
+  </div>
+</dialog>

@@ -1,0 +1,203 @@
+// Keeps the job in step with the server, runs, and follows its events.
+// The setup panel is in setup.js, everything that shows results in results.js.
+
+import { $, el, request, getJson } from "./api.js";
+import { createSetup } from "./setup.js";
+import { createResults } from "./results.js";
+
+let saved = null;      // the job as the server has it, in canonical text
+let dirty = false;     // edited here and not yet sent
+let sending = null;    // the promise of the send that is going
+let timer = 0;
+let connected = false;
+let fresh = true;      // the next state event is the first of a connection
+let running = null;
+let simulated = false;
+let optimized = false;
+let saving = false;
+
+const results = createResults({ message: showMessage });
+const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode), message: showMessage, update: buttons, goto: (line) => results.select(line, true) });
+
+/// Text in which equal jobs are equal, whatever the order of their keys.
+const canonical = (value) => JSON.stringify(value, (key, v) =>
+  v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+
+function showMessage(text, line = null, failed = true) {
+  const box = $("#message");
+  box.hidden = !text;
+  box.classList.toggle("failed", failed);
+  box.querySelector("span").textContent = text ?? "";
+  const go = box.querySelector(".goline");
+  go.hidden = line === null;
+  go.textContent = line === null ? "" : `Go to line ${line + 1}`;
+  go.onclick = () => results.select(line, true);
+}
+$("#message .close").onclick = () => showMessage(null);
+
+const report = (error) => showMessage(error.message, error.line ?? null);
+
+// The job
+
+function changed() {
+  dirty = true;
+  clearTimeout(timer);
+  timer = setTimeout(flush, 400);
+  buttons();
+}
+
+/// Sends what is not yet sent. Resolves with whether the server has the job.
+function flush() {
+  clearTimeout(timer);
+  sending ??= send().finally(() => { sending = null; });
+  return sending;
+}
+
+async function send() {
+  let unestimated = false;
+  try {
+    while (dirty || unestimated) {
+      if (dirty) {
+        dirty = false;
+        const text = canonical(setup.job);
+        if (text === saved) continue;
+        await request("PUT", "/api/job", setup.job);
+        saved = text;
+        unestimated = true;
+      } else {
+        unestimated = false;
+        await setup.estimate();
+      }
+    }
+  } catch (error) {
+    report(error);
+    if (error.status === 409) {
+      saved = null; // a run is going: take the server's job back
+      sending = null;
+      await reload();
+    } else dirty = true;
+    return false;
+  } finally {
+    buttons();
+  }
+  return true;
+}
+
+/// Takes over the server's job, unless there are edits of our own.
+async function reload() {
+  if (dirty || sending) return;
+  const job = await getJson("/api/job");
+  const text = canonical(job);
+  if (dirty || sending || text === saved) return;
+  saved = text;
+  setup.show(job);
+  results.setGcode(job.gcode);
+  await setup.estimate();
+}
+
+// Runs
+
+function buttons() {
+  const idle = connected && !running;
+  $("#simulate").disabled = !(idle && setup.ready());
+  $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready());
+  $("#cancel").disabled = !(connected && running);
+  $("#save").disabled = !(idle && optimized && !dirty && !saving);
+  $("#lock").disabled = !connected || Boolean(running);
+  $("#progress").hidden = !running;
+  $("#status").textContent = !connected ? "Disconnected, trying again"
+    : running === "simulate" ? "Simulating" : running === "optimize" ? "Optimizing"
+    : optimized ? "Optimized" : simulated ? "Simulated" : "Ready";
+}
+
+async function start(task) {
+  showMessage(null);
+  if (!(await flush()) || !setup.ready()) return;
+  // Before the request: the events of a short run can come before its answer.
+  running = task;
+  if (task === "simulate") simulated = false;
+  optimized = false;
+  results.show(simulated, optimized);
+  $("#progress").value = 0;
+  buttons();
+  try {
+    await request("POST", `/api/${task}`);
+  } catch (error) {
+    running = null;
+    report(error);
+    buttons();
+  }
+}
+$("#simulate").onclick = () => start("simulate");
+$("#optimize").onclick = () => start("optimize");
+$("#cancel").onclick = () => request("POST", "/api/cancel").catch(report);
+
+$("#save").onclick = async () => {
+  const passed = results.passed();
+  if (!passed && !confirm("The optimized program FAILED verification. It may cut differently from the original. Save it anyway?")) return;
+  saving = true;
+  buttons();
+  try {
+    const response = await request("GET", `/api/optimized/gcode?override=${!passed}`);
+    const url = URL.createObjectURL(await response.blob());
+    const name = setup.fileName().replace(/(\.[^.]*)?$/, (extension) => `.opt${extension || ".nc"}`);
+    el("a", { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (error) {
+    report(error);
+  }
+  saving = false;
+  buttons();
+};
+
+// Events
+
+const events = new EventSource("/api/events");
+const on = (name, handle) => events.addEventListener(name, (event) => handle(JSON.parse(event.data)));
+
+events.onerror = () => {
+  connected = false;
+  fresh = true;
+  buttons();
+};
+
+on("state", async (state) => {
+  const first = fresh;
+  fresh = false;
+  connected = true;
+  running = state.running;
+  ({ simulated, optimized } = state);
+  // After a lost connection the results may be others, or gone.
+  if (first) results.show(false, false);
+  results.show(simulated, optimized);
+  buttons();
+  try {
+    if (first) await setup.loadLists();
+    await reload();
+    if (first && dirty) flush();
+  } catch (error) {
+    report(error);
+  }
+  buttons();
+});
+
+on("progress", ({ task, done, total }) => {
+  running = task;
+  $("#progress").value = total ? done / total : 0;
+  buttons();
+});
+
+on("done", ({ task }) => {
+  running = null;
+  if (task === "simulate") simulated = true;
+  else optimized = true;
+  results.show(simulated, optimized);
+  buttons();
+});
+
+on("failed", ({ task, message, line }) => {
+  running = null;
+  if (message === "cancelled") showMessage(`The ${task} run was cancelled.`, null, false);
+  else showMessage(`${task === "simulate" ? "Simulation" : "Optimization"} failed: ${message}`, line);
+  buttons();
+});

@@ -13,7 +13,8 @@ it or its test uses, the test itself, the test data, or the build settings.
 "reference" is the external simulators against tests/reference; it needs
 tests/reference/setup.sh target/reference/prefix once. "e2e" optimizes the test
 programs and has the external simulators compare the stock before and after.
-"server" is not a module of the library, but is named like one.
+"server" is not a module of the library, but is named like one. Its long tests
+include the web UI and need Google Chrome.
 """
 import argparse
 import hashlib
@@ -153,6 +154,10 @@ def run_long(target):
         package = "camulator-server" if target == "server" else "camulator"
         ok = run("cargo", "test", "--offline", "-q", "--profile", "long", "-p", package,
                  "--test", target, "--", "--ignored")
+        if target == "server" and ok:
+            ok = run("cargo", "build", "--offline", "-q", "--release", "-p", "camulator-cli")
+            # Not limited: Chrome reserves far more memory than it uses.
+            ok = ok and subprocess.run([sys.executable, "-B", "web/test_ui.py"], cwd=ROOT).returncode == 0
     print(f"{target}: {'passed' if ok else 'FAILED'} in {time.time() - start:.0f} s")
     # Something edited during the run has not been tested.
     if ok and fingerprint(target) == before:

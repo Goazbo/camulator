@@ -121,11 +121,11 @@ PHASE 4 - WEB UI
 needs 2.14, 2.15
 
 [x] 4.1  server: API, events, serving the UI files.
-[ ] 4.2  web: setup screen with memory estimate.
-[ ] 4.3  web: tool library and tool number mapping.
-[ ] 4.4  web: 3D view, stock colored by load, playback slider.
-[ ] 4.5  web: load histogram, linked to gcode lines and the 3D view.
-[ ] 4.6  web: optimize, before/after, report, save with override, and the
+[x] 4.2  web: setup screen with memory estimate.
+[x] 4.3  web: tool library and tool number mapping.
+[x] 4.4  web: 3D view, stock colored by load, playback slider.
+[x] 4.5  web: load histogram, linked to gcode lines and the 3D view.
+[x] 4.6  web: optimize, before/after, report, save with override, and the
          warning that chuck and clamps are not checked.
 
 

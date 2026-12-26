@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Clicks through the web UI in headless Chrome. Standard library only.
+
+    web/test_ui.py [SHOTS]
+
+Needs target/release/camulator (cargo build --release -p camulator-cli) and
+Google Chrome. Starts its own server and browser with temporary directories.
+Screenshots go to the directory SHOTS, if given.
+"""
+import base64
+import fcntl
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "crates/camulator/tests/data"
+SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+CHROME = shutil.which("google-chrome") or shutil.which("chromium")
+
+
+class Browser:
+    """One page, driven over the DevTools pipe."""
+
+    def __init__(self, profile):
+        to_read, to_write = os.pipe()
+        from_read, from_write = os.pipe()
+        # Out of the way of 3 and 4, which Chrome uses.
+        child = [fcntl.fcntl(fd, fcntl.F_DUPFD, 10) for fd in (to_read, from_write)]
+        os.close(to_read)
+        os.close(from_write)
+
+        def plumb():
+            os.dup2(child[0], 3)
+            os.dup2(child[1], 4)
+
+        self.process = subprocess.Popen(
+            [CHROME, "--headless=new", "--remote-debugging-pipe", f"--user-data-dir={profile}",
+             "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-first-run",
+             "--disable-background-networking", "--window-size=1400,900", "about:blank"],
+            preexec_fn=plumb, close_fds=False, stderr=subprocess.DEVNULL)
+        for fd in child:
+            os.close(fd)
+        self.out, self.inp = to_write, from_read
+        self.buffer, self.number, self.session = b"", 0, None
+        self.errors, self.requests, self.dialogs, self.accept = [], [], [], False
+        target = self.call("Target.createTarget", url="about:blank")["targetId"]
+        self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
+        for domain in ("Page", "Runtime", "Log", "Network"):
+            self.call(f"{domain}.enable")
+
+    def send(self, method, **params):
+        self.number += 1
+        message = {"id": self.number, "method": method, "params": params}
+        if self.session:
+            message["sessionId"] = self.session
+        data = json.dumps(message).encode() + b"\0"
+        while data:
+            data = data[os.write(self.out, data):]
+        return self.number
+
+    def read(self, timeout):
+        """The next message, or None."""
+        while b"\0" not in self.buffer:
+            if not select.select([self.inp], [], [], timeout)[0]:
+                return None
+            chunk = os.read(self.inp, 1 << 20)
+            if not chunk:
+                raise RuntimeError("Chrome is gone")
+            self.buffer += chunk
+        message, self.buffer = self.buffer.split(b"\0", 1)
+        message = json.loads(message)
+        self.event(message.get("method"), message.get("params", {}))
+        return message
+
+    def event(self, method, p):
+        if method == "Runtime.exceptionThrown":
+            self.errors.append(p["exceptionDetails"]["exception"]["description"])
+        elif method == "Runtime.consoleAPICalled" and p["type"] in ("error", "warning"):
+            self.errors.append(" ".join(str(a.get("value", a.get("description"))) for a in p["args"]))
+        elif method == "Log.entryAdded" and p["entry"]["level"] == "error":
+            self.errors.append(f"{p['entry']['text']} {p['entry'].get('url', '')}")
+        elif method == "Network.requestWillBeSent":
+            self.requests.append((p["request"]["method"], p["request"]["url"]))
+        elif method == "Page.javascriptDialogOpening":
+            self.dialogs.append(p["message"])
+            self.send("Page.handleJavaScriptDialog", accept=self.accept)
+
+    def call(self, method, **params):
+        number = self.send(method, **params)
+        while True:
+            message = self.read(60)
+            if message is None:
+                raise RuntimeError(f"no answer to {method}")
+            if message.get("id") == number:
+                if "error" in message:
+                    raise RuntimeError(f"{method}: {message['error']}")
+                return message["result"]
+
+    def sleep(self, seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            self.read(max(0, end - time.time()))
+
+    def js(self, expression):
+        answer = self.call("Runtime.evaluate", expression=expression, awaitPromise=True,
+                           returnByValue=True)
+        if "exceptionDetails" in answer:
+            raise RuntimeError(f"{expression}: {answer['exceptionDetails']['exception']['description']}")
+        return answer["result"].get("value")
+
+    def wait(self, expression, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end:
+            if self.js(f"!!({expression})"):
+                return
+            self.sleep(0.1)
+        self.shot("failure")
+        raise AssertionError(f"never true: {expression}\n{self.js('document.body.innerText')[:2000]}\n{self.errors}")
+
+    def click(self, selector):
+        """A real click in the middle of the element."""
+        x, y = self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
+            e.scrollIntoView({{block: "nearest"}}); const r = e.getBoundingClientRect();
+            return [r.x + r.width / 2, r.y + r.height / 2]; }})()""")
+        for kind in ("mousePressed", "mouseReleased"):
+            self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
+
+    def key(self, key, code):
+        for kind in ("keyDown", "keyUp"):
+            self.call("Input.dispatchKeyEvent", type=kind, key=key, windowsVirtualKeyCode=code)
+
+    def enter(self, selector, value, kind="input"):
+        self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
+            e.value = {json.dumps(str(value))};
+            e.dispatchEvent(new Event({json.dumps(kind)}, {{bubbles: true}})); }})()""")
+
+    def files(self, selector, path):
+        root = self.call("DOM.getDocument")["root"]["nodeId"]
+        node = self.call("DOM.querySelector", nodeId=root, selector=selector)["nodeId"]
+        self.call("DOM.setFileInputFiles", nodeId=node, files=[str(path)])
+
+    def shot(self, name):
+        if SHOTS:
+            SHOTS.mkdir(parents=True, exist_ok=True)
+            data = self.call("Page.captureScreenshot")["data"]
+            (SHOTS / f"{name}.png").write_bytes(base64.b64decode(data))
+
+
+def serve(data, address="127.0.0.1:0"):
+    server = subprocess.Popen(
+        [ROOT / "target/release/camulator", "serve", "--address", address],
+        env=dict(os.environ, XDG_DATA_HOME=str(data)), stdout=subprocess.PIPE, text=True)
+    line = server.stdout.readline()
+    url = "http://" + line.split("http://")[-1].split()[0].rstrip("/")
+    return server, url
+
+
+def text(b, selector):
+    return b.js(f"document.querySelector({json.dumps(selector)}).innerText")
+
+
+def disabled(b, selector):
+    return b.js(f"document.querySelector({json.dumps(selector)}).disabled")
+
+
+def status(b, word, seconds=60):
+    b.wait(f"document.querySelector('#status').textContent === {json.dumps(word)}", seconds)
+
+
+def path(name):
+    return f'[data-path="{name}"]'
+
+
+def flow(b, url, work, server_box):
+    b.call("Page.navigate", url=url)
+    status(b, "Ready")
+    assert disabled(b, "#simulate") and disabled(b, "#optimize") and disabled(b, "#save")
+
+    # The library: two tools.
+    b.click("#editTools")
+    for name, kind, diameter in (("Flat 6", "Flat", 6), ("Ball 3", "Ball", 3)):
+        b.click("#libAdd")
+        b.enter("#libForm [name=name]", name)
+        b.enter("#libForm [name=shape]", kind)
+        b.enter("#libForm [name=diameter]", diameter)
+    b.enter("#libForm [name=shape]", "TaperedBall")
+    b.shot("library")
+    b.enter("#libForm [name=shape]", "Ball")
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+
+    # The 3 axis program.
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    for name, value in (("stock.shape.Box.x", 60), ("stock.shape.Box.y", 40), ("stock.shape.Box.z", 10),
+                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", -20), ("start.2", 30),
+                        ("voxel", 0.25), ("analysis.air_margin", 0.25),
+                        ("optimize.clearance", 5), ("optimize.plunge_feed", 150)):
+        b.enter(path(name), value)
+    b.wait("document.querySelector('#tool1') !== null")
+    assert "T1" in text(b, "#missing") and disabled(b, "#simulate")
+    b.enter("#tool1", "0", "change")
+    b.wait("!document.querySelector('#simulate').disabled")
+    assert "MB" in text(b, "#memory")
+
+    b.click("#simulate")
+    status(b, "Simulated")
+    b.wait("document.querySelector('#summary table') && document.querySelector('#histogram button')")
+    b.wait("!document.querySelector('#viewNote').textContent")
+    assert "Chuck and clamps are not checked." in text(b, "#results")
+
+    # Slider, colors, histogram, links.
+    assert not b.js("document.querySelector('#legend').hidden")
+    b.requests.clear()
+    for at in range(5, 200, 7):
+        b.enter("#slider", at)
+    b.enter("#slider", 200, "change")
+    b.sleep(1)
+    meshes = [u for _, u in b.requests if "/mesh" in u]
+    assert "step=1" in meshes[-1] and "at=200" in meshes[-1] and len(meshes) <= 29, meshes
+    b.click("#histogram button:last-child")
+    b.wait("document.querySelector('#histLines button') && document.querySelector('.row.marked')")
+    b.click("#histLines button")
+    b.wait("document.querySelector('#pickInfo').textContent.startsWith('Line ')")
+    b.click("#line20")
+    b.wait("document.querySelector('#line20').classList.contains('selected')")
+    linked = text(b, "#pickInfo"), text(b, "#sliderText")
+    b.key("ArrowDown", 40)
+    b.wait("document.querySelector('#line21.selected') !== null")
+    b.shot("linked")
+    # The middle of the picture is the stock.
+    b.enter("#slider", b.js("document.querySelector('#slider').max"), "change")
+    b.click("#fit")
+    b.sleep(1)
+    b.click("#view")
+    b.wait("/^(Segment [0-9]+, line|Untouched)/.test(document.querySelector('#pickInfo').textContent)")
+    print("line 21:", *linked, "| picked:", text(b, "#pickInfo"))
+    b.shot("simulated")
+
+    # Optimize, save.
+    b.click("#optimize")
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table') && !document.querySelector('#save').disabled")
+    assert "Verification passed." in text(b, "#report")
+    b.js("document.querySelector('#gcode').scrollTop = 0")
+    b.wait("document.querySelector('#line8.Deleted') && document.querySelector('#line19.Deleted')")
+    b.shot("fates")
+    downloads = work / "downloads"
+    b.call("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+    b.click("#save")
+    saved = downloads / "gen_3axis_pocket_air.opt.nc"
+    end = time.time() + 10
+    while not saved.exists() and time.time() < end:
+        b.sleep(0.1)
+    assert saved.stat().st_size > 100, "nothing saved"
+    b.click("#after")
+    b.sleep(1)
+    assert disabled(b, "#slider")
+    assert any("which=after" in u for _, u in b.requests)
+    b.shot("optimized")
+    print("report:", " ".join(text(b, "#report").split()))
+    print("summary:", " ".join(text(b, "#summary").split()))
+
+    # A reload brings everything back.
+    b.call("Page.reload")
+    b.sleep(0.5)
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table') && document.querySelector('#summary table')")
+    b.wait("document.querySelector('#tool1') && document.querySelector('#tool1').value === '0'")
+    assert b.js(f"document.querySelector('{path('voxel')}').value") == "0.25"
+    assert "gen_3axis_pocket_air.nc: 92 lines" in text(b, "#fileInfo")
+
+    # A failed verification cannot be had from outside, so the page is told one.
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
+        const answer = await real(url, options);
+        if (url !== "/api/optimized") return answer;
+        const body = await answer.json();
+        body.report.passed = false;
+        return new Response(JSON.stringify(body)); }; })()""")
+    b.click("#optimize")
+    b.wait("document.querySelector('#report').textContent.includes('FAILED')")
+    b.wait("!document.querySelector('#save').disabled")
+    b.requests.clear()
+    b.click("#save")
+    b.sleep(0.5)
+    assert b.dialogs and not any("gcode" in u for _, u in b.requests), "saved without consent"
+    b.accept = True
+    b.click("#save")
+    b.sleep(0.5)
+    assert any(u.endswith("gcode?override=true") for _, u in b.requests)
+    b.shot("failed_report")
+    b.call("Page.reload")
+    b.sleep(0.5)
+    status(b, "Optimized")
+
+    # A change discards the results.
+    b.enter(path("stock.shape.Box.z"), 11)
+    status(b, "Ready")
+    b.wait("!document.querySelector('#summary table') && !document.querySelector('#report table')")
+    assert disabled(b, "#save") and disabled(b, "#optimize")
+
+    # A long run locks the setup and can be cancelled.
+    b.enter(path("voxel"), 0.07)
+    b.wait("document.querySelector('#memory').textContent.includes('MB') && !document.querySelector('#simulate').disabled")
+    b.click("#simulate")
+    b.wait("document.querySelector('#lock').disabled && !document.querySelector('#cancel').disabled")
+    b.shot("running")
+    b.click("#cancel")
+    b.wait("document.querySelector('#message').textContent.includes('cancelled')")
+    assert not b.js("document.querySelector('#lock').disabled")
+    b.enter(path("voxel"), 0.005)
+    b.wait("document.querySelector('#memory').className === 'warn'")
+    b.enter(path("voxel"), 0.25)
+
+    # Bad files.
+    bad = work / "drill.nc"
+    bad.write_text("G21 G90\nT1 M6\nG81 X1 Y1 Z-1 R2 F100\n")
+    b.files("#file", bad)
+    b.wait("!document.querySelector('#jobError').hidden")
+    assert disabled(b, "#simulate")
+    b.click("#jobError .goline")
+    b.wait("document.querySelector('#line2.selected') !== null")
+    print("bad gcode:", " ".join(text(b, "#jobError").split()))
+    latin = work / "latin1.nc"
+    latin.write_bytes(b"(Fr\xe4ser)\nG0 X1\n")
+    b.files("#file", latin)
+    b.wait("document.querySelector('#message').textContent.includes('not UTF-8')")
+    assert "drill.nc" in text(b, "#fileInfo")
+
+    # Markup in a file stays text; 150000 lines, dropped on the page.
+    b.js("""(() => { const lines = ["(<img src=x onerror=console.error(1)>)", "G21 G90", "T1 M6"];
+        for (let i = 0; i < 150000; i++) lines.push(`G0 X${i % 7} Y1`);
+        const data = new DataTransfer();
+        data.items.add(new File([lines.join("\\n")], "long.nc"));
+        document.body.dispatchEvent(new DragEvent("drop", {bubbles: true, dataTransfer: data})); })()""")
+    b.wait("document.querySelector('#fileInfo').textContent.includes('150003 lines')")
+    b.wait("document.querySelector('#line0') && document.querySelector('#line0').textContent.includes('<img')")
+    b.click("#line3")
+    b.key("End", 35)
+    b.wait("document.querySelector('#line150002.selected') !== null")
+    assert b.js("document.querySelectorAll('.row').length") < 100
+
+    # 4 axis on the rotary machine.
+    b.files("#file", DATA / "gen_4axis_air_toolchange.nc")
+    b.enter("#shape", "Cylinder", "change")
+    b.enter("#zzero", "Centerline", "change")
+    for name, value in (("stock.shape.Cylinder.length", 40), ("stock.shape.Cylinder.diameter", 20),
+                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 40), ("voxel", 0.2),
+                        ("analysis.air_margin", 0.2)):
+        b.enter(path(name), value)
+    b.enter("#machine", b.js("[...document.querySelector('#machine').options].find(o => o.text.includes('Z1')).value"), "change")
+    b.wait("!document.querySelector('#rotary').hidden && document.querySelector('#tool2') !== null")
+    b.enter("#tool1", "0", "change")
+    b.enter("#tool2", "1", "change")
+    b.wait("!document.querySelector('#simulate').disabled")
+    b.click("#simulate")
+    status(b, "Simulated")
+    b.click("#optimize")
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table') && document.querySelector('#histogram button')")
+    b.sleep(1)
+    print("4 axis:", " ".join(text(b, "#report").split()))
+    b.shot("rotary")
+    b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+    b.click("#histogram button:last-child")
+    b.js("document.querySelector('#setup').scrollTop = 1000")
+    b.sleep(0.5)
+    b.shot("dark")
+
+    errors = list(b.errors)
+
+    # A server that was restarted has a fresh job.
+    server_box[0].kill()
+    server_box[0].wait()
+    status(b, "Disconnected, trying again")
+    assert disabled(b, "#simulate") and b.js("document.querySelector('#lock').disabled")
+    server_box[0], _ = serve(work / "data", url.removeprefix("http://"))
+    status(b, "Ready")
+    b.wait("document.querySelector('#fileInfo').textContent === 'No file loaded.'")
+    assert not b.js("!!document.querySelector('#summary table, #report table')")
+    return errors
+
+
+def main():
+    work = Path(tempfile.mkdtemp(prefix="camulator-ui-"))
+    machines = work / "data/camulator/machines"
+    machines.mkdir(parents=True)
+    for profile in (ROOT / "machines").glob("*.json"):
+        shutil.copy(profile, machines)
+    server, url = serve(work / "data")
+    server_box = [server]
+    browser = None
+    try:
+        browser = Browser(work / "chrome")
+        errors = flow(browser, url, work, server_box)
+        # Chrome logs the 400 of the estimate for the bad file itself.
+        unexpected = [e for e in errors if "status of 400" not in e]
+        print("console errors:", unexpected or "none", f"(and {len(errors) - len(unexpected)} expected 400)")
+        assert not unexpected
+        print("passed")
+    finally:
+        if browser:
+            browser.process.kill()
+            browser.process.wait()
+        server_box[0].kill()
+        server_box[0].wait()
+        time.sleep(0.5)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
