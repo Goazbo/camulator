@@ -40,6 +40,22 @@ pub struct ServerConfig {
     pub data_dir: std::path::PathBuf,
 }
 
+/// Where the platform keeps the data of a user's programs.
+pub fn data_dir() -> Result<std::path::PathBuf> {
+    let var = |name| {
+        std::env::var_os(name).map(std::path::PathBuf::from).filter(|p| p.is_absolute())
+    };
+    let base = if cfg!(windows) {
+        var("APPDATA")
+    } else if cfg!(target_os = "macos") {
+        var("HOME").map(|home| home.join("Library/Application Support"))
+    } else {
+        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))
+    };
+    base.map(|base| base.join("camulator"))
+        .ok_or_else(|| Error::new("cannot find the user's data directory".to_string()))
+}
+
 /// Returns the real address, so port 0 picks a free one.
 pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
     let ServerConfig { address, data_dir } = config;

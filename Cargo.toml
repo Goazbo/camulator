@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/camulator", "crates/cli", "crates/server", "crates/desktop"]
+members = ["crates/camulator", "crates/cli", "crates/server"]
+# Needs a newer compiler and the webview libraries, which the rest does not.
+exclude = ["crates/desktop"]
 
 [workspace.package]
 version = "0.1.0"

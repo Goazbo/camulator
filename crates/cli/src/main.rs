@@ -122,7 +122,7 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
             finish(&optimized, &path, override_check, out, err)?;
         }
         Command::Serve { address } => {
-            let config = ServerConfig { address, data_dir: data_dir()? };
+            let config = ServerConfig { address, data_dir: camulator_server::data_dir()? };
             let address = camulator_server::start(config)?;
             writeln!(out, "http://{address}/")?;
             loop {
@@ -271,19 +271,6 @@ fn with_progress<T>(
         let _ = write!(io::stderr(), "\r{:1$}\r", "", label.len() + 5);
     }
     result
-}
-
-/// Where the platform keeps the data of a user's programs.
-fn data_dir() -> Outcome<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
-    let base = if cfg!(windows) {
-        var("APPDATA")
-    } else if cfg!(target_os = "macos") {
-        var("HOME").map(|home| home.join("Library/Application Support"))
-    } else {
-        var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))
-    };
-    Ok(base.ok_or("cannot find the user's data directory")?.join("camulator"))
 }
 
 #[cfg(test)]

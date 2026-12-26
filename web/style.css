@@ -74,7 +74,7 @@ details { margin-top: 14px; }
 button.goline, button.link { padding: 0 6px; }
 #histogram { display: flex; height: 80px; align-items: stretch; border-bottom: 1px solid var(--line); }
 #histogram button { flex: 1; min-width: 0; border: 0; border-radius: 0; padding: 0; background: none; display: flex; flex-direction: column; justify-content: flex-end; }
-#histogram button i { display: block; background: var(--accent); margin-right: 1px; }
+#histogram button i { background: var(--accent); width: calc(100% - 1px); }
 #histogram button:hover, #histogram button[aria-pressed=true] { background: var(--selected); }
 .axis { display: flex; justify-content: space-between; color: var(--dim); font-size: 11px; }
 #histLines button { margin: 2px 4px 2px 0; font-size: 12px; }

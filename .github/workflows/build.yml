@@ -1,0 +1,42 @@
+# Short tests and the programs for Linux, Windows and macOS. The programs are
+# under "Artifacts" on the page of the run.
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The UI files and the test data go in as they are.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked -p camulator-cli
+      - run: cargo build --release --locked --manifest-path crates/desktop/Cargo.toml --target-dir target
+      - run: |
+          mkdir out
+          for name in camulator camulator-desktop; do
+            if [ "$RUNNER_OS" = Windows ]; then name=$name.exe; fi
+            cp "target/release/$name" out/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camulator-${{ runner.os }}
+          path: out
+          if-no-files-found: error

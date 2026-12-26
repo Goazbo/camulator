@@ -134,7 +134,7 @@ needs 2.14, 2.15
 PHASE 5 - DESKTOP
 needs 4.1
 
-[ ] 5.1  desktop: webview window with the server in the same process.
+[x] 5.1  desktop: webview window with the server in the same process.
 [ ] 5.2  Packaging for Linux, then other systems.
 
 
