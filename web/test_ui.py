@@ -307,6 +307,7 @@ def flow(b, url, work, server_box):
 
     # A long run locks the setup and can be cancelled.
     b.enter(path("voxel"), 0.07)
+    assert b.js(f"document.querySelector('{path('analysis.air_margin')}').value") == "0.07", "the margin follows"
     b.wait("document.querySelector('#memory').textContent.includes('MB') && !document.querySelector('#simulate').disabled")
     b.click("#simulate")
     b.wait("document.querySelector('#lock').disabled && !document.querySelector('#cancel').disabled")

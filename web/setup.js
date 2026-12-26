@@ -14,6 +14,7 @@ export function createSetup(app) {
   let machines = [];
   const invalid = new Set(); // inputs that do not hold a number
   const inputs = [...document.querySelectorAll("[data-path]")];
+  const marginInput = $("[data-path='analysis.air_margin']");
 
   const lookup = (path) => {
     const keys = path.split(".");
@@ -31,7 +32,13 @@ export function createSetup(app) {
       if (ok) invalid.delete(input);
       else invalid.add(input);
       if (ok && object) {
+        // The air margin follows the voxel size, unless it was set apart.
+        const follows = key === "voxel" && job.analysis.air_margin === job.voxel;
         object[key] = Number(input.value);
+        if (follows) {
+          job.analysis.air_margin = job.voxel;
+          fill(marginInput);
+        }
         changed();
       } else app.update();
     };
