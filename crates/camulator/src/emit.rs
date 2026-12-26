@@ -6,7 +6,8 @@
 use std::borrow::Cow;
 
 use crate::gcode::{
-    words, ControllerState, Line, LineContent, Motion, Move, Plane, Program,
+    plane_axes, words, ControllerState, Line, LineContent, Motion, Move, Plane, Program,
+    AXIS_LETTERS, OFFSET_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
@@ -56,8 +57,6 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
 /// what the input says, so that the lines kept after new ones start where they
 /// did, to within what the parser takes for the same place.
 const COORDINATE_DECIMALS: usize = 6;
-const AXIS_LETTERS: [char; 4] = ['X', 'Y', 'Z', 'A'];
-const OFFSET_LETTERS: [char; 3] = ['I', 'J', 'K'];
 const NONE: [bool; 4] = [false; 4];
 
 fn error<T>(line: Option<LineId>, message: impl Into<String>) -> Result<T> {
@@ -212,16 +211,6 @@ fn ending(text: &str) -> &'static str {
         "\n"
     } else {
         ""
-    }
-}
-
-/// The two axes of a plane, ordered so that counterclockwise takes the first
-/// toward the second.
-fn plane_axes(plane: Plane) -> [usize; 2] {
-    match plane {
-        Plane::XY => [0, 1],
-        Plane::ZX => [2, 0],
-        Plane::YZ => [1, 2],
     }
 }
 
@@ -519,13 +508,14 @@ impl<'a> Writer<'a> {
         }
         let mut offsets = Vec::new();
         if let Some(arc) = line.arc {
-            let plane = plane_axes(arc.plane);
+            let [u, v, _] = plane_axes(arc.plane);
+            let plane = [u, v];
             // In the order I, J, K.
             let mut by_letter = plane;
             by_letter.sort_unstable();
             for k in by_letter {
                 let text = number(arc.center[k] - line.from[k], decimals);
-                offsets.push(format!("{}{text}", OFFSET_LETTERS[k]));
+                offsets.push(format!("{}{text}", char::from(OFFSET_LETTERS[k])));
             }
             // Ends closer than the controller resolves would read as one.
             let [u, v] = plane.map(|k| line.to[k] - line.from[k]);
@@ -552,7 +542,7 @@ impl<'a> Writer<'a> {
         }
         words.push(format!("G{code}"));
         for (k, text) in axes {
-            words.push(format!("{}{text}", AXIS_LETTERS[k]));
+            words.push(format!("{}{text}", char::from(AXIS_LETTERS[k])));
         }
         words.append(&mut offsets);
         (code, words)

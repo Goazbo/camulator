@@ -209,8 +209,8 @@ const MM_PER_INCH: f64 = 25.4;
 const ARC_TOLERANCE: f64 = 0.05;
 /// Positions closer than this differ only by rounding.
 const SAME: f64 = 1e-6;
-const AXIS_LETTERS: &[u8; 4] = b"XYZA";
-const OFFSET_LETTERS: &[u8; 3] = b"IJK";
+pub(crate) const AXIS_LETTERS: &[u8; 4] = b"XYZA";
+pub(crate) const OFFSET_LETTERS: &[u8; 3] = b"IJK";
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a * (1.0 - t) + b * t
@@ -218,7 +218,7 @@ fn lerp(a: f64, b: f64, t: f64) -> f64 {
 
 /// The two in-plane axes and the normal, ordered so that a counterclockwise
 /// turn takes the first toward the second.
-fn plane_axes(plane: Plane) -> [usize; 3] {
+pub(crate) fn plane_axes(plane: Plane) -> [usize; 3] {
     match plane {
         Plane::XY => [0, 1, 2],
         Plane::ZX => [2, 0, 1],
