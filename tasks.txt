@@ -89,6 +89,16 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
 [x] 2.15 mesh. needs 2.7
 
 
+PHASE 2B - SIMPLIFY
+
+[ ] 2b.1 One A axis: a table along X. No B, C or tilting head.
+[ ] 2b.2 cut: the tool only leans in the YZ plane.
+[ ] 2b.3 Inch files are simulated but not optimized; check tools and order
+         progress in one place.
+         check for all: the optimized gcode of every test file in mm is
+         byte for byte what it was before.
+
+
 PHASE 3 - FIRST USABLE VERSION
 
 [ ] 3.1  cli. needs 2.14
@@ -130,4 +140,5 @@ LATER
 [ ] Skip relinks that are not faster
 [ ] Lower the feed at high load
 [ ] Sparse voxel storage
-[ ] Relinking with a tilting head
+[ ] Optimizing inch files
+[ ] Tilting heads, B and C axes

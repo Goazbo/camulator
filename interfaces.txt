@@ -11,15 +11,16 @@ gcode module. Fallible functions return Result<T, Error>.
 Uses: nothing.
 
 pub type Vec3 = [f64; 3];
-/// X Y Z A B C, absolute, in program coordinates.
-pub type Axes = [f64; 6];
+/// X Y Z A, absolute, in program coordinates.
+pub type Axes = [f64; 4];
 
 pub type LineId = u32;
 pub type MoveId = u32;
 /// Starts at 1, in program order. Comparing ids compares time.
 pub type SegmentId = u32;
 
-/// Tool tip and tool direction, in the stock's frame.
+/// Tool tip and tool direction, in the stock's frame. The direction has length 1
+/// and no X component.
 #[derive(Clone, Copy, Debug)]
 pub struct Pose { pub tip: Vec3, pub axis: Vec3 }
 
@@ -126,18 +127,12 @@ pub struct Dialect {
     pub max_line_length: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Carries { Table, Head }
-
-#[derive(Clone, Debug)]
+/// A table that turns the stock about a line along X.
+#[derive(Clone, Copy, Debug)]
 pub struct RotaryAxis {
-    /// Index into Axes: 3 = A, 4 = B, 5 = C.
-    pub index: usize,
-    pub direction: Vec3,
-    /// A point on the axis, in the stock frame.
-    pub center: Vec3,
+    /// Y and Z of the axis, in the stock frame.
+    pub center: [f64; 2],
     pub reversed: bool,
-    pub carries: Carries,
 }
 
 #[derive(Clone, Debug)]
@@ -145,8 +140,8 @@ pub struct Machine {
     pub name: String,
     /// Where the numbers come from. Shown to the user.
     pub notes: String,
-    /// Ordered from the stock outward.
-    pub rotary: Vec<RotaryAxis>,
+    /// The A axis, if the machine has one.
+    pub rotary: Option<RotaryAxis>,
     /// mm/min or degrees/min.
     pub max_rate: Axes,
     pub feed_rule: FeedRule,
@@ -174,8 +169,6 @@ impl Machine {
     /// Z in program coordinates that is `clearance` above the stock, using the
     /// largest radius when the program turns a rotary axis.
     pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64;
-    /// True if the tool can tilt. Relinking is refused when true.
-    pub fn tool_tilts(&self) -> bool;
 }
 
 
@@ -206,9 +199,9 @@ pub struct Move {
     /// T number in the spindle.
     pub tool: u32,
     /// Axes the line states in G90. Their position is certain afterwards.
-    pub stated: [bool; 6],
+    pub stated: [bool; 4],
     /// Axes whose position was certain when the move started, see section 6.1.
-    pub certain: [bool; 6],
+    pub certain: [bool; 4],
     /// Whether the line has its own G0-G3, or relies on the one in effect.
     pub states_motion: bool,
 }
@@ -234,7 +227,7 @@ pub struct ControllerState {
     pub loaded_tool: u32,
     /// Measured from the original program zero, whatever G92 did. None where
     /// it is unknown, such as after G28.
-    pub position: [Option<f64>; 6],
+    pub position: [Option<f64>; 4],
     /// Set by G92. A coordinate in the text is the position minus this.
     pub shift: Axes,
 }
@@ -285,7 +278,7 @@ impl Move {
 impl Program {
     /// Tools with at least one feed move, ascending.
     pub fn tools_used(&self) -> Vec<u32>;
-    /// True if any move starts or ends with a rotary axis away from 0.
+    /// True if any move starts or ends with A away from 0.
     pub fn rotates(&self) -> bool;
 }
 

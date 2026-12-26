@@ -14,13 +14,15 @@ the load on the cutter is high. If a program has nothing to improve, the
 output is identical to the input, byte for byte.
 
 In scope:
-  - 3 and 4 axis programs. The types allow a 5th axis.
+  - 3 axis programs, and 4 axis ones where a table turns the stock about X (A).
   - G0 G1 G2 G3. Everything else keeps its place in the file.
   - Flat, ball nose, V and tapered ball nose cutters.
   - Input from simple CAM tools: Kiri:Moto, DeskProto, Makera Studio.
   - A single-tenant server with a web UI, and the same UI as a desktop app.
 
 Out of scope:
+  - Tilting heads, B and C axes, and more than one rotary axis.
+  - Optimizing inch files. They can be simulated.
   - Chuck, tailstock, clamp and holder collisions. The user must check that
     the new rapids clear them. The UI should say so.
   - Flute counts, materials, chip load.
@@ -89,7 +91,7 @@ point's travel counts only the rotation.
 
 3.2 Curved movement
 
-In the stock's frame a 4 or 5 axis move is a curve. Each such segment stores 5
+In the stock's frame a move that turns A is a curve. Each such segment stores 5
 exact poses, evenly spaced from start to end, and the cut follows a curve
 fitted through them. Plain xyz segments store only the two ends. Arcs also use
 the 5 poses.
@@ -128,9 +130,8 @@ radius. So if a position is clear, the column above it is also clear. This is
 what makes a basic relink safe against the stock: retract from cleared space,
 travel above the stock, plunge into cleared space.
 
-This holds when the tool always points along Z and the stock rotates, as on a
-rotary table. A tilting head would need a real check. Until that exists,
-optimize must refuse to relink on a machine with a tilting head.
+This holds because the tool always points along Z and only the stock turns. In
+the stock's frame the tool therefore leans, but only in the YZ plane.
 
 3.5 Air
 
@@ -175,8 +176,9 @@ cutting feed segments. A segment of zero minutes has load 0.
 
 The machine is a settings file.
 
-Settings: rotary axes (letter, direction, center, sign, table or head), speed
-limit per axis, F rule, whether G0 moves in a straight line, output decimals.
+Settings: the A axis if there is one (center in Y and Z, sign), speed limit per
+axis, F rule, whether G0 moves in a straight line, output decimals. A is always a
+table along X. An A word on a machine without an A axis is an error.
 
 F rule, for moves that mix XYZ and rotary axes:
   XyzOnly         F applies to the XYZ distance
@@ -203,18 +205,13 @@ the axis limits allow for that segment.
 Conventions [ASSUMED]:
   - At rotary zero, stock frame position = program position + program zero.
   - A positive angle turns the tool relative to the stock by the right-hand
-    rule about the axis direction. On a table that means the stock itself turns
-    the other way. "reversed" flips the sign.
-  - A table axis turns the whole pose (tip and direction) about its center. A
-    head axis turns only the direction: XYZ is the tool tip.
+    rule about X, so the stock itself turns the other way. "reversed" flips the
+    sign. The whole pose (tip and direction) turns about the center.
   - G0 time is the slowest axis at its speed limit. Feed time follows the F
     rule, but is never faster than any axis's limit allows.
   - Clearance on rotary jobs is measured from the rotary center, as the stock's
     largest radius plus the distance of that center from the stock centerline.
-    With several table axes, the highest result counts.
   - The tool direction points from the tip toward the shank: +Z at rotary zero.
-  - A rotary direction need not have length 1; it is normalized.
-  - Rotary-only moves of several axes use the combined angle, sqrt(a^2 + b^2).
 
 Z zero is either the stock surface or the rotary centerline. The user also
 sets where X and Y zero are on the stock.
@@ -223,14 +220,14 @@ sets where X and Y zero are on the stock.
 5. GCODE RULES
 --------------
 
-Understood: G0 G1 G2 G3, G17 G18 G19, G20 G21, G90 G91, F, X Y Z A B C,
+Understood: G0 G1 G2 G3, G17 G18 G19, G20 G21, G90 G91, F, X Y Z A,
 I J K R, comments, line numbers, T and M6.
 
 Kept in place and not interpreted: M3, M5, G4 and anything else that does not
 affect position.
 
 Refused with a clear error, because the simulation would be wrong: G93,
-G41/G42, G81-G89 drilling cycles.
+G41/G42, G81-G89 drilling cycles, B and C words.
 
 G92 is supported. It moves nothing; it renames the current position, so that
 "G92 X0" makes the program call the current X zero. The parser keeps the shift:
@@ -257,8 +254,8 @@ become unknown. G28/G30/G53 with axis words affect those axes; without, all.
 
 Details [ASSUMED]:
   - The machine's drop_turns line, such as "G92.4 A0 S0", drops whole turns of
-    the rotary axes it names, without moving. It is a barrier and only changes
-    their G92 shift. If an axis as the program sees it is beyond 360 either
+    A, without moving. It is a barrier and only changes the G92 shift of A. If
+    A as the program sees it is beyond 360 either
     way, it becomes the remainder of its value / 360, keeping its sign. Exactly
     360 stays. The line is recognized by its words, whatever their case, order,
     spacing or number format; a comment or line number may be added. Without
@@ -317,6 +314,9 @@ restore their effect if their line is deleted.
 
 "Operation" means one gcode line.
 
+A program that is in inches (G20) at any line is refused with an error that names
+the line. It can still be simulated.
+
 6.1 Finding runs
 
 A run is a stretch of consecutive segments that are Air, or G0 that cut
@@ -360,18 +360,13 @@ Everything else, so also several lines, an arc, or a G0 that is not straight:
   Steps that go nowhere are left out.
 
   clear_z         the clearance the user set above the stock, or the Z where
-                  the run starts or ends if that is higher. If any rotary axis
-                  is away from 0 in the program, the clearance is measured from
+                  the run starts or ends if that is higher. If A is away from 0 in the program, the clearance is measured from
                   the stock's largest radius.
   plunge_from_z   the plunge gap above the end of the run, at most clear_z. If
                   the run ends with an original G0, it is the end itself, and
                   there is no G1.
 
 Lines that are only partly in the run are split. The cutting part is kept.
-
-If a relink is needed and any rotary axis is not a table axis along X, plan
-returns an error. With a tilting head the retreat upward may not be clear, and
-on any other table axis the length of the stock swings up as well.
 
 The basic version always applies the relink. Skipping relinks that are not
 faster comes later. Settings that are negative, not finite, or a plunge feed of
@@ -384,20 +379,17 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     after the new lines. Comments that share a line with a replaced move are
     lost.
   - After an edit, whatever the replaced lines had set and the new ones did not
-    is restored: F, plane, units, G90/G91, and motion G0 or G1. Nothing is
-    written when nothing differs. One line, except that an F number that was
-    written in the other unit needs that unit around it ("G21 F600", "G20"),
-    because a move of only rotary axes takes the number as written.
+    is restored, on one line: F, plane, G90/G91, and motion G0 or G1. Nothing is
+    written when nothing differs.
   - Motion G2 or G3 is not restored that way: controllers may refuse a bare G2.
     If the next move line relies on it, that line gets the G code in front of
     its words (after a line number), and is otherwise unchanged.
   - New lines are in G90. In a G91 section they are wrapped in G90 and G91.
-  - New lines use the file's units at that point, and the G92 shift. Inch files
-    get two more decimals than the machine's setting.
+  - New lines use the G92 shift at that point.
   - Only axes that change are written, without trailing zeros and never -0,
     and also every axis that a replaced line states in G90, even if unchanged:
     it may be the only line that brings the real machine there. In a relink, X,
-    Y and rotary axes go on the travel line, and a stated Z means the line up to
+    Y and A go on the travel line, and a stated Z means the line up to
     clear_z is always written. For a line that is split without a relink, the
     first new line has them.
     Every new motion line has its G code. F is written only when it changes.
