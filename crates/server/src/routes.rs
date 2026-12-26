@@ -5,18 +5,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use camulator::analysis::{histogram, lines_in_range, rapid_cut_lines, totals, Class};
 use camulator::gcode::parse;
 use camulator::geom::Error;
-use camulator::job::{estimate_bytes, Job, Simulation};
+use camulator::job::{estimate_bytes, Job, Optimized, Simulation};
 use camulator::machine::Machine;
 use camulator::mesh;
-use camulator::optimize::{line_fates, LineFate};
 use camulator::tool::ToolLibrary;
 use serde_json::{json, Value};
 
 use crate::http::{Connection, Failure, Head, Response};
-use crate::{begin, run, stream_events, Outcome, Server, Task};
+use crate::{begin, results, run, stream_events, Outcome, Server, Task};
 
 type Answer = Result<Response, Failure>;
 
@@ -34,24 +32,24 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/view.js", SCRIPT, include_bytes!("../../../web/view.js")),
 ];
 
-const HISTOGRAM_BINS: usize = 50;
-
 /// Handles the one request of a connection.
 pub(crate) fn serve(server: &Arc<Server>, stream: TcpStream) {
     let Ok(mut connection) = Connection::new(stream) else { return };
-    let head = match connection.head() {
-        Ok(head) => head,
+    let request = connection.head().and_then(|head| {
+        // Before the body is taken in.
+        head.check_access()?;
+        let body = connection.body(&head)?;
+        Ok((head, body))
+    });
+    let (head, body) = match request {
+        Ok(request) => request,
         Err(failure) => return connection.answer(&failure.response()),
     };
-    // Before the body is taken in.
-    if let Err(failure) = head.check_access() {
-        return connection.answer(&failure.response());
-    }
-    let body = match connection.body(&head) {
-        Ok(body) => body,
-        Err(failure) => return connection.answer(&failure.response()),
-    };
-    if (head.method.as_str(), head.path.as_str()) == ("GET", "/api/events") {
+    // Not in `route`: a stream of events is not one response.
+    if head.path == "/api/events" {
+        if head.method != "GET" {
+            return connection.answer(&wrong_method().response());
+        }
         let events = server.subscribe();
         // It ends when the client does.
         let _ = stream_events(connection.stream(), &events);
@@ -63,33 +61,39 @@ pub(crate) fn serve(server: &Arc<Server>, stream: TcpStream) {
 
 fn route(server: &Arc<Server>, head: &Head, body: &[u8]) -> Answer {
     let method = head.method.as_str();
-    match (method, head.path.as_str()) {
-        ("GET", "/api/job") => get_job(server),
-        ("PUT", "/api/job") => put_job(server, body),
-        ("GET", "/api/job/estimate") => estimate(server),
-        ("GET", "/api/tools") => get_tools(server),
-        ("PUT", "/api/tools") => put_tools(server, body),
-        ("GET", "/api/machines") => get_machines(server),
-        ("POST", "/api/simulate") => simulate(server),
-        ("POST", "/api/optimize") => optimize(server),
-        ("POST", "/api/cancel") => cancel(server),
-        ("GET", "/api/result") => result(server),
-        ("GET", "/api/result/histogram") => result_histogram(server),
-        ("GET", "/api/result/segments") => segments(server),
-        ("GET", "/api/result/lines") => lines(server, head),
-        ("GET", "/api/result/mesh") => result_mesh(server, head),
-        ("GET", "/api/optimized") => optimized(server),
-        ("GET", "/api/optimized/gcode") => optimized_gcode(server, head),
-        // The paths above, and events, with another method.
-        (
-            _,
-            "/api/job" | "/api/job/estimate" | "/api/tools" | "/api/machines" | "/api/simulate"
-            | "/api/optimize" | "/api/cancel" | "/api/events" | "/api/result"
-            | "/api/result/histogram" | "/api/result/segments" | "/api/result/lines"
-            | "/api/result/mesh" | "/api/optimized" | "/api/optimized/gcode",
-        ) => Err(wrong_method()),
-        (_, path) => file(method, path),
+    match head.path.as_str() {
+        "/api/job" => match method {
+            "GET" => get_job(server),
+            "PUT" => put_job(server, body),
+            _ => Err(wrong_method()),
+        },
+        "/api/job/estimate" => only("GET", method, || estimate(server)),
+        "/api/tools" => match method {
+            "GET" => get_tools(server),
+            "PUT" => put_tools(server, body),
+            _ => Err(wrong_method()),
+        },
+        "/api/machines" => only("GET", method, || get_machines(server)),
+        "/api/simulate" => only("POST", method, || simulate(server)),
+        "/api/optimize" => only("POST", method, || optimize(server)),
+        "/api/cancel" => only("POST", method, || cancel(server)),
+        "/api/result" => only("GET", method, || result(server)),
+        "/api/result/histogram" => only("GET", method, || result_histogram(server)),
+        "/api/result/segments" => only("GET", method, || segments(server)),
+        "/api/result/lines" => only("GET", method, || lines(server, head)),
+        "/api/result/mesh" => only("GET", method, || result_mesh(server, head)),
+        "/api/optimized" => only("GET", method, || optimized(server)),
+        "/api/optimized/gcode" => only("GET", method, || optimized_gcode(server, head)),
+        path => file(method, path),
     }
+}
+
+/// The answer of a path that has only one method.
+fn only(allowed: &str, method: &str, handler: impl FnOnce() -> Answer) -> Answer {
+    if method != allowed {
+        return Err(wrong_method());
+    }
+    handler()
 }
 
 fn wrong_method() -> Failure {
@@ -102,12 +106,11 @@ fn file(method: &str, path: &str) -> Answer {
     let Some(&(_, content_type, content)) = found else {
         return Err(Failure::new(404, "there is no such thing"));
     };
-    if method != "GET" {
-        return Err(wrong_method());
-    }
-    let mut response = Response::new(200, content_type, content.to_vec());
-    response.headers.push(("Cache-Control", "no-cache"));
-    Ok(response)
+    only("GET", method, || {
+        let mut response = Response::new(200, content_type, content.to_vec());
+        response.headers.push(("Cache-Control", "no-cache"));
+        Ok(response)
+    })
 }
 
 fn ok(value: Value) -> Answer {
@@ -270,49 +273,15 @@ fn simulation(server: &Server) -> Result<Arc<Simulation>, Failure> {
 }
 
 fn result(server: &Server) -> Answer {
-    let s = simulation(server)?;
-    let t = totals(&s.analysis, &s.segments);
-    let warnings: Vec<Value> = s
-        .program
-        .warnings
-        .iter()
-        .map(|w| json!({"line": w.line, "message": w.message}))
-        .collect();
-    ok(json!({
-        "segments": s.segments.len(),
-        "minutes": t.minutes(),
-        "rapid_minutes": t.rapid_minutes,
-        "cutting_minutes": t.cutting_minutes,
-        "contact_minutes": t.contact_minutes,
-        "air_minutes": t.air_minutes,
-        "rapid_cuts": rapid_cut_lines(&s.analysis, &s.segments),
-        "warnings": warnings,
-    }))
+    ok(results::summary(&*simulation(server)?))
 }
 
 fn result_histogram(server: &Server) -> Answer {
-    let s = simulation(server)?;
-    let bins: Vec<Value> = histogram(&s.analysis, &s.segments, HISTOGRAM_BINS)
-        .iter()
-        .map(|b| json!({"from": b.from, "to": b.to, "minutes": b.minutes}))
-        .collect();
-    ok(json!({ "bins": bins }))
+    ok(results::histogram(&*simulation(server)?))
 }
 
 fn segments(server: &Server) -> Answer {
-    let s = simulation(server)?;
-    let results = &s.analysis.results;
-    let class = |class| match class {
-        Class::Cutting => "Cutting",
-        Class::Contact => "Contact",
-        Class::Air => "Air",
-    };
-    ok(json!({
-        "line": s.segments.iter().map(|s| s.line).collect::<Vec<_>>(),
-        "load": results.iter().map(|r| r.load).collect::<Vec<_>>(),
-        "class": results.iter().map(|r| class(r.class)).collect::<Vec<_>>(),
-        "rapid": s.segments.iter().map(|s| s.rapid).collect::<Vec<_>>(),
-    }))
+    ok(results::segments(&*simulation(server)?))
 }
 
 fn lines(server: &Server, head: &Head) -> Answer {
@@ -322,12 +291,7 @@ fn lines(server: &Server, head: &Head) -> Answer {
         value.filter(|v| !v.is_nan()).ok_or_else(|| Failure::new(400, message))
     };
     let (from, to) = (load("from")?, load("to")?);
-    let s = simulation(server)?;
-    let lines: Vec<Value> = lines_in_range(&s.analysis, &s.segments, from, to)
-        .iter()
-        .map(|&(line, load)| json!({"line": line, "load": load}))
-        .collect();
-    ok(json!({ "lines": lines }))
+    ok(results::lines(&*simulation(server)?, from, to))
 }
 
 fn result_mesh(server: &Server, head: &Head) -> Answer {
@@ -343,23 +307,11 @@ fn result_mesh(server: &Server, head: &Head) -> Answer {
     let at = number(head, "at", u32::MAX)?;
     let step = number(head, "step", 1usize)?;
     let mesh = if after {
-        let optimized = server.state().optimized.clone();
-        let optimized = optimized.ok_or_else(no_optimized)?;
-        mesh::build(&optimized.simulation.grid, at, step)
+        mesh::build(&optimization(server)?.simulation.grid, at, step)
     } else {
         mesh::build(&simulation(server)?.grid, at, step)
     };
-
-    let vertices = mesh.owners.len();
-    let words = 4 + mesh.positions.len() + mesh.indices.len() + vertices;
-    let mut bytes = Vec::with_capacity(4 * words);
-    bytes.extend_from_slice(b"CMSH");
-    for count in [vertices as u32, mesh.indices.len() as u32, 0] {
-        bytes.extend_from_slice(&count.to_le_bytes());
-    }
-    bytes.extend(mesh.positions.iter().flat_map(|v| v.to_le_bytes()));
-    bytes.extend(mesh.indices.iter().chain(&mesh.owners).flat_map(|v| v.to_le_bytes()));
-    Ok(Response::new(200, "application/octet-stream", bytes))
+    Ok(Response::new(200, "application/octet-stream", results::mesh(&mesh)))
 }
 
 // optimized
@@ -368,33 +320,18 @@ fn no_optimized() -> Failure {
     Failure::new(409, "there is no optimized result")
 }
 
+fn optimization(server: &Server) -> Result<Arc<Optimized>, Failure> {
+    let optimized = server.state().optimized.clone();
+    optimized.ok_or_else(no_optimized)
+}
+
 fn optimized(server: &Server) -> Answer {
     let (before, after) = {
         let state = server.state();
         (state.simulation.clone(), state.optimized.clone())
     };
     let (Some(before), Some(after)) = (before, after) else { return Err(no_optimized()) };
-    let fates: Vec<&str> = line_fates(&before.program, &after.plan)
-        .into_iter()
-        .map(|fate| match fate {
-            LineFate::Kept => "Kept",
-            LineFate::Split => "Split",
-            LineFate::MadeRapid => "MadeRapid",
-            LineFate::Deleted => "Deleted",
-        })
-        .collect();
-    let r = &after.report;
-    let report = json!({
-        "passed": r.passed,
-        "surface_differences": r.surface_differences,
-        "surface_voxels": r.surface_voxels,
-        "deep_differences": r.deep_differences,
-        "largest_cluster": r.largest_cluster,
-        "new_rapid_cuts": r.new_rapid_cuts,
-        "minutes_before": r.minutes_before,
-        "minutes_after": r.minutes_after,
-    });
-    ok(json!({"report": report, "fates": fates}))
+    ok(results::optimized(&before, &after))
 }
 
 fn optimized_gcode(server: &Server, head: &Head) -> Answer {
@@ -403,7 +340,7 @@ fn optimized_gcode(server: &Server, head: &Head) -> Answer {
         Some("true") => true,
         Some(_) => return Err(Failure::new(400, "\"override\" must be true or false")),
     };
-    let optimized = server.state().optimized.clone().ok_or_else(no_optimized)?;
+    let optimized = optimization(server)?;
     if !(optimized.report.passed || override_check) {
         return Err(Failure::new(409, "the optimized program failed verification"));
     }

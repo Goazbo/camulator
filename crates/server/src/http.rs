@@ -73,8 +73,8 @@ impl Head {
     }
 
     pub fn query(&self, name: &str) -> Option<&str> {
-        let pairs = self.query.split('&').map(|pair| pair.split_once('=').unwrap_or((pair, "")));
-        pairs.into_iter().find(|&(n, _)| n == name).map(|(_, value)| value)
+        let mut pairs = self.query.split('&').map(|pair| pair.split_once('=').unwrap_or((pair, "")));
+        pairs.find(|&(n, _)| n == name).map(|(_, value)| value)
     }
 
     /// There is no login, so a website the user visits must not get in: the

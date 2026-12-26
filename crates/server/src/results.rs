@@ -1,0 +1,101 @@
+//! The bodies the results are answered with.
+
+use camulator::analysis::{histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
+use camulator::job::{Optimized, Simulation};
+use camulator::mesh::Mesh;
+use camulator::optimize::{line_fates, LineFate};
+use serde_json::{json, Value};
+
+const HISTOGRAM_BINS: usize = 50;
+
+pub(crate) fn summary(s: &Simulation) -> Value {
+    let t = totals(&s.analysis, &s.segments);
+    let warnings: Vec<Value> = s
+        .program
+        .warnings
+        .iter()
+        .map(|w| json!({"line": w.line, "message": w.message}))
+        .collect();
+    json!({
+        "segments": s.segments.len(),
+        "minutes": t.minutes(),
+        "rapid_minutes": t.rapid_minutes,
+        "cutting_minutes": t.cutting_minutes,
+        "contact_minutes": t.contact_minutes,
+        "air_minutes": t.air_minutes,
+        "rapid_cuts": rapid_cut_lines(&s.analysis, &s.segments),
+        "warnings": warnings,
+    })
+}
+
+pub(crate) fn histogram(s: &Simulation) -> Value {
+    let bins: Vec<Value> = bins_of(&s.analysis, &s.segments, HISTOGRAM_BINS)
+        .iter()
+        .map(|b| json!({"from": b.from, "to": b.to, "minutes": b.minutes}))
+        .collect();
+    json!({ "bins": bins })
+}
+
+/// One array for each property, all as long as there are segments.
+pub(crate) fn segments(s: &Simulation) -> Value {
+    let results = &s.analysis.results;
+    let class = |class| match class {
+        Class::Cutting => "Cutting",
+        Class::Contact => "Contact",
+        Class::Air => "Air",
+    };
+    json!({
+        "line": s.segments.iter().map(|s| s.line).collect::<Vec<_>>(),
+        "load": results.iter().map(|r| r.load).collect::<Vec<_>>(),
+        "class": results.iter().map(|r| class(r.class)).collect::<Vec<_>>(),
+        "rapid": s.segments.iter().map(|s| s.rapid).collect::<Vec<_>>(),
+    })
+}
+
+/// The lines with a load between `from` and `to`.
+pub(crate) fn lines(s: &Simulation, from: f64, to: f64) -> Value {
+    let lines: Vec<Value> = lines_in_range(&s.analysis, &s.segments, from, to)
+        .iter()
+        .map(|&(line, load)| json!({"line": line, "load": load}))
+        .collect();
+    json!({ "lines": lines })
+}
+
+/// The binary mesh format of interfaces.txt.
+pub(crate) fn mesh(mesh: &Mesh) -> Vec<u8> {
+    let vertices = mesh.owners.len();
+    let words = 4 + mesh.positions.len() + mesh.indices.len() + vertices;
+    let mut bytes = Vec::with_capacity(4 * words);
+    bytes.extend_from_slice(b"CMSH");
+    for count in [vertices as u32, mesh.indices.len() as u32, 0] {
+        bytes.extend_from_slice(&count.to_le_bytes());
+    }
+    bytes.extend(mesh.positions.iter().flat_map(|v| v.to_le_bytes()));
+    bytes.extend(mesh.indices.iter().chain(&mesh.owners).flat_map(|v| v.to_le_bytes()));
+    bytes
+}
+
+/// The verification report, and what became of each line of `before`.
+pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
+    let fates: Vec<&str> = line_fates(&before.program, &after.plan)
+        .into_iter()
+        .map(|fate| match fate {
+            LineFate::Kept => "Kept",
+            LineFate::Split => "Split",
+            LineFate::MadeRapid => "MadeRapid",
+            LineFate::Deleted => "Deleted",
+        })
+        .collect();
+    let r = &after.report;
+    let report = json!({
+        "passed": r.passed,
+        "surface_differences": r.surface_differences,
+        "surface_voxels": r.surface_voxels,
+        "deep_differences": r.deep_differences,
+        "largest_cluster": r.largest_cluster,
+        "new_rapid_cuts": r.new_rapid_cuts,
+        "minutes_before": r.minutes_before,
+        "minutes_after": r.minutes_after,
+    });
+    json!({"report": report, "fates": fates})
+}
