@@ -640,20 +640,28 @@ fn coordinates_are_written_with_the_g92_shift() {
 }
 
 #[test]
-fn mm_files_are_rounded_to_the_machine_decimals() {
+fn new_coordinates_have_up_to_6_decimals_and_f_the_machine_ones() {
     let text = "G1 X10 F600\n";
-    let edits = [rapid((0, 1.0 / 3.0), (0, 2.0 / 3.0))];
+    let third = relink_at((0, 1.0 / 3.0), (0, 2.0 / 3.0), 1.0, 1.0);
+    let Replacement::Relink {
+        clear_z,
+        plunge_from_z,
+        ..
+    } = third.replacement
+    else {
+        unreachable!()
+    };
+    let edits = [Edit {
+        replacement: Replacement::Relink {
+            clear_z,
+            plunge_from_z,
+            plunge_feed: 100.0 / 3.0,
+        },
+        ..third
+    }];
     assert_eq!(
         emitted(text, &edits),
-        "G1 X3.333 F600\nG0 X6.667\nG1 X10\n"
-    );
-    let four = Machine {
-        decimals: 4,
-        ..machine()
-    };
-    assert_eq!(
-        emitted_on(text, &edits, &four),
-        "G1 X3.3333 F600\nG0 X6.6667\nG1 X10\n"
+        "G1 X3.333333 F600\nG0 Z1\nG0 X6.666667\nG1 Z0 F33.333\nG1 X10 F600\n"
     );
 }
 
@@ -906,7 +914,10 @@ fn a_rapid_in_a_g91_section_leaves_the_following_moves_in_place() {
         .step_by(2)
         .map(|m| rapid((m, 1.0 / 3.0), (m, 2.0 / 3.0)))
         .collect();
-    check(&text, &edits);
+    let out = check(&text, &edits);
+    // The kept increments that follow each edit add to an exact position.
+    let end = program(&out).moves.last().unwrap().end[0];
+    assert!((end - 33.333).abs() < 1e-6, "{end}:\n{out}");
 }
 
 #[test]
@@ -1064,6 +1075,19 @@ fn four_axes_fit_in_42_characters() {
     check_on(LONG, &[rapid((1, 0.5), (1, 1.0))], &machine);
     check_on(LONG, &[rapid((1, 0.0), (1, 0.5))], &machine);
     check_on(LONG, &[relink_at((1, 0.0), (1, 1.0), 10.0, 10.0)], &machine);
+}
+
+#[test]
+fn a_line_that_is_too_long_with_6_decimals_gets_fewer() {
+    let text = "G0 X-110 Y-100 Z-10 A-90\nG2 X-90 Z-11 A-80 I10 F600\n";
+    // The kept middle starts and ends at split points: X Y Z A I J are long.
+    let edits = [
+        relink(text, (1, 0.0), (1, 1.0 / 7.0)),
+        relink(text, (1, 5.0 / 7.0), (1, 1.0)),
+    ];
+    let out = check_on(text, &edits, &z1());
+    let piece = out.lines().find(|l| l.starts_with("G2")).unwrap();
+    assert!(piece.contains('I') && piece.contains('A'), "{out}");
 }
 
 #[test]
@@ -1708,7 +1732,7 @@ fn random_plan(random: &mut Random, program: &Program, machine: &Machine) -> Vec
 }
 
 fn random_round_trips(seeds: std::ops::Range<u64>, programs: usize, machine: &Machine) {
-    let (mut edits_made, mut tried, mut refused) = (0, 0, 0);
+    let (mut edits_made, mut tried) = (0, 0);
     for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         for _ in 0..programs {
@@ -1716,25 +1740,13 @@ fn random_round_trips(seeds: std::ops::Range<u64>, programs: usize, machine: &Ma
             let edits = random_plan(&mut random, &program(&text), machine);
             edits_made += edits.len();
             tried += 1;
-            // These programs have more decimals than the output, so emit may
-            // rightly refuse: see the message.
-            let plan = Plan {
-                edits: edits.clone(),
-            };
-            match emit(&program_on(&text, machine), &plan, machine) {
-                Err(e) if e.message.starts_with("rounding the position") => refused += 1,
-                _ => {
-                    check_on(&text, &edits, machine);
-                }
-            }
+            check_on(&text, &edits, machine);
         }
     }
     assert!(
         edits_made > tried,
         "only {edits_made} edits: the generator is too weak"
     );
-    println!("{refused} of {tried} programs refused");
-    assert!(refused * 20 <= tried, "{refused} of {tried} programs refused");
 }
 
 /// The shipped Z1 profile: a crooked G0, turn length and a line limit.

@@ -44,12 +44,10 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
     Ok(writer.finish())
 }
 
-/// How far the radii of a written arc may disagree, in mm, as for input.
-const ARC_TOLERANCE: f64 = 0.05;
-/// Values closer than this differ only by floating point error.
-const SAME: f64 = 1e-9;
-/// XYZ travel, in mm, that the parser, like any machine, takes for none.
-const NO_TRAVEL: f64 = 1e-6;
+/// Decimals of new coordinates, unless the line gets too long. Enough to write
+/// what the input says, so that the lines kept after new ones start where they
+/// did, to within what the parser takes for the same place.
+const COORDINATE_DECIMALS: usize = 6;
 const AXIS_LETTERS: [char; 4] = ['X', 'Y', 'Z', 'A'];
 const OFFSET_LETTERS: [char; 3] = ['I', 'J', 'K'];
 const NONE: [bool; 4] = [false; 4];
@@ -242,19 +240,6 @@ fn plane_axes(plane: Plane) -> [usize; 2] {
     }
 }
 
-/// The signed angle in degrees the parser reads from an arc's ends and center.
-fn swept(start: [f64; 2], end: [f64; 2], center: [f64; 2], ccw: bool) -> f64 {
-    let angle = |p: [f64; 2]| (p[1] - center[1]).atan2(p[0] - center[0]).to_degrees();
-    let closed = (end[0] - start[0]).hypot(end[1] - start[1]) < 1e-6;
-    let turn = angle(end) - angle(start);
-    match (closed, ccw) {
-        (true, true) => 360.0,
-        (true, false) => -360.0,
-        (false, true) => turn.rem_euclid(360.0),
-        (false, false) => -(-turn).rem_euclid(360.0),
-    }
-}
-
 /// An arc piece, as far as it takes to write it.
 #[derive(Clone, Copy)]
 struct Arc {
@@ -297,8 +282,6 @@ struct Writer<'a> {
     machine: &'a Machine,
     out: String,
     modes: Modes,
-    /// Per axis, the output's position minus the true one, from rounding.
-    drift: Axes,
     /// The input line that new lines replace.
     source: LineId,
     newline: &'static str,
@@ -321,7 +304,6 @@ impl<'a> Writer<'a> {
                 absolute: true,
                 feed: None,
             },
-            drift: [0.0; 4],
             source: 0,
             newline: if newline.is_empty() { "\n" } else { newline },
             wrapped: false,
@@ -360,15 +342,6 @@ impl<'a> Writer<'a> {
             }
         }
         self.modes.read(&text);
-        if let Some(m) = m {
-            self.check_kept_arc(m)?;
-            self.check_kept_speed(m)?;
-            for (drift, stated) in self.drift.iter_mut().zip(m.stated) {
-                if stated {
-                    *drift = 0.0;
-                }
-            }
-        }
         self.out.push_str(&text);
         if !ending(&line.text).is_empty() {
             self.newline = ending(&line.text);
@@ -389,61 +362,6 @@ impl<'a> Writer<'a> {
         } else {
             self.too_long(line.id)
         }
-    }
-
-    /// Where the output's controller takes a kept move to start and end.
-    fn kept_ends(&self, m: &Move) -> (Axes, Axes) {
-        let start = std::array::from_fn(|k| m.start[k] + self.drift[k]);
-        let end = std::array::from_fn(|k| {
-            m.end[k] + if m.stated[k] { 0.0 } else { self.drift[k] }
-        });
-        (start, end)
-    }
-
-    /// A kept arc is read from where the output really is. Rounding there must
-    /// not turn a tiny turn into a full one, or the reverse.
-    fn check_kept_arc(&self, m: &Move) -> Result<()> {
-        let Motion::Arc {
-            plane,
-            center,
-            sweep,
-        } = m.motion
-        else {
-            return Ok(());
-        };
-        let axes = plane_axes(plane);
-        if axes.iter().all(|&k| self.drift[k].abs() < SAME) {
-            return Ok(());
-        }
-        let (start, end) = self.kept_ends(m);
-        let (start, end) = (axes.map(|k| start[k]), axes.map(|k| end[k]));
-        let center = axes.map(|k| center[k] + self.drift[k]);
-        if (swept(start, end, center, sweep > 0.0) - sweep).abs() > 180.0 {
-            return error(
-                Some(m.line),
-                "rounding the position before this arc would change which way round it goes",
-            );
-        }
-        Ok(())
-    }
-
-    /// Rounding can leave a kept move a hair of XYZ travel, or take it away,
-    /// and with it what its F means.
-    fn check_kept_speed(&self, m: &Move) -> Result<()> {
-        if m.motion != Motion::Linear || self.drift.iter().all(|d| d.abs() < SAME) {
-            return Ok(());
-        }
-        let (start, end) = self.kept_ends(m);
-        let path = (0..3).map(|k| end[k] - start[k]).fold(0.0, f64::hypot);
-        let before = self.machine.duration(&m.start, &m.end, m.path_mm(), m.feed);
-        let after = self.machine.duration(&start, &end, path, self.modes.feed);
-        if (after - before).abs() > 0.01 * before + 1e-4 {
-            return error(
-                Some(m.line),
-                "rounding the position before this line would change its speed",
-            );
-        }
-        Ok(())
     }
 
     // ------------------------------------------------------------ edits
@@ -590,7 +508,7 @@ impl<'a> Writer<'a> {
 
     // ------------------------------------------------------------ new lines
 
-    /// A value as written, with the machine's decimals.
+    /// A feed rate as written.
     fn number(&self, value: f64) -> String {
         number(value, usize::from(self.machine.decimals))
     }
@@ -599,136 +517,81 @@ impl<'a> Writer<'a> {
         self.program.lines[self.source as usize].state_after.shift
     }
 
-    /// The word for a true position on an axis, and the true position the
-    /// controller takes it for.
-    fn axis_word(&self, axis: usize, position: f64) -> (String, f64) {
-        let shift = self.shift()[axis];
-        let text = self.number(position - shift);
-        let read = text.parse::<f64>().map_or(position, |v| v + shift);
-        (text, read)
-    }
-
-    /// Writes a move, unless it has no word to say. False if not written.
-    fn motion_line(&mut self, mut line: MotionLine) -> Result<bool> {
-        self.settle_before_a_turn(&mut line)?;
+    /// The G code and the words of a move, without F. No words if it has
+    /// nothing to say.
+    fn motion_words(&self, line: &MotionLine, decimals: usize) -> (u8, Vec<String>) {
         let mut code = line.code;
         let mut axes = Vec::new();
         for k in 0..4 {
-            let (text, read) = self.axis_word(k, line.to[k]);
-            if line.stated[k] || text != self.axis_word(k, line.from[k]).0 {
-                axes.push((k, text, read));
+            let word = |position: f64| number(position - self.shift()[k], decimals);
+            let text = word(line.to[k]);
+            if line.stated[k] || text != word(line.from[k]) {
+                axes.push((k, text));
             }
         }
         let mut offsets = Vec::new();
         if let Some(arc) = line.arc {
             let plane = plane_axes(arc.plane);
-            let start = plane.map(|k| line.from[k] + self.drift[k]);
-            // An axis that is not written stays where it is.
-            let end = plane.map(|k| {
-                let written = axes.iter().find(|word| word.0 == k);
-                written.map_or(line.from[k] + self.drift[k], |word| word.2)
-            });
-            let mut center = start;
             // In the order I, J, K.
             let mut by_letter = plane;
             by_letter.sort_unstable();
             for k in by_letter {
-                let side = usize::from(k == plane[1]);
-                let offset = arc.center[k] - start[side];
-                let text = self.number(offset);
-                center[side] += text.parse::<f64>().unwrap_or(offset);
+                let text = number(arc.center[k] - line.from[k], decimals);
                 offsets.push(format!("{}{text}", OFFSET_LETTERS[k]));
             }
-            let read = swept(start, end, center, arc.sweep > 0.0);
-            if (read - arc.sweep).abs() <= 180.0 {
-                let radius = |p: [f64; 2]| (p[0] - center[0]).hypot(p[1] - center[1]);
-                if (radius(start) - radius(end)).abs() > ARC_TOLERANCE + SAME {
-                    return error(
-                        Some(self.source),
-                        "too few decimals to write this arc precisely",
-                    );
+            // Ends closer than the controller resolves would read as one.
+            let [u, v] = plane.map(|k| line.to[k] - line.from[k]);
+            if u.hypot(v) < 10.0_f64.powi(-i32::from(self.machine.decimals)) {
+                if arc.sweep.abs() < 180.0 {
+                    // It would be read as a full circle.
+                    code = 1;
+                    offsets.clear();
+                } else {
+                    // Ends told apart might read as hardly any turn.
+                    axes.retain(|word| !plane.contains(&word.0));
                 }
-            } else if arc.sweep.abs() < 180.0 {
-                // It would be read as a full circle.
-                code = 1;
-                offsets.clear();
-            } else {
-                // Ends that round apart would read as hardly any turn.
-                axes.retain(|word| !plane.contains(&word.0));
             }
         }
         if axes.is_empty() && offsets.is_empty() {
-            return Ok(false);
+            return (code, offsets);
         }
 
-        let feed = match line.feed {
-            Some(value) if code == 1 => Some(self.feed_as_read(&line, &axes, value)),
-            feed => feed,
-        };
         let mut words = Vec::new();
         if let Some(arc) = line.arc.filter(|_| code > 1) {
             if arc.plane != self.modes.plane {
                 words.push(plane_code(arc.plane).to_string());
-                self.modes.plane = arc.plane;
             }
         }
         words.push(format!("G{code}"));
-        for (k, text, read) in axes {
+        for (k, text) in axes {
             words.push(format!("{}{text}", AXIS_LETTERS[k]));
-            let drift = read - line.to[k];
-            self.drift[k] = if drift.abs() < SAME { 0.0 } else { drift };
         }
         words.append(&mut offsets);
-        let feed = self.feed_word(feed)?;
+        (code, words)
+    }
+
+    /// Writes a move, unless it has no word to say. False if not written.
+    fn motion_line(&mut self, line: MotionLine) -> Result<bool> {
+        // A line that does not fit gets fewer digits, down to the machine's.
+        let mut decimals = COORDINATE_DECIMALS;
+        let (code, words) = loop {
+            let (code, words) = self.motion_words(&line, decimals);
+            if self.fitted(&words).is_some() || decimals <= usize::from(self.machine.decimals) {
+                break (code, words);
+            }
+            decimals -= 1;
+        };
+        if words.is_empty() {
+            return Ok(false);
+        }
+        if let Some(arc) = line.arc.filter(|_| code > 1) {
+            self.modes.plane = arc.plane;
+        }
+        let feed = self.feed_word(line.feed)?;
         self.begin_wrap()?;
         self.modes.motion = Some(code);
         self.push_with_feed(words, feed)?;
         Ok(true)
-    }
-
-    /// A move of only rotary axes takes F as degrees/min, and a hair of XYZ
-    /// travel would change that. So a stated XYZ axis that the output holds a
-    /// rounding error away is brought there first.
-    fn settle_before_a_turn(&mut self, line: &mut MotionLine) -> Result<()> {
-        let goes = |k: usize| (line.to[k] - line.from[k]).abs() > NO_TRAVEL;
-        if line.code != 1 || (0..3).any(goes) || !goes(3) {
-            return Ok(());
-        }
-        let mut astray = NONE;
-        for k in 0..3 {
-            let off = self.axis_word(k, line.to[k]).1 - (line.from[k] + self.drift[k]);
-            astray[k] = line.stated[k] && off.abs() > NO_TRAVEL;
-        }
-        if astray != NONE {
-            self.motion_line(MotionLine::rapid(line.from, line.from, astray))?;
-            for (stated, done) in line.stated.iter_mut().zip(astray) {
-                *stated &= !done;
-            }
-        }
-        Ok(())
-    }
-
-    /// The feed for a G1 of mm/min, as the controller will read the words. When
-    /// rounding leaves a mixed move no XYZ travel, F means degrees/min: it is
-    /// then lowered as far as the move's time needs, never raised.
-    fn feed_as_read(&self, line: &MotionLine, axes: &[(usize, String, f64)], value: f64) -> f64 {
-        let held: Axes = std::array::from_fn(|k| line.from[k] + self.drift[k]);
-        let mut read = held;
-        for &(k, _, position) in axes {
-            read[k] = position;
-        }
-        let goes = |k: usize| (read[k] - held[k]).abs() > NO_TRAVEL;
-        if (0..3).any(goes) || !goes(3) {
-            return value;
-        }
-        let path = (0..3).map(|k| line.to[k] - line.from[k]).fold(0.0, f64::hypot);
-        let meant = self.machine.feed_distance(&line.from, &line.to, path);
-        let turned = self.machine.feed_distance(&held, &read, 0.0);
-        if path > NO_TRAVEL && turned < meant {
-            value * turned / meant
-        } else {
-            value
-        }
     }
 
     /// The F word, if the controller does not have that feed already.

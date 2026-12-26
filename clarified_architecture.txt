@@ -177,8 +177,8 @@ cutting feed segments. A segment of zero minutes has load 0.
 The machine is a settings file.
 
 Settings: the A axis if there is one (center in Y and Z, sign), speed limit per
-axis, F rule, whether G0 moves in a straight line, output decimals. A is always a
-table along X. An A word on a machine without an A axis is an error.
+axis, F rule, whether G0 moves in a straight line, the controller's decimals. A
+is always a table along X. An A word on a machine without an A axis is an error.
 
 F rule, for moves that mix XYZ and rotary axes:
   XyzOnly         F applies to the XYZ distance
@@ -386,6 +386,12 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     its words (after a line number), and is otherwise unchanged.
   - New lines are in G90. In a G91 section they are wrapped in G90 and G91.
   - New lines use the G92 shift at that point.
+  - Coordinates and I J K of new lines have up to 6 decimals, whatever the
+    machine's decimals. Input positions are then written as they are, so kept
+    lines (G91 increments, arcs, F of turns) start where they did and need no
+    correction. A line that would be too long gets fewer, down to the machine's
+    decimals. F has the machine's decimals. It is assumed that a controller
+    accepts more decimals than it resolves. [ASSUMED]
   - Only axes that change are written, without trailing zeros and never -0,
     and also every axis that a replaced line states in G90, even if unchanged:
     it may be the only line that brings the real machine there. In a relink, X,
@@ -394,9 +400,10 @@ faster comes later. Settings that are negative, not finite, or a plunge feed of
     first new line has them.
     Every new motion line has its G code. F is written only when it changes.
   - A split arc keeps its center and direction and is written with I J K. A
-    tiny piece whose start and end round to the same point in the arc's plane
-    would be read as a full circle, so it is written as G1. A piece that is
-    nearly a full circle also has such ends, and stays an arc.
+    controller may take ends in the arc's plane that are closer than the
+    machine's decimals resolve for one point, which reads as a full circle. A
+    tiny piece with such ends is written as G1. A piece that is nearly a full
+    circle also has them; it stays an arc, without end words in the plane.
   - A kept piece of a split move moves at the speed it had. Under a feed rule
     where the piece's share of the feed distance is not its share of the move
     (turn length, with a changing radius), its F is scaled by the ratio, when

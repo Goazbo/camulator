@@ -146,6 +146,8 @@ pub struct Machine {
     pub max_rate: Axes,
     pub feed_rule: FeedRule,
     pub rapid_is_straight: bool,
+    /// What the controller resolves. F is written with these; emit writes
+    /// coordinates with up to 6.
     pub decimals: u8,
     pub dialect: Dialect,
 }
