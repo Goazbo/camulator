@@ -1,17 +1,17 @@
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::Duration;
 
 use camulator::cut::cut;
-use camulator::geom::{Pose, SegmentId, Vec3};
-use camulator::segment::{Path, Segment};
+use camulator::geom::{SegmentId, Vec3};
+use camulator::segment::Segment;
 use camulator::sim::{run, Progress, ToolMap};
 use camulator::tool::CutterShape;
-use camulator::voxel::{VoxelGrid, MATERIAL};
+use camulator::voxel::MATERIAL;
 
-use common::{block, panic_of, Limited, SlowReceiver};
+use common::{
+    block, cancel_at_last_check, panic_of, recorder, straight, values, Limited, SlowReceiver,
+};
 
 /// Segment count and voxel size of the short and the long runs.
 const FEW: (u32, f64) = (600, 0.4);
@@ -26,19 +26,7 @@ fn tools() -> ToolMap {
 }
 
 fn segment(id: SegmentId, tool: u32, from: Vec3, to: Vec3) -> Segment {
-    let pose = |tip| Pose { tip, axis: [0.0, 0.0, 1.0] };
-    Segment {
-        id,
-        move_id: id,
-        line: id + 10,
-        t0: 0.0,
-        t1: 1.0,
-        path: Path::Straight { start: pose(from), end: pose(to) },
-        rapid: false,
-        tool,
-        length: (0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt(),
-        minutes: 0.01,
-    }
+    Segment { move_id: id, line: id + 10, tool, ..straight(id, from, to) }
 }
 
 /// Segments of 1 mm that cross each other many times, going deeper as they go,
@@ -58,19 +46,6 @@ fn many(count: u32) -> Vec<Segment> {
         .collect()
 }
 
-fn values(grid: &VoxelGrid) -> Vec<u32> {
-    let [nx, ny, nz] = grid.dims();
-    let mut values = Vec::with_capacity(nx * ny * nz);
-    for x in 0..nx {
-        for y in 0..ny {
-            for z in 0..nz {
-                values.push(grid.get(x, y, z));
-            }
-        }
-    }
-    values
-}
-
 /// The grid after cutting one segment after another on this thread.
 fn sequential(segments: &[Segment], voxel: f64) -> Vec<u32> {
     let grid = block(voxel);
@@ -81,44 +56,17 @@ fn sequential(segments: &[Segment], voxel: f64) -> Vec<u32> {
     values(&grid)
 }
 
-#[derive(Default)]
-struct Recorder(Mutex<Vec<(usize, usize)>>);
-
-impl Progress for Recorder {
-    fn report(&self, done: usize, total: usize) {
-        self.0.lock().unwrap().push((done, total));
-    }
-
-    fn cancelled(&self) -> bool {
-        false
-    }
-}
-
-/// Says "cancelled" from the call after the first `allowed` ones.
-struct CancelAfter {
-    allowed: usize,
-    calls: AtomicUsize,
-}
-
-impl Progress for CancelAfter {
-    fn report(&self, _done: usize, _total: usize) {}
-
-    fn cancelled(&self) -> bool {
-        self.calls.fetch_add(1, Ordering::SeqCst) >= self.allowed
-    }
-}
-
 fn simulate(segments: &[Segment], workers: usize, voxel: f64) -> Vec<u32> {
     let grid = block(voxel);
-    run(&grid, segments, &tools(), workers, &Recorder::default()).expect("a simulation");
+    run(&grid, segments, &tools(), workers, &recorder()).expect("a simulation");
     values(&grid)
 }
 
 #[track_caller]
-fn assert_same(got: &[u32], expected: &[u32]) {
-    assert_eq!(got.len(), expected.len());
+fn assert_same(got: &[u32], expected: &[u32], what: &str) {
+    assert_eq!(got.len(), expected.len(), "{what}");
     let differing = got.iter().zip(expected).filter(|(a, b)| a != b).count();
-    assert_eq!(differing, 0, "voxels differ");
+    assert_eq!(differing, 0, "{what}: voxels differ");
 }
 
 // same result for any worker count
@@ -129,7 +77,8 @@ fn check_workers((count, voxel): (u32, f64), workers: &[usize]) {
     let segments = many(count);
     let expected = sequential(&segments, voxel);
     for &workers in workers {
-        assert_same(&simulate(&segments, workers, voxel), &expected);
+        let got = simulate(&segments, workers, voxel);
+        assert_same(&got, &expected, &format!("{workers} workers"));
     }
 }
 
@@ -137,22 +86,13 @@ fn check_any_order((count, voxel): (u32, f64)) {
     let segments = many(count);
     let mut reversed = segments.clone();
     reversed.reverse();
-    assert_same(&simulate(&reversed, 4, voxel), &sequential(&segments, voxel));
+    let got = simulate(&reversed, 4, voxel);
+    assert_same(&got, &sequential(&segments, voxel), "reversed");
 }
 
 #[test]
-fn one_worker_matches_sequential_cutting() {
-    check_workers(FEW, &[1]);
-}
-
-#[test]
-fn two_workers_match_sequential_cutting() {
-    check_workers(FEW, &[2]);
-}
-
-#[test]
-fn many_workers_match_sequential_cutting() {
-    check_workers(FEW, &[8, 64]);
+fn any_number_of_workers_matches_sequential_cutting() {
+    check_workers(FEW, &[1, 2, 8, 64]);
 }
 
 #[test]
@@ -175,7 +115,8 @@ fn thousands_of_segments_may_be_given_in_any_order() {
 #[test]
 fn more_workers_than_segments_is_fine() {
     let segments = [segment(1, 1, [3.0, 0.0, 1.0], [4.0, 0.0, 1.0])];
-    assert_same(&simulate(&segments, 16, 0.2), &sequential(&segments, 0.2));
+    let got = simulate(&segments, 16, 0.2);
+    assert_same(&got, &sequential(&segments, 0.2), "16 workers");
 }
 
 // tools
@@ -187,7 +128,7 @@ fn each_segment_is_cut_with_its_own_tool() {
         segment(2, 3, [6.0, 0.1, 3.0], [6.0, 0.1, 1.0]),
     ];
     let grid = block(0.2);
-    run(&grid, &segments, &tools(), 2, &Recorder::default()).unwrap();
+    run(&grid, &segments, &tools(), 2, &recorder()).unwrap();
     // Voxel centers: x = 0.1 + 0.2 i, y = -2.9 + 0.2 j, z = -1.9 + 0.2 k.
     // At y = 1.3, 1.2 from the axis: outside radius 0.5, inside radius 1.5.
     assert_eq!(grid.get(10, 21, 17), MATERIAL);
@@ -202,7 +143,7 @@ fn a_feed_segment_with_an_unknown_tool_is_an_error_naming_its_line() {
         segments[345].tool = 9;
         let line = segments[345].line;
         let grid = block(FEW.1);
-        let error = run(&grid, &segments, &tools(), workers, &Recorder::default())
+        let error = run(&grid, &segments, &tools(), workers, &recorder())
             .expect_err("tool 9 is not defined");
         assert_eq!(error.line, Some(line));
     }
@@ -214,7 +155,7 @@ fn a_rapid_with_an_unknown_tool_is_skipped() {
     let mut rapid = segment(2, 9, [5.0, 0.0, 1.0], [6.0, 0.0, 1.0]);
     rapid.rapid = true;
     let expected = sequential(std::slice::from_ref(&feed), 0.2);
-    assert_same(&simulate(&[feed, rapid], 2, 0.2), &expected);
+    assert_same(&simulate(&[feed, rapid], 2, 0.2), &expected, "rapid skipped");
 }
 
 #[test]
@@ -229,9 +170,9 @@ fn a_rapid_with_a_known_tool_cuts() {
 #[test]
 fn a_run_cancelled_from_the_start_is_an_error() {
     for workers in [1, 8] {
-        let progress = CancelAfter { allowed: 0, calls: AtomicUsize::new(0) };
         let grid = block(FEW.1);
-        assert!(run(&grid, &many(FEW.0), &tools(), workers, &progress).is_err());
+        let result = run(&grid, &many(FEW.0), &tools(), workers, &Limited::new(0));
+        assert!(result.is_err(), "{workers} workers");
     }
 }
 
@@ -239,27 +180,30 @@ fn a_run_cancelled_from_the_start_is_an_error() {
 fn cancelling_during_a_run_stops_it_with_an_error() {
     for workers in [1, 4] {
         let segments = many(FEW.0);
-        let progress = CancelAfter { allowed: 1, calls: AtomicUsize::new(0) };
         let grid = block(FEW.1);
-        assert!(run(&grid, &segments, &tools(), workers, &progress).is_err());
-        assert!(values(&grid) != sequential(&segments, FEW.1), "every segment was run");
+        let result = run(&grid, &segments, &tools(), workers, &Limited::new(1));
+        assert!(result.is_err(), "{workers} workers");
+        let done = values(&grid) == sequential(&segments, FEW.1);
+        assert!(!done, "{workers} workers: every segment was run");
     }
 }
 
 // progress
 
 #[test]
-fn progress_ends_at_the_total_and_never_exceeds_it() {
+fn the_total_is_reported_exactly_once_and_last_and_never_exceeded() {
     let segments = many(FEW.0);
     let count = segments.len();
+    let last = (count, count);
     for workers in [1, 8] {
-        let progress = Recorder::default();
+        let progress = recorder();
         run(&block(FEW.1), &segments, &tools(), workers, &progress).unwrap();
-        let reports = progress.0.into_inner().unwrap();
-        assert_eq!(reports.last(), Some(&(count, count)));
-        for (done, total) in reports {
-            assert_eq!(total, count);
-            assert!(done <= total, "{done} of {total}");
+        let seen = progress.seen.into_inner().unwrap();
+        assert_eq!(seen.iter().filter(|&&r| r == last).count(), 1, "{workers} workers");
+        assert_eq!(seen.last(), Some(&last), "{workers} workers");
+        for (done, total) in seen {
+            assert_eq!(total, count, "{workers} workers");
+            assert!(done <= total, "{workers} workers: {done} of {total}");
         }
     }
 }
@@ -268,9 +212,9 @@ fn progress_ends_at_the_total_and_never_exceeds_it() {
 fn progress_total_includes_skipped_rapids() {
     let mut rapid = segment(1, 9, [5.0, 0.0, 1.0], [6.0, 0.0, 1.0]);
     rapid.rapid = true;
-    let progress = Recorder::default();
+    let progress = recorder();
     run(&block(0.2), &[rapid], &tools(), 1, &progress).unwrap();
-    assert_eq!(progress.0.into_inner().unwrap().last(), Some(&(1, 1)));
+    assert_eq!(progress.seen.into_inner().unwrap().last(), Some(&(1, 1)));
 }
 
 // nothing to do, no workers
@@ -283,11 +227,11 @@ fn zero_workers_runs_like_one() {
 #[test]
 fn no_segments_succeeds_and_reports_0_of_0() {
     for workers in [0, 1, 8] {
-        let progress = Recorder::default();
+        let progress = recorder();
         let grid = block(0.2);
         run(&grid, &[], &tools(), workers, &progress).unwrap();
         assert!(values(&grid).iter().all(|&v| v == MATERIAL));
-        assert_eq!(progress.0.into_inner().unwrap().last(), Some(&(0, 0)));
+        assert_eq!(progress.seen.into_inner().unwrap().last(), Some(&(0, 0)));
     }
 }
 
@@ -303,29 +247,14 @@ fn done_never_goes_down_with_many_workers() {
 }
 
 #[test]
-fn the_total_is_reported_exactly_once_and_last() {
-    let segments = many(FEW.0);
-    let last = (segments.len(), segments.len());
-    for workers in [1, 8] {
-        let progress = Recorder::default();
-        run(&block(FEW.1), &segments, &tools(), workers, &progress).unwrap();
-        let seen = progress.0.into_inner().unwrap();
-        assert_eq!(seen.iter().filter(|&&r| r == last).count(), 1);
-        assert_eq!(seen.last(), Some(&last));
-    }
-}
-
-#[test]
 fn a_run_cancelled_at_the_last_moment_never_reports_the_total() {
     let segments = many(FEW.0);
     let last = (segments.len(), segments.len());
     for workers in [1, 8] {
-        let counted = Limited::new(usize::MAX);
-        run(&block(FEW.1), &segments, &tools(), workers, &counted).unwrap();
-        // Only the last check for cancelling says so.
-        let progress = Limited::new(counted.calls.into_inner() - 1);
-        assert!(run(&block(FEW.1), &segments, &tools(), workers, &progress).is_err());
-        assert!(!progress.seen.into_inner().unwrap().contains(&last));
+        let seen = cancel_at_last_check(|progress| {
+            run(&block(FEW.1), &segments, &tools(), workers, progress)
+        });
+        assert!(!seen.contains(&last), "{workers} workers");
     }
 }
 
@@ -336,7 +265,7 @@ fn of_several_unknown_tools_the_earliest_in_the_program_is_named() {
     segments[456].tool = 8;
     let line = segments[123].line;
     segments.reverse();
-    let error = run(&block(FEW.1), &segments, &tools(), 8, &Recorder::default())
+    let error = run(&block(FEW.1), &segments, &tools(), 8, &recorder())
         .expect_err("tools 8 and 9 are not defined");
     assert_eq!(error.line, Some(line));
 }

@@ -9,9 +9,10 @@ use std::sync::Mutex;
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use camulator::geom::{Axes, Vec3};
+use camulator::geom::{Axes, Pose, SegmentId, Vec3};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{Cursor, Edit, Replacement};
+use camulator::segment::{Path, Segment};
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::voxel::{create, VoxelGrid};
@@ -230,4 +231,57 @@ pub fn panic_of(in_report: bool, run: fn(&dyn Progress)) -> String {
         send.send(message.unwrap_or_else(|| "no panic with a message".to_string())).unwrap();
     });
     receive.recv_timeout(Duration::from_secs(5)).expect("the run hangs")
+}
+
+// segments and voxel values
+
+pub fn distance(from: Vec3, to: Vec3) -> f64 {
+    (0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt()
+}
+
+/// A straight feed move of tool 1 with the cutter upright, on line 0. Tests
+/// that need another tool, move or line build on it with `..`.
+pub fn straight(id: SegmentId, from: Vec3, to: Vec3) -> Segment {
+    let pose = |tip| Pose { tip, axis: UP };
+    Segment {
+        id,
+        move_id: 0,
+        line: 0,
+        t0: 0.0,
+        t1: 1.0,
+        path: Path::Straight { start: pose(from), end: pose(to) },
+        rapid: false,
+        tool: 1,
+        length: distance(from, to),
+        minutes: 0.01,
+    }
+}
+
+/// The values of all voxels, in the order of `every_voxel`.
+pub fn values(grid: &VoxelGrid) -> Vec<u32> {
+    every_voxel(grid).into_iter().map(|[x, y, z]| grid.get(x, y, z)).collect()
+}
+
+pub fn center(grid: &VoxelGrid, v: [usize; 3]) -> Vec3 {
+    let origin = grid.origin();
+    [0, 1, 2].map(|i| origin[i] + v[i] as f64 * grid.size())
+}
+
+/// Records the reports and never says "cancelled".
+pub fn recorder() -> Limited {
+    Limited::new(usize::MAX)
+}
+
+/// Does `run` once to count its checks for cancelling, then again with only the
+/// last of them saying "cancelled", which must still be an error. Returns what
+/// the cancelled run reported.
+#[track_caller]
+pub fn cancel_at_last_check(
+    run: impl Fn(&dyn Progress) -> camulator::geom::Result<()>,
+) -> Vec<(usize, usize)> {
+    let counted = recorder();
+    run(&counted).expect("a run that is not cancelled");
+    let progress = Limited::new(counted.calls.into_inner() - 1);
+    assert!(run(&progress).is_err(), "cancelled at the last check, yet no error");
+    progress.seen.into_inner().unwrap()
 }
