@@ -41,15 +41,12 @@ impl Stock {
         };
         for (what, size) in sizes {
             if !(size > 0.0 && size.is_finite()) {
-                return Err(Error {
-                    message: format!("{what} must be more than zero, not {size}"),
-                    line: None,
-                });
+                return Err(Error::new(format!("{what} must be more than zero, not {size}")));
             }
         }
         for (what, value) in [("X zero", self.xy_zero[0]), ("Y zero", self.xy_zero[1])] {
             if !value.is_finite() {
-                return Err(Error { message: format!("{what} must be a number, not {value}"), line: None });
+                return Err(Error::new(format!("{what} must be a number, not {value}")));
             }
         }
         Ok(())

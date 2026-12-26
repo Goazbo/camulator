@@ -72,7 +72,7 @@ pub fn plan(
     check_mm(program)?;
     check_settings(settings)?;
     if analysis.results.len() != segments.len() {
-        return fail("the analysis does not belong to these segments");
+        return Err(Error::new("the analysis does not belong to these segments"));
     }
     let planner = Planner {
         program,
@@ -101,10 +101,7 @@ pub fn plan(
 /// Only programs in mm throughout are optimized.
 pub(crate) fn check_mm(program: &Program) -> Result<()> {
     match program.lines.iter().find(|line| line.state_after.inches) {
-        Some(line) => Err(Error {
-            message: "inch programs can be simulated but not optimized".to_string(),
-            line: Some(line.id),
-        }),
+        Some(line) => Err(Error::at(line.id, "inch programs can be simulated but not optimized")),
         None => Ok(()),
     }
 }
@@ -216,7 +213,7 @@ impl Planner<'_> {
     fn moves(&self, first: MoveId, last: MoveId) -> Result<&[Move]> {
         match self.program.moves.get(first as usize..=last as usize) {
             Some(moves) if !moves.is_empty() => Ok(moves),
-            _ => fail("a segment names a move that does not exist"),
+            _ => Err(Error::new("a segment names a move that does not exist")),
         }
     }
 
@@ -331,11 +328,11 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
     ];
     for (name, value) in values {
         if !(value.is_finite() && value >= 0.0) {
-            return fail(&format!("the {name} must be zero or more, not {value}"));
+            return Err(Error::new(format!("the {name} must be zero or more, not {value}")));
         }
     }
     if settings.plunge_feed == 0.0 {
-        return fail("the plunge feed must be more than zero");
+        return Err(Error::new("the plunge feed must be more than zero"));
     }
     Ok(())
 }
@@ -392,11 +389,4 @@ fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec
                 && editable(segment.line)
         })
         .collect()
-}
-
-fn fail<T>(message: &str) -> Result<T> {
-    Err(Error {
-        message: message.to_string(),
-        line: None,
-    })
 }

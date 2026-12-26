@@ -42,7 +42,9 @@ impl CutterShape {
                 included_angle(angle)?;
                 positive("diameter", diameter)?;
                 if !(tip_diameter >= 0.0 && tip_diameter.is_finite()) {
-                    return fail(format!("tip diameter must be zero or more, not {tip_diameter}"));
+                    return Err(Error::new(
+                        format!("tip diameter must be zero or more, not {tip_diameter}"),
+                    ));
                 }
                 tip_fits("tip diameter", tip_diameter, diameter)
             }
@@ -152,30 +154,26 @@ impl ToolLibrary {
         let mut ids = BTreeSet::new();
         for tool in &self.tools {
             if !ids.insert(tool.id.as_str()) {
-                return fail(format!("tool id \"{}\" is used twice", tool.id));
+                return Err(Error::new(format!("tool id \"{}\" is used twice", tool.id)));
             }
             if let Err(error) = tool.shape.validate() {
-                return fail(format!("tool \"{}\": {}", tool.id, error.message));
+                return Err(Error::new(format!("tool \"{}\": {}", tool.id, error.message)));
             }
         }
         Ok(())
     }
 }
 
-fn fail<T>(message: String) -> Result<T> {
-    Err(Error { message, line: None })
-}
-
 fn file_error(action: &str, path: &Path, cause: impl std::fmt::Display) -> Error {
     let message = format!("cannot {action} tool library {}: {cause}", path.display());
-    Error { message, line: None }
+    Error::new(message)
 }
 
 fn positive(what: &str, value: f64) -> Result<()> {
     if value > 0.0 && value.is_finite() {
         Ok(())
     } else {
-        fail(format!("{what} must be more than zero, not {value}"))
+        Err(Error::new(format!("{what} must be more than zero, not {value}")))
     }
 }
 
@@ -183,7 +181,7 @@ fn included_angle(angle: f64) -> Result<()> {
     if angle > 0.0 && angle < 180.0 {
         Ok(())
     } else {
-        fail(format!("angle must be between 0 and 180 degrees, not {angle}"))
+        Err(Error::new(format!("angle must be between 0 and 180 degrees, not {angle}")))
     }
 }
 
@@ -191,7 +189,7 @@ fn tip_fits(what: &str, width: f64, diameter: f64) -> Result<()> {
     if width <= diameter {
         Ok(())
     } else {
-        fail(format!("{what} ({width}) is larger than the diameter ({diameter})"))
+        Err(Error::new(format!("{what} ({width}) is larger than the diameter ({diameter})")))
     }
 }
 

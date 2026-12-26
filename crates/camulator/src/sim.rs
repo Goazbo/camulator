@@ -49,10 +49,9 @@ const REPORT_EVERY: Duration = Duration::from_millis(50);
 pub(crate) fn check_tools(segments: &[Segment], tools: &ToolMap) -> Result<()> {
     let unknown = segments.iter().filter(|s| !s.rapid && !tools.contains_key(&s.tool));
     match unknown.min_by_key(|s| s.id) {
-        Some(segment) => Err(Error {
-            message: format!("no cutter is set for tool {}", segment.tool),
-            line: Some(segment.line),
-        }),
+        Some(segment) => {
+            Err(Error::at(segment.line, format!("no cutter is set for tool {}", segment.tool)))
+        }
         None => Ok(()),
     }
 }
@@ -78,7 +77,7 @@ impl<'a> Stop<'a> {
 
     pub(crate) fn check(&self) -> Result<()> {
         if self.requested() {
-            Err(Error { message: "cancelled".to_string(), line: None })
+            Err(Error::new("cancelled"))
         } else {
             Ok(())
         }

@@ -31,6 +31,18 @@ pub struct Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// An error that no one line of the program is at fault for.
+    pub fn new(message: impl Into<String>) -> Error {
+        Error { message: message.into(), line: None }
+    }
+
+    /// An error at a line of the program.
+    pub fn at(line: LineId, message: impl Into<String>) -> Error {
+        Error { message: message.into(), line: Some(line) }
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.line {

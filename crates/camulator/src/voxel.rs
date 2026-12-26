@@ -36,7 +36,7 @@ pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid> {
 pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
     stock.validate()?;
     if !(voxel > 0.0 && voxel.is_finite()) {
-        return fail(format!("voxel size must be more than zero, not {voxel}"));
+        return Err(Error::new(format!("voxel size must be more than zero, not {voxel}")));
     }
     let bounds = stock.bounds();
     let dims = [0, 1, 2].map(|i| {
@@ -50,7 +50,9 @@ pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
     let count = dims.iter().try_fold(1u64, |count, &n| count.checked_mul(n));
     let countable = |n| n <= MAX_VOXELS && usize::try_from(n).is_ok();
     if !count.map_or(false, countable) {
-        return fail(format!("{voxel} mm voxels are too many to simulate; use a larger voxel size"));
+        return Err(Error::new(
+            format!("{voxel} mm voxels are too many to simulate; use a larger voxel size"),
+        ));
     }
     // No dimension is larger than the count, which fits.
     Ok(dims.map(|n| n as usize))
@@ -111,11 +113,10 @@ impl VoxelGrid {
     fn new(size: f64, dims: [usize; 3], origin: Vec3) -> Result<VoxelGrid> {
         let [x, y, z] = dims.map(|n| n as u64);
         let bytes = x.saturating_mul(y).saturating_mul(z).saturating_mul(BYTES_PER_VOXEL);
-        let too_large = || Error {
-            message: format!(
+        let too_large = || {
+            Error::new(format!(
                 "not enough memory for the voxel grid ({bytes} bytes needed); use a larger voxel size"
-            ),
-            line: None,
+            ))
         };
         if available_memory().map_or(false, |available| bytes > available) {
             return Err(too_large());
@@ -284,10 +285,6 @@ fn in_order<I: DoubleEndedIterator>(
     downward: bool,
 ) -> impl Iterator<Item = I::Item> {
     std::iter::from_fn(move || if downward { items.next_back() } else { items.next() })
-}
-
-fn fail<T>(message: String) -> Result<T> {
-    Err(Error { message, line: None })
 }
 
 /// Bytes that can be allocated without swapping, where the system tells us.

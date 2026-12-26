@@ -43,10 +43,7 @@ pub struct ServerConfig {
 /// Returns the real address, so port 0 picks a free one.
 pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
     let ServerConfig { address, data_dir } = config;
-    let fail = |what: String, cause: std::io::Error| Error {
-        message: format!("cannot {what}: {cause}"),
-        line: None,
-    };
+    let fail = |what: String, cause: std::io::Error| Error::new(format!("cannot {what}: {cause}"));
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| fail(format!("create {}", data_dir.display()), e))?;
     let listener =
@@ -270,15 +267,13 @@ fn run(reporter: &Reporter, work: impl FnOnce(&Reporter) -> Result<Outcome>) {
     let result = catch_unwind(AssertUnwindSafe(|| work(reporter)));
     let result = result.unwrap_or_else(|panic| {
         let message = format!("internal error: {}", panic_message(panic.as_ref()));
-        Err(Error { message, line: None })
+        Err(Error::new(message))
     });
     let mut state = reporter.server.state();
     state.running = None;
     // A cancel that came too late to stop the work still counts.
     let result = match result {
-        Ok(_) if reporter.cancelled() => {
-            Err(Error { message: "cancelled".to_string(), line: None })
-        }
+        Ok(_) if reporter.cancelled() => Err(Error::new("cancelled")),
         result => result,
     };
     let task = reporter.task.name();

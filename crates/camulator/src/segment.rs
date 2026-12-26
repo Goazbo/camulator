@@ -35,12 +35,11 @@ pub struct Segment {
 pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f64) -> Result<Vec<Segment>> {
     if !(granularity > 0.0 && granularity.is_finite()) {
         let message = format!("segment length must be more than zero, not {granularity}");
-        return Err(Error { message, line: None });
+        return Err(Error::new(message));
     }
     if machine.rotary.is_none() {
         if let Some(line) = program.first_a_word() {
-            let message = "the machine has no A axis".to_string();
-            return Err(Error { message, line: Some(line) });
+            return Err(Error::at(line, "the machine has no A axis"));
         }
     }
     let splitter = Splitter { machine, stock, granularity, radius: stock.max_radius() };
@@ -57,9 +56,8 @@ pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f
         counts.push(count);
     }
     let mut segments = Vec::new();
-    segments.try_reserve_exact(total as usize).map_err(|_| Error {
-        message: format!("not enough memory for {total} segments; use a longer segment length"),
-        line: None,
+    segments.try_reserve_exact(total as usize).map_err(|_| {
+        Error::new(format!("not enough memory for {total} segments; use a longer segment length"))
     })?;
     for (mv, count) in program.moves.iter().zip(counts) {
         if count > 0 {
@@ -352,6 +350,5 @@ fn blend<const N: usize>(points: [Vec3; N], weights: [f64; N]) -> Vec3 {
 }
 
 fn too_many(mv: &Move) -> Error {
-    let message = "too many segments; use a longer segment length".to_string();
-    Error { message, line: Some(mv.line) }
+    Error::at(mv.line, "too many segments; use a longer segment length")
 }

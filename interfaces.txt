@@ -31,6 +31,13 @@ pub struct Aabb { pub min: Vec3, pub max: Vec3 }
 pub struct Error { pub message: String, pub line: Option<LineId> }
 pub type Result<T> = std::result::Result<T, Error>;
 
+impl Error {
+    /// An error that no one line of the program is at fault for.
+    pub fn new(message: impl Into<String>) -> Error;
+    /// An error at a line of the program.
+    pub fn at(line: LineId, message: impl Into<String>) -> Error;
+}
+
 Error implements Display ("line 12: message") and std::error::Error. Lines are
 counted from 0 in LineId and shown to people counted from 1.
 

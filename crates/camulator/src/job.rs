@@ -123,14 +123,14 @@ impl Job {
         for (number, tool) in &self.tools {
             tool.shape
                 .validate()
-                .map_err(|e| error(format!("tool T{number}: {}", e.message)))?;
+                .map_err(|e| Error::new(format!("tool T{number}: {}", e.message)))?;
         }
         if !self.start.iter().all(|v| v.is_finite()) {
-            return Err(error(format!("start position must be numbers, not {:?}", self.start)));
+            return Err(Error::new(format!("start position must be numbers, not {:?}", self.start)));
         }
         let margin = self.analysis.air_margin;
         if !(margin >= 0.0 && margin.is_finite()) {
-            return Err(error(format!("air margin must be zero or more, not {margin}")));
+            return Err(Error::new(format!("air margin must be zero or more, not {margin}")));
         }
         Ok(self.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect())
     }
@@ -145,10 +145,6 @@ pub fn save_gcode(optimized: &Optimized, path: &Path, override_check: bool) -> R
     replace_file(path, optimized.gcode.as_bytes()).map_err(|e| cannot_save(&e))
 }
 
-fn error(message: String) -> Error {
-    Error { message, line: None }
-}
-
 fn file_error(action: &str, path: &Path, cause: &dyn std::fmt::Display) -> Error {
-    error(format!("cannot {action} {}: {cause}", path.display()))
+    Error::new(format!("cannot {action} {}: {cause}", path.display()))
 }

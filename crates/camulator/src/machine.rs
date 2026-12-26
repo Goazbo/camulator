@@ -76,7 +76,7 @@ impl Machine {
     pub fn validate(&self) -> Result<()> {
         if let Some(a) = &self.rotary {
             if !a.center.iter().all(|c| c.is_finite()) {
-                return fail(format!("center of axis A is not a point: {:?}", a.center));
+                return Err(Error::new(format!("center of axis A is not a point: {:?}", a.center)));
             }
             a.feed_rule.validate()?;
         }
@@ -84,11 +84,13 @@ impl Machine {
             let rate = self.max_rate[index];
             if !(rate > 0.0 && rate.is_finite()) {
                 let letter = ['X', 'Y', 'Z', 'A'][index];
-                return fail(format!("speed limit of axis {letter} must be more than zero, not {rate}"));
+                return Err(Error::new(
+                    format!("speed limit of axis {letter} must be more than zero, not {rate}"),
+                ));
             }
         }
         if self.dialect.max_line_length == Some(0) {
-            return fail("maximum line length must be more than zero".to_string());
+            return Err(Error::new("maximum line length must be more than zero"));
         }
         Ok(())
     }
@@ -174,24 +176,22 @@ impl FeedRule {
             [("extra", extra), ("min_radius", min_radius), ("rotary_only_max", rotary_only_max)];
         for (name, value) in numbers {
             if !(value >= 0.0 && value.is_finite()) {
-                return fail(format!("feed rule {name} must be zero or more, not {value}"));
+                return Err(Error::new(
+                    format!("feed rule {name} must be zero or more, not {value}"),
+                ));
             }
         }
         if extra == 0.0 && min_radius == 0.0 {
-            return fail("feed rule extra and min_radius cannot both be zero".to_string());
+            return Err(Error::new("feed rule extra and min_radius cannot both be zero"));
         }
         if rotary_only_max == 0.0 {
-            return fail("feed rule rotary_only_max must be more than zero".to_string());
+            return Err(Error::new("feed rule rotary_only_max must be more than zero"));
         }
         Ok(())
     }
 }
 
-fn fail<T>(message: String) -> Result<T> {
-    Err(Error { message, line: None })
-}
-
 fn file_error(action: &str, path: &Path, cause: impl std::fmt::Display) -> Error {
     let message = format!("cannot {action} machine file {}: {cause}", path.display());
-    Error { message, line: None }
+    Error::new(message)
 }

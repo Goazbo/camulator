@@ -59,13 +59,6 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
 const COORDINATE_DECIMALS: usize = 6;
 const NONE: [bool; 4] = [false; 4];
 
-fn error<T>(line: Option<LineId>, message: impl Into<String>) -> Result<T> {
-    Err(Error {
-        message: message.into(),
-        line,
-    })
-}
-
 // ---------------------------------------------------------------- checking the plan
 
 fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
@@ -75,24 +68,24 @@ fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
         let (from, to) = (edit.from, edit.to);
         let (Some(first), Some(last)) = (cursor_move(program, from), cursor_move(program, to))
         else {
-            return error(None, "an edit names a position that does not exist");
+            return Err(Error::new("an edit names a position that does not exist"));
         };
-        let line = Some(first.line);
+        let line = first.line;
         if !is_before(from, to) {
-            return error(line, "an edit does not end after it starts");
+            return Err(Error::at(line, "an edit does not end after it starts"));
         }
         if done.is_some_and(|done| is_before(from, done)) {
-            return error(line, "edits overlap or are out of order");
+            return Err(Error::at(line, "edits overlap or are out of order"));
         }
         done = Some(to);
         check_lines(program, first.line, last.line)?;
         match edit.replacement {
             Replacement::Rapid => {
                 if first.id != last.id || matches!(first.motion, Motion::Arc { .. }) {
-                    return error(line, "only part of one straight move can become a G0");
+                    return Err(Error::at(line, "only part of one straight move can become a G0"));
                 }
                 if !(machine.rapid_is_straight || is_one_axis(&first.at(from.t), &first.at(to.t))) {
-                    return error(line, "the G0 of this machine does not keep to the path");
+                    return Err(Error::at(line, "the G0 of this machine does not keep to the path"));
                 }
             }
             Replacement::Relink {
@@ -102,7 +95,7 @@ fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
             } => {
                 let usable = clear_z.is_finite() && plunge_from_z.is_finite();
                 if !(usable && plunge_feed.is_finite() && plunge_feed > 0.0) {
-                    return error(line, "a relink has an unusable height or feed");
+                    return Err(Error::at(line, "a relink has an unusable height or feed"));
                 }
             }
         }
@@ -130,7 +123,7 @@ fn check_lines(program: &Program, first: LineId, last: LineId) -> Result<()> {
                 }
         );
         if other {
-            return error(Some(line.id), "an edit covers a line that must be kept");
+            return Err(Error::at(line.id, "an edit covers a line that must be kept"));
         }
     }
     Ok(())
@@ -579,7 +572,7 @@ impl<'a> Writer<'a> {
                 self.modes.feed = Some(value);
                 Ok(Some(format!("F{text}")))
             }
-            _ => error(Some(self.source), "a feed rate rounds to zero"),
+            _ => Err(Error::at(self.source, "a feed rate rounds to zero")),
         }
     }
 
@@ -633,10 +626,10 @@ impl<'a> Writer<'a> {
 
     fn too_long<T>(&self, line: LineId) -> Result<T> {
         let limit = self.machine.dialect.max_line_length.unwrap_or_default();
-        error(
-            Some(line),
+        Err(Error::at(
+            line,
             format!("a new line would be longer than the machine's limit of {limit} characters"),
-        )
+        ))
     }
 
     // ------------------------------------------------------------ restoring

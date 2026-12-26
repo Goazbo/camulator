@@ -118,10 +118,7 @@ pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
     let drop_turns = dialect.drop_turns.as_deref().map(DropTurns::read);
     let drop_turns = drop_turns
         .transpose()
-        .map_err(|message| Error {
-            message: format!("drop_turns setting: {message}"),
-            line: None,
-        })?;
+        .map_err(|message| Error::new(format!("drop_turns setting: {message}")))?;
     let mentioned = mentioned_axes(text, drop_turns.as_ref());
     let mut interpreter = Interpreter::new(start, mentioned, drop_turns);
     for (index, line) in text.split_inclusive('\n').enumerate() {
@@ -294,10 +291,7 @@ impl Interpreter {
             LineContent::Barrier
         } else {
             let code = if id == 0 { without_bom(text) } else { text };
-            self.interpret(id, code).map_err(|message| Error {
-                message,
-                line: Some(id),
-            })?
+            self.interpret(id, code).map_err(|message| Error::at(id, message))?
         };
         self.program.lines.push(Line {
             id,

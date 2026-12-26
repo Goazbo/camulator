@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use super::{error, Job, Simulation};
+use super::{Job, Simulation};
 use crate::analysis::Tally;
 use crate::gcode::parse;
 use crate::geom::{Error, Result};
@@ -102,7 +102,7 @@ impl Job {
             view.copy(&grid, loaded.start, slab);
         }
         // There is at least one slab.
-        let view = view.ok_or_else(|| error("the stock has no voxels".to_string()))?;
+        let view = view.ok_or_else(|| Error::new("the stock has no voxels"))?;
         let analysis = tally.finish(&segments, view.voxel);
         Ok((Simulation { program, segments, grid: view.grid, analysis }, comparison))
     }

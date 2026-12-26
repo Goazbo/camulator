@@ -72,10 +72,7 @@ impl Comparison {
     ) -> Result<()> {
         let (a, b) = (before, after);
         if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
-            return Err(Error {
-                message: "cannot compare: the voxel grids differ in size or position".to_string(),
-                line: None,
-            });
+            return Err(Error::new("cannot compare: the voxel grids differ in size or position"));
         }
         let [nx, ny, nz] = a.dims();
 
