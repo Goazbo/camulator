@@ -41,8 +41,19 @@ fn stock() -> Stock {
     }
 }
 
+/// The start position is taken as certain, except in `unsure`.
 fn program(text: &str, start: Axes) -> Program {
-    parse(text, start, &Dialect::default()).expect("valid gcode")
+    let mut program = parse(text, start, &Dialect::default()).expect("valid gcode");
+    program.moves.iter_mut().for_each(|m| m.certain = [true; 4]);
+    program
+}
+
+/// The paths of each move when nobody knows where the machine starts.
+fn unsure(text: &str) -> Vec<Vec<Path>> {
+    let program = parse(text, START, &Dialect::default()).expect("valid gcode");
+    let segments = split(&program, &machine(), &stock(), 1.0).expect("segments");
+    let of_move = |(_, segments): (usize, Vec<&Segment>)| segments.iter().map(|s| s.path).collect();
+    by_move(&program, &segments).into_iter().map(of_move).collect()
 }
 
 fn run_on(machine: &Machine, text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
@@ -93,6 +104,48 @@ fn exact(program: &Program, segment: &Segment, u: f64) -> Pose {
     let mv = program.moves.iter().find(|m| m.id == segment.move_id).unwrap();
     let at = mv.at(segment.t0 + (segment.t1 - segment.t0) * u);
     machine().pose(&stock(), &at)
+}
+
+// where the program has not said yet where the machine is
+
+fn is_known(paths: &[Path]) -> bool {
+    paths.iter().all(|&path| path != Path::Unknown)
+}
+
+#[test]
+fn the_way_from_an_unknown_place_is_unknown_and_only_its_end_counts() {
+    for text in ["G0 X5 Y0 Z20 A0\n", "G1 X5 Y0 Z20 F100\n"] {
+        let moves = unsure(text);
+        let (last, before) = moves[0].split_last().unwrap();
+        assert!(before.len() > 5 && before.iter().all(|&path| path == Path::Unknown), "{text}");
+        let end = machine().pose(&stock(), &[5.0, 0.0, 20.0, 0.0]);
+        assert_eq!(*last, Path::Straight { start: end, end });
+    }
+}
+
+#[test]
+fn an_end_of_which_x_y_or_z_is_unknown_does_not_count() {
+    let moves = unsure("G0 X5 Y5\nG0 Z20\nG0 X8\n");
+    assert!(moves[0].iter().all(|&path| path == Path::Unknown));
+    // Now X and Y are known, so the end of the Z move is, and all after it.
+    assert_ne!(moves[1].last(), Some(&Path::Unknown));
+    assert_eq!(moves[1][0], Path::Unknown);
+    assert!(is_known(&moves[2]));
+}
+
+#[test]
+fn a_tool_change_makes_the_way_unknown_again() {
+    let moves = unsure("G0 X5 Y5 Z20\nG1 X9 F100\nT1 M6\nG0 X5 Y5 Z10\n");
+    assert!(is_known(&moves[1]));
+    assert_eq!(moves[2][0], Path::Unknown);
+}
+
+#[test]
+fn an_axis_that_does_not_move_or_moves_by_g91_does_not_make_the_way_unknown() {
+    // A is never stated, and G91 moves only have the start position to go by.
+    let moves = unsure("G91\nG1 X5 Z-3 F100\nG90\nG0 X8 Y3 Z20\nG1 X4 Y3\n");
+    assert!(is_known(&moves[0]));
+    assert!(is_known(&moves[2]));
 }
 
 // order and joins

@@ -296,6 +296,8 @@ pub enum Path {
     Straight { start: Pose, end: Pose },
     /// Exact poses at t = 0, 1/4, 1/2, 3/4, 1.
     Curved([Pose; 5]),
+    /// The program has not said where the machine comes from. Cuts nothing.
+    Unknown,
 }
 
 #[derive(Clone, Debug)]

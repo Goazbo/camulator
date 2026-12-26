@@ -89,6 +89,14 @@ equal sections, so there is no tiny leftover at its end. Without the second
 part, turning A with the tip on the centerline would have zero length. That
 point's travel counts only the rotation.
 
+The machine's position before the program, and after M6, G28, G30 or G53, is not
+known. The start position the user sets only gives those moves a time, and G91
+moves a place. When a line states in G90 where an axis goes, and no line had
+stated where it was (it is not "certain", see 6.1), the way there is unknown:
+its segments cut nothing, except that the end of the move counts if X, Y and Z
+are certain there. So nothing is cut or reported on the strength of a guess, and
+a G0 or plunge that ends in the stock is still seen. Arcs are taken as they are.
+
 3.2 Curved movement
 
 In the stock's frame a move that turns A is a curve. Each such segment stores 5

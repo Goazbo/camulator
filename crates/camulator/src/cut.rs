@@ -15,6 +15,9 @@ use crate::voxel::VoxelGrid;
 
 /// Remove everything the segment sweeps through.
 pub fn cut(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape) {
+    if segment.path == Path::Unknown {
+        return;
+    }
     let sweep = Sweep::new(grid, cutter, 0.0);
     sweep.parts(&segment.path, |pieces, upright| {
         sweep.columns(pieces, |x, y, mut run| {
@@ -37,6 +40,9 @@ pub fn cut(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape) {
 /// Does the cutter, grown by `margin` mm, touch material that was present
 /// just before this segment? Only valid after the whole simulation.
 pub fn touches(grid: &dyn VoxelGrid, segment: &Segment, cutter: &CutterShape, margin: f64) -> bool {
+    if segment.path == Path::Unknown {
+        return false;
+    }
     let sweep = Sweep::new(grid, cutter, margin.max(0.0));
     sweep.parts(&segment.path, |pieces, upright| {
         sweep.columns(pieces, |x, y, run| {

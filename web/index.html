@@ -47,10 +47,6 @@
     <label>X zero, from the left end (mm) <input type="number" step="any" data-path="stock.xy_zero.0"></label>
     <label>Y zero, from the centerline (mm) <input type="number" step="any" data-path="stock.xy_zero.1"></label>
     <p id="zeroHint" class="note"></p>
-    <label>Start X (mm) <input type="number" step="any" data-path="start.0"></label>
-    <label>Start Y (mm) <input type="number" step="any" data-path="start.1"></label>
-    <label>Start Z (mm) <input type="number" step="any" data-path="start.2"></label>
-    <label id="startA">Start A (degrees) <input type="number" step="any" data-path="start.3"></label>
     <label>Voxel size (mm) <input type="number" step="any" data-path="voxel"></label>
     <p id="memory" class="note"></p>
 
@@ -72,6 +68,12 @@
       <label>Segment length (mm) <input type="number" step="any" data-path="granularity"></label>
       <label>Air margin (mm) <input type="number" step="any" data-path="analysis.air_margin"></label>
       <label>Workers (threads) <input type="number" step="1" min="0" data-path="analysis.workers"></label>
+      <h3>Start position</h3>
+      <p class="note">Only matters for a program that starts with G91, or before it says where the tool goes.</p>
+      <label>Start X (mm) <input type="number" step="any" data-path="start.0"></label>
+      <label>Start Y (mm) <input type="number" step="any" data-path="start.1"></label>
+      <label>Start Z (mm) <input type="number" step="any" data-path="start.2"></label>
+      <label id="startA">Start A (degrees) <input type="number" step="any" data-path="start.3"></label>
       <h3>Optimize</h3>
       <label>Shortest air run to remove (mm) <input type="number" step="any" data-path="optimize.min_air_run"></label>
       <label>Lead-in before material (mm) <input type="number" step="any" data-path="optimize.lead_in"></label>

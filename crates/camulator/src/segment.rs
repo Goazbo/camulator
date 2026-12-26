@@ -11,6 +11,8 @@ pub enum Path {
     Straight { start: Pose, end: Pose },
     /// Exact poses at t = 0, 1/4, 1/2, 3/4, 1.
     Curved([Pose; 5]),
+    /// The program has not said where the machine comes from. Cuts nothing.
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,7 +72,8 @@ pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f
 }
 
 impl Path {
-    /// The fitted curve at t in 0..1. The direction is normalized.
+    /// The fitted curve at t in 0..1. The direction is normalized. Panics if
+    /// the path is unknown.
     pub fn at(&self, t: f64) -> Pose {
         let (tip, axis) = match self {
             Path::Straight { start, end } => {
@@ -89,6 +92,7 @@ impl Path {
                 ];
                 (blend(poses.map(|p| p.tip), weights), blend(poses.map(|p| p.axis), weights))
             }
+            Path::Unknown => panic!("an unknown path has no poses"),
         };
         let length = distance(axis, [0.0; 3]);
         Pose { tip, axis: axis.map(|v| v / length) }
@@ -170,6 +174,7 @@ impl Splitter<'_> {
         let first = self.pose(&mv.start);
         // Without rotation the tip moves evenly between these two.
         let last = if straight { self.pose(&mv.end) } else { first };
+        let known = comes_from_known_place(mv);
         let mut start = mv.start;
         let mut from = first;
         for k in 0..count {
@@ -220,6 +225,15 @@ impl Splitter<'_> {
                 }
                 (axes[4], poses[4], Path::Curved(poses), tip.max(surface))
             };
+            let path = if known {
+                path
+            } else if k + 1 == count && (0..3).all(|i| mv.certain[i] || mv.stated[i]) {
+                // Wherever it came from, it gets here.
+                let end = self.pose(&mv.end);
+                Path::Straight { start: end, end }
+            } else {
+                Path::Unknown
+            };
             segments.push(Segment {
                 id: segments.len() as SegmentId + 1,
                 move_id: mv.id,
@@ -238,6 +252,13 @@ impl Splitter<'_> {
             from = to;
         }
     }
+}
+
+/// False if the line says where an axis goes, but no line has said where that
+/// axis was. An arc has no meaning without its start, so that is trusted.
+fn comes_from_known_place(mv: &Move) -> bool {
+    let unknown = |i: usize| mv.stated[i] && !mv.certain[i] && mv.start[i] != mv.end[i];
+    matches!(mv.motion, Motion::Arc { .. }) || !(0..4).any(unknown)
 }
 
 /// Degrees of A.
