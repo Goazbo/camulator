@@ -7,6 +7,7 @@ use crate::machine::Dialect;
 
 mod block;
 
+pub(crate) use block::words;
 use block::{without_bom, Block, DropTurns, Words, G92};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

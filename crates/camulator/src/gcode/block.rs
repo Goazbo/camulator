@@ -4,12 +4,6 @@ use super::{Plane, AXIS_LETTERS, OFFSET_LETTERS, SAME};
 
 // ---------------------------------------------------------------- tokens
 
-enum Token {
-    /// Upper case letter and its number.
-    Word(u8, f64),
-    Percent,
-}
-
 struct Scanner<'a> {
     text: &'a str,
     at: usize,
@@ -35,7 +29,8 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    fn next_token(&mut self) -> std::result::Result<Option<Token>, String> {
+    /// The next upper case letter and its number. A '%' counts as a word too.
+    fn next_word(&mut self) -> std::result::Result<Option<(u8, f64)>, String> {
         loop {
             self.skip_while(|b| b.is_ascii_whitespace());
             match self.peek() {
@@ -44,7 +39,7 @@ impl<'a> Scanner<'a> {
                 Some(b'(') => self.skip_comment(),
                 Some(b'%') => {
                     self.at += 1;
-                    return Ok(Some(Token::Percent));
+                    return Ok(Some((b'%', 0.0)));
                 }
                 Some(b'#' | b'[' | b']') => {
                     return Err("variables and expressions are not supported".into())
@@ -52,7 +47,7 @@ impl<'a> Scanner<'a> {
                 Some(b) if b.is_ascii_alphabetic() => {
                     self.at += 1;
                     let letter = b.to_ascii_uppercase();
-                    return Ok(Some(Token::Word(letter, self.number(letter)?)));
+                    return Ok(Some((letter, self.number(letter)?)));
                 }
                 Some(_) => {
                     // `at` only ever stops on a character boundary.
@@ -93,6 +88,12 @@ impl<'a> Scanner<'a> {
 
 // ---------------------------------------------------------------- words
 
+/// The words of a line in the order written, as far as they can be read.
+pub(crate) fn words(line: &str) -> impl Iterator<Item = (u8, f64)> + '_ {
+    let mut scanner = Scanner::new(without_bom(line));
+    std::iter::from_fn(move || scanner.next_word().ok().flatten())
+}
+
 /// The words of a line other than its line number, in a fixed order, so that
 /// two ways of writing the same command compare equal.
 #[derive(PartialEq)]
@@ -103,11 +104,9 @@ impl Words {
     pub(super) fn read(text: &str) -> std::result::Result<(Words, bool), String> {
         let mut words = Vec::new();
         let mut scanner = Scanner::new(text);
-        while let Some(token) = scanner.next_token()? {
-            match token {
-                Token::Word(b'N', _) => {}
-                Token::Word(letter, value) => words.push((letter, value)),
-                Token::Percent => words.push((b'%', 0.0)),
+        while let Some(word) = scanner.next_word()? {
+            if word.0 != b'N' {
+                words.push(word);
             }
         }
         words.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -187,10 +186,11 @@ impl Block {
     pub(super) fn read(text: &str) -> std::result::Result<Block, String> {
         let mut block = Block::default();
         let mut scanner = Scanner::new(text);
-        while let Some(token) = scanner.next_token()? {
-            match token {
-                Token::Percent => block.other = true,
-                Token::Word(letter, value) => block.add(letter, value)?,
+        while let Some((letter, value)) = scanner.next_word()? {
+            if letter == b'%' {
+                block.other = true;
+            } else {
+                block.add(letter, value)?;
             }
         }
         block.unclosed_comment = scanner.unclosed_comment;

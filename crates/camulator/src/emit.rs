@@ -5,7 +5,9 @@
 
 use std::borrow::Cow;
 
-use crate::gcode::{ControllerState, Line, LineContent, Motion, Move, Plane, Program};
+use crate::gcode::{
+    words, ControllerState, Line, LineContent, Motion, Move, Plane, Program,
+};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::optimize::{check_mm, is_one_axis, Cursor, Edit, Plan, Replacement};
@@ -146,12 +148,14 @@ struct Modes {
 }
 
 impl Modes {
-    /// Takes in the G and F words of a kept line.
+    /// Takes in the G and F words of a kept line. The parser has accepted it,
+    /// unless it is after the program's end, where nothing is written anymore
+    /// that could depend on it.
     fn read(&mut self, text: &str) {
         for (letter, value) in words(text) {
             match letter {
-                'F' => self.feed = Some(value),
-                'G' => match (value * 10.0).round() as i64 {
+                b'F' => self.feed = Some(value),
+                b'G' => match (value * 10.0).round() as i64 {
                     tenths @ (0 | 10 | 20 | 30) => self.motion = Some((tenths / 10) as u8),
                     170 => self.plane = Plane::XY,
                     180 => self.plane = Plane::ZX,
@@ -165,31 +169,6 @@ impl Modes {
             }
         }
     }
-}
-
-/// The words of a line that the parser has accepted, without its comments.
-fn words(text: &str) -> impl Iterator<Item = (char, f64)> + '_ {
-    let mut rest = text;
-    std::iter::from_fn(move || loop {
-        let mut chars = rest.chars();
-        let c = chars.next()?;
-        rest = chars.as_str();
-        match c {
-            ';' => return None,
-            '(' => rest = rest.find(')').map_or("", |end| &rest[end + 1..]),
-            _ if c.is_ascii_alphabetic() => {
-                let number = rest.trim_start_matches([' ', '\t']);
-                let end = number
-                    .find(|c: char| !(c.is_ascii_digit() || "+-.".contains(c)))
-                    .unwrap_or(number.len());
-                if let Ok(value) = number[..end].parse() {
-                    rest = &number[end..];
-                    return Some((c.to_ascii_uppercase(), value));
-                }
-            }
-            _ => {}
-        }
-    })
 }
 
 /// Where a G code goes in a line: after its line number, else before its first
