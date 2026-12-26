@@ -1,6 +1,8 @@
 use camulator::geom::Vec3;
 use camulator::stock::{Stock, StockShape, ZZero};
-use camulator::voxel::{create, estimate_bytes, VoxelGrid, MATERIAL, NEVER};
+use camulator::voxel::{
+    blank, create, create_layers, dims, estimate_bytes, slabs, VoxelGrid, MATERIAL, NEVER,
+};
 
 const EPS: f64 = 1e-9;
 
@@ -313,4 +315,78 @@ fn estimate_for_an_unusable_voxel_size_is_the_maximum() {
 fn reading_past_the_grid_panics_instead_of_wrapping() {
     // y = 6 is out of range, but would be a valid flat index.
     small().get(0, 6, 0);
+}
+
+// slabs
+
+#[test]
+fn slabs_cover_every_layer_once_and_fit_the_bytes() {
+    // 100 layers of 60 x 40 voxels of 4 bytes, 9600 bytes each.
+    let stock = boxed(10.0, 6.0, 4.0);
+    assert_eq!(dims(&stock, 0.1).unwrap(), [100, 60, 40]);
+    let thirty: Vec<_> = slabs(&stock, 0.1, 30 * 9600 + 9599).unwrap();
+    assert_eq!(thirty, [0..30, 30..60, 60..90, 90..100]);
+    assert_eq!(slabs(&stock, 0.1, u64::MAX).unwrap(), [0..100]);
+}
+
+#[test]
+fn a_slab_has_at_least_one_layer() {
+    let got = slabs(&boxed(4.0, 6.0, 4.0), 1.0, 1).unwrap();
+    assert_eq!(got, [0..1, 1..2, 2..3, 3..4]);
+}
+
+#[test]
+fn a_finer_voxel_than_fits_in_memory_still_has_slabs() {
+    // 400 GB as one grid.
+    let got = slabs(&boxed(100.0, 100.0, 100.0), 0.01, 1 << 30).unwrap();
+    assert_eq!(got.len(), 10_000usize.div_ceil((1 << 30) / 400_000_000));
+    assert_eq!(got.last().unwrap().end, 10_000);
+}
+
+#[test]
+fn an_absurd_voxel_count_or_a_bad_value_has_no_slabs() {
+    for (side, voxel) in [(1e7, 1.0), (1e300, 1e-300), (100.0, 1e-9), (10.0, 0.0), (10.0, f64::NAN)] {
+        let stock = boxed(side, side, side);
+        assert!(dims(&stock, voxel).is_err(), "{side} at {voxel}");
+        assert!(slabs(&stock, voxel, 1 << 30).is_err(), "{side} at {voxel}");
+    }
+    assert!(slabs(&boxed(0.0, 1.0, 1.0), 1.0, 1 << 30).is_err());
+}
+
+#[test]
+fn a_slab_has_exactly_the_voxels_and_centers_of_the_whole_grid() {
+    for stock in [boxed(10.0, 6.0, 4.0), cylinder(), boxed(47.3, 1.0, 1.0)] {
+        for voxel in [0.1, 0.3, 0.07, 3.0] {
+            let whole = grid(&stock, voxel);
+            let [nx, ny, nz] = whole.dims();
+            for layers in slabs(&stock, voxel, (ny * nz * 4 * 7) as u64).unwrap() {
+                let slab = create_layers(&stock, voxel, layers.clone()).unwrap();
+                assert_eq!(slab.dims(), [layers.len(), ny, nz]);
+                assert_eq!(slab.size(), whole.size());
+                assert_eq!(slab.origin(), whole.origin());
+                assert_eq!(slab.first_layer(), layers.start);
+                for (x, global) in layers.clone().enumerate() {
+                    assert!(global < nx);
+                    // As cut computes a center, with no tolerance.
+                    let center =
+                        slab.origin()[0] + (slab.first_layer() + x) as f64 * slab.size();
+                    assert_eq!(center, whole.origin()[0] + global as f64 * whole.size(), "{voxel}");
+                    for y in 0..ny {
+                        for z in 0..nz {
+                            assert_eq!(slab.get(x, y, z), whole.get(global, y, z), "{global} {y} {z}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_blank_grid_is_all_material() {
+    let g = blank(2.0, [3, 2, 1], [1.0, 2.0, 3.0]).unwrap();
+    assert_eq!((g.size(), g.dims(), g.origin()), (2.0, [3, 2, 1], [1.0, 2.0, 3.0]));
+    for [x, y, z] in every_voxel(g.as_ref()) {
+        assert_eq!(g.get(x, y, z), MATERIAL);
+    }
 }

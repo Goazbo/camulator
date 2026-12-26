@@ -338,8 +338,11 @@ pub const MATERIAL: u32 = u32::MAX;
 pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn size(&self) -> f64;
     fn dims(&self) -> [usize; 3];
-    /// Center of voxel 0,0,0, in the stock frame.
+    /// Center of voxel 0,0,0 of the whole grid, in the stock frame.
     fn origin(&self) -> Vec3;
+    /// The X layer of the whole grid that x = 0 is here, more than 0 only in a
+    /// slab. A voxel's center along X is origin + (first_layer + x) * size.
+    fn first_layer(&self) -> usize; // 0 unless overridden
     /// Panics when out of range, as does cut.
     fn get(&self, x: usize, y: usize, z: usize) -> u32;
     /// Atomic minimum.
@@ -348,10 +351,23 @@ pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn present(&self, x: usize, y: usize, z: usize, at: SegmentId) -> bool;
 }
 
-/// u64::MAX when it does not fit, or when the voxel size is unusable.
+/// Of the whole grid. u64::MAX when it does not fit, or when the voxel size is
+/// unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64;
+/// The voxels along each side of the whole grid. An error when the stock or
+/// voxel size is unusable, or there are more than 2^40 voxels.
+pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]>;
+/// The layers along X, in order, cut into slabs whose voxels take at most
+/// `bytes`, but at least one layer each. Errors as dims.
+pub fn slabs(stock: &Stock, voxel: f64, bytes: u64) -> Result<Vec<Range<usize>>>;
 /// Returns an error, not a crash, when memory cannot be allocated.
 pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>>;
+/// Only these X layers of the grid that create would give: its layer
+/// layers.start is layer 0 here. Its origin is that of the whole grid, so
+/// centers and values are the same numbers, to the last bit.
+pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<Box<dyn VoxelGrid>>;
+/// A grid of nothing but material, whatever the stock, to copy voxels into.
+pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<Box<dyn VoxelGrid>>;
 
 
 --- cut ---
@@ -429,6 +445,16 @@ impl Totals {
 
 /// Every feed segment must have a cutter in `tools`, as sim::run checks.
 pub fn analyze(grid: &dyn VoxelGrid, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<Analysis>;
+/// What analyze finds, gathered from the slabs of a grid one at a time.
+pub struct Tally;
+impl Tally {
+    pub fn new(count: usize) -> Tally;
+    /// Takes in the X layers `layers` of `grid`. Each layer of the whole grid
+    /// must be added exactly once, though a grid may hold more than those.
+    /// A segment already known to cut or touch is not checked again.
+    pub fn add(&mut self, grid: &dyn VoxelGrid, layers: Range<usize>, segments: &[Segment], tools: &ToolMap, settings: &Settings, progress: &dyn Progress) -> Result<()>;
+    pub fn finish(self, segments: &[Segment], voxel_size: f64) -> Analysis;
+}
 /// Cutting segments only, weighted by time.
 pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<Bin>;
 /// Lines with load in the range, highest first.
@@ -521,6 +547,18 @@ pub struct Simulated<'a> {
 /// Grids of different size or position are an error.
 pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report>;
 
+/// Layers a slab needs beyond each of its ends, where the whole grid has them.
+pub const HALO: usize = 2;
+/// What compare finds, gathered from slabs of the two grids.
+#[derive(Default)]
+pub struct Comparison;
+impl Comparison {
+    /// Takes in the X layers `layers` of the two grids, which hold HALO more on
+    /// each side unless the whole grid ends there. Errors as compare.
+    pub fn add(&mut self, before: &dyn VoxelGrid, after: &dyn VoxelGrid, layers: Range<usize>, before_segments: &[Segment], after_segments: &[Segment]) -> Result<()>;
+    pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report;
+}
+
 
 --- job ---
 Uses: all of the above.
@@ -544,6 +582,10 @@ pub struct Job {
 pub struct Simulation {
     pub program: Program,
     pub segments: Vec<Segment>,
+    /// The finished stock, for looking at: the voxels themselves if there are
+    /// at most 100 million, else a grid of blocks of n x n x n of them, n as
+    /// small as that allows. A block has the value of the voxel at index n/2
+    /// in it (the last one, past the end), as mesh::build picks with a step.
     pub grid: Box<dyn VoxelGrid>,
     pub analysis: Analysis,
 }
@@ -558,6 +600,16 @@ impl Job {
     /// Plans, emits, simulates the output and compares.
     pub fn optimize(&self, before: &Simulation, progress: &dyn Progress) -> Result<Optimized>;
 }
+
+/// The stock is simulated in slabs along X, one after the other, so that the
+/// memory does not grow without end as the voxels get finer. A voxel depends
+/// only on the segments, so every result is that of one grid. A slab takes at
+/// most 1 GiB, at least one layer. optimize simulates the original again, slab
+/// by slab beside the output, to compare them.
+
+/// The most memory that the grids of a run take: two slabs and two grids for
+/// viewing. u64::MAX when the voxel size is unusable.
+pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64;
 
 /// Refuses when the report failed, unless `override_check` is set.
 pub fn save_gcode(optimized: &Optimized, path: &std::path::Path, override_check: bool) -> Result<()>;
@@ -633,8 +685,9 @@ Job
                              while a run is going. A refused PUT changes
                              nothing.
   GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T]}
-                             bytes: the voxel grid; null if it cannot be
-                             counted in 64 bits or the voxel size is unusable.
+                             bytes: what a run needs for voxel grids at most
+                             (job::estimate_bytes); null if the voxel size is
+                             unusable.
                              tools_used: T numbers with a feed move, ascending.
                              400 for an invalid stock or gcode (with line).
 

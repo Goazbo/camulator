@@ -1,6 +1,7 @@
 //! Air, contact, load, histogram.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -112,6 +113,34 @@ pub fn analyze(
         }
     }
     Ok(Analysis { results, rapid_cuts })
+}
+
+/// What `analyze` finds, gathered from the slabs of a grid one at a time.
+pub struct Tally {}
+
+impl Tally {
+    /// For `count` segments.
+    pub fn new(count: usize) -> Tally {
+        unimplemented!()
+    }
+
+    /// Takes in the X layers `layers` of `grid`. Each layer of the whole grid
+    /// must be added exactly once, though a grid may hold more than those.
+    pub fn add(
+        &mut self,
+        grid: &dyn VoxelGrid,
+        layers: Range<usize>,
+        segments: &[Segment],
+        tools: &ToolMap,
+        settings: &Settings,
+        progress: &dyn Progress,
+    ) -> Result<()> {
+        unimplemented!()
+    }
+
+    pub fn finish(self, segments: &[Segment], voxel_size: f64) -> Analysis {
+        unimplemented!()
+    }
 }
 
 /// Cutting segments only, weighted by time.

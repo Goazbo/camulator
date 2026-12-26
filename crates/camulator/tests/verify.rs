@@ -4,8 +4,8 @@ use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::geom::{LineId, Pose, SegmentId};
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
-use camulator::verify::{compare, Report, Simulated};
-use camulator::voxel::{create, VoxelGrid, MATERIAL};
+use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
+use camulator::voxel::{create, create_layers, VoxelGrid, MATERIAL};
 
 // The grids are cut directly, as sim would have. Voxels are 1 mm, so a box of
 // x by y by z mm has voxels 0..x, 0..y, 0..z.
@@ -498,4 +498,75 @@ fn grids_of_different_voxel_size_are_an_error() {
 fn grids_at_different_positions_are_an_error() {
     // Both 4 x 4 x 4 voxels of 1 mm, but Y starts at -2 and at -1.75.
     assert_refused(cube(4), grid_of(4.0, 3.5, 4.0, 1.0));
+}
+
+// slabs
+
+/// compare, but slab by slab, with `layers` layers to a slab.
+fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
+    let [nx, ny, nz] = before.grid.dims();
+    let shape = StockShape::Box { x: nx as f64, y: ny as f64, z: nz as f64 };
+    let stock = Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] };
+    let mut comparison = Comparison::default();
+    for start in (0..nx).step_by(layers) {
+        let core = start..nx.min(start + layers);
+        let loaded = start.saturating_sub(HALO)..nx.min(core.end + HALO);
+        let [a, b] = [before, after].map(|run| {
+            let slab = create_layers(&stock, 1.0, loaded.clone()).unwrap();
+            for [x, y, z] in voxels(loaded.clone(), 0..ny, 0..nz) {
+                slab.cut(x - loaded.start, y, z, run.grid.get(x, y, z));
+            }
+            slab
+        });
+        let local = core.start - loaded.start..core.end - loaded.start;
+        comparison
+            .add(a.as_ref(), b.as_ref(), local, &before.segments, &after.segments)
+            .unwrap();
+    }
+    comparison.report(&before.segments, &after.segments)
+}
+
+#[track_caller]
+fn assert_same_in_slabs(before: &Run, after: &Run) {
+    let whole = report(before, after);
+    for layers in [1, 2, 3, 5] {
+        assert_eq!(report_in_slabs(before, after, layers), whole, "{layers} layers");
+    }
+}
+
+#[test]
+fn a_cluster_across_slab_borders_is_counted_whole() {
+    let before = one_cut(large(), &[]);
+    // 5 layers thick: no slab of the test holds them all without its halo.
+    let after = one_cut(large(), &voxels(9..16, 10..12, 3..4));
+    assert_eq!(report(&before, &after).largest_cluster, 10);
+    assert_same_in_slabs(&before, &after);
+}
+
+#[test]
+fn surface_and_deep_differences_on_slab_borders_are_the_same() {
+    let before = one_cut(cube(11), &voxels(2..6, 0..11, 5..11));
+    let after = one_cut(cube(11), &voxels(3..6, 0..11, 5..11));
+    assert_same_in_slabs(&before, &after);
+    assert_same_in_slabs(&before, &one_cut(cube(11), &voxels(5..6, 5..6, 2..3)));
+}
+
+#[test]
+fn random_results_are_the_same_in_slabs() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = |n: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n as u64) as usize
+    };
+    for _ in 0..20 {
+        let [x, y, z] = [0; 3].map(|_| 1 + below(12));
+        let [before, after] = [0; 2].map(|_| {
+            let cuts: Vec<Voxel> = (0..below(20)).map(|_| [below(x), below(y), below(z)]).collect();
+            let grid = grid_of(x as f64, y as f64, z as f64, 1.0);
+            run(grid, &[(rapid(below(3) as LineId), &cuts[..])])
+        });
+        assert_same_in_slabs(&before, &after);
+    }
 }

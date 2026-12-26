@@ -7,7 +7,7 @@ use camulator::analysis::{Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::parse;
 use camulator::geom::Axes;
-use camulator::job::{save_gcode, Job, Optimized, Simulation};
+use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement};
 use camulator::sim::Progress;
@@ -879,5 +879,133 @@ fn the_other_generated_files_optimize_and_pass() {
         let (before, optimized) = optimize(&job);
         assert!(volume(&before) > 0.0);
         assert_passed(&optimized);
+    }
+}
+
+// slabs
+
+/// One layer to a slab, and every voxel kept for viewing.
+const TINY: Limits = Limits { slab_bytes: 1, view_voxels: u64::MAX };
+
+/// Passes with air, contact and load, and a G0 that cuts.
+const THREE_AXIS: &str = "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\nG0 X10 Y1\n\
+    G1 Z-2 F300\nG1 X14 F600\nG1 X8\nG0 Z5\nT2 M6\nG0 X-3 Y-3\nG0 Z-1\nG0 X9\nG0 Z5\n";
+
+const A_TURNING: &str = "T1 M6\nG0 X-15 Y0 Z8\nG0 Z1\nG1 X5 F600\nG1 X9 A200\n\
+    G1 X12 A360\nG0 Z8\nG0 X-5\n";
+
+const INDEXED: &str = "T1 M6\nG0 X-12 Y0 Z8\nG0 A90\nG0 Z1.5\nG1 X23 F600\nG0 Z8\nG0 X-12\n\
+    G0 A180\nG0 Z1\nG1 X23 F600\nG0 Z8\n";
+
+/// Voxels of 0.3 mm, which no binary number is.
+fn slab_jobs() -> Vec<(&'static str, Job)> {
+    let flat_job = |gcode| Job { voxel: 0.3, ..job(gcode) };
+    let round = |gcode| Job {
+        machine: rotary_machine(),
+        stock: Stock {
+            shape: StockShape::Cylinder { length: 20.0, diameter: 8.0 },
+            z_zero: ZZero::Centerline,
+            xy_zero: [0.0, 0.0],
+        },
+        ..flat_job(gcode)
+    };
+    vec![("3 axis", flat_job(THREE_AXIS)), ("A turning", round(A_TURNING)), ("indexed", round(INDEXED))]
+}
+
+fn assert_same_grid(a: &dyn VoxelGrid, b: &dyn VoxelGrid, what: &str) {
+    assert_eq!((a.size(), a.dims(), a.origin()), (b.size(), b.dims(), b.origin()), "{what}");
+    let [nx, ny, nz] = a.dims();
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                assert_eq!(a.get(x, y, z), b.get(x, y, z), "{what}: voxel {x} {y} {z}");
+            }
+        }
+    }
+}
+
+#[test]
+fn many_slabs_give_what_one_gives() {
+    for (what, job) in slab_jobs() {
+        let one = simulate(&job);
+        assert!(volume(&one) > 0.0, "{what}");
+        let many = job.simulate_within(&TINY, &Watch::default()).unwrap();
+        assert_eq!(many.analysis, one.analysis, "{what}");
+        assert_same_grid(many.grid.as_ref(), one.grid.as_ref(), what);
+
+        let want = job.optimize(&one, &Watch::default()).unwrap();
+        let got = job.optimize_within(&TINY, &many, &Watch::default()).unwrap();
+        assert!(!want.plan.edits.is_empty(), "{what}");
+        assert_eq!(got.gcode, want.gcode, "{what}");
+        assert_eq!(got.report, want.report, "{what}");
+        assert_eq!(got.simulation.analysis, want.simulation.analysis, "{what}");
+        assert_same_grid(got.simulation.grid.as_ref(), want.simulation.grid.as_ref(), what);
+    }
+}
+
+#[test]
+fn a_view_of_too_many_voxels_holds_every_nth_one() {
+    for (what, job) in slab_jobs() {
+        let full = simulate(&job).grid;
+        let [nx, ny, nz] = full.dims();
+        for n in [2, 3] {
+            let dims = [nx, ny, nz].map(|d| d.div_ceil(n));
+            let view_voxels = dims.iter().product::<usize>() as u64;
+            for slab_bytes in [1, 1 << 30] {
+                let limits = Limits { slab_bytes, view_voxels };
+                let view = job.simulate_within(&limits, &Watch::default()).unwrap().grid;
+                assert_eq!(view.dims(), dims, "{what}");
+                assert_eq!(view.size(), n as f64 * full.size(), "{what}");
+                for i in 0..3 {
+                    let corner = |g: &dyn VoxelGrid| g.origin()[i] - g.size() / 2.0;
+                    assert!((corner(view.as_ref()) - corner(full.as_ref())).abs() < EPS);
+                }
+                let sample = |i: usize, d: usize| (i * n + n / 2).min(d - 1);
+                for x in 0..dims[0] {
+                    for y in 0..dims[1] {
+                        for z in 0..dims[2] {
+                            let want = full.get(sample(x, nx), sample(y, ny), sample(z, nz));
+                            assert_eq!(view.get(x, y, z), want, "{what} {n}: {x} {y} {z}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// done / total never falls.
+#[track_caller]
+fn assert_forward(watch: &Watch) {
+    watch.assert_sane();
+    let reports = watch.reports.lock().unwrap();
+    let total = reports[0].1;
+    assert!(reports.iter().all(|r| r.1 == total), "one scale");
+    assert!(reports.windows(2).all(|pair| pair[0].0 <= pair[1].0), "{reports:?}");
+    assert_eq!(reports.last().unwrap().0, total);
+}
+
+#[test]
+fn progress_is_one_scale_over_all_slabs() {
+    let job = job(AIR_IN_A_LINE);
+    let watch = Watch::default();
+    let before = job.simulate_within(&TINY, &watch).unwrap();
+    assert_forward(&watch);
+    let watch = Watch::default();
+    job.optimize_within(&TINY, &before, &watch).unwrap();
+    assert_forward(&watch);
+}
+
+#[test]
+fn the_memory_estimate_is_two_slabs_and_two_views() {
+    // 40 x 20 x 10 voxels of 4 bytes, one slab and a view of every one.
+    assert_eq!(estimate_bytes(&job("").stock, 0.5), 4 * 32_000);
+    // 2000 x 1000 x 500: slabs of 536 layers and 4 more to compare, and views
+    // of every third voxel.
+    let slab = 540 * 1000 * 500 * 4_u64;
+    let view = 667 * 334 * 167 * 4_u64;
+    assert_eq!(estimate_bytes(&job("").stock, 0.01), 2 * slab + 2 * view);
+    for voxel in [1e-6, 0.0, f64::NAN] {
+        assert_eq!(estimate_bytes(&job("").stock, voxel), u64::MAX, "{voxel}");
     }
 }

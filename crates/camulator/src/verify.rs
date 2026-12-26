@@ -1,6 +1,7 @@
 //! Simulates the output and compares it with the original.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::analysis::Analysis;
 use crate::geom::{Error, LineId, Result};
@@ -31,6 +32,32 @@ pub struct Simulated<'a> {
     pub grid: &'a dyn VoxelGrid,
     pub segments: &'a [Segment],
     pub analysis: &'a Analysis,
+}
+
+/// Layers a slab needs beyond each of its ends, where the whole grid has them.
+pub const HALO: usize = REACH;
+
+/// What `compare` finds, gathered from slabs of the two grids.
+#[derive(Default)]
+pub struct Comparison {}
+
+impl Comparison {
+    /// Takes in the X layers `layers` of the two grids, which hold `HALO` more
+    /// on each side unless the whole grid ends there.
+    pub fn add(
+        &mut self,
+        before: &dyn VoxelGrid,
+        after: &dyn VoxelGrid,
+        layers: Range<usize>,
+        before_segments: &[Segment],
+        after_segments: &[Segment],
+    ) -> Result<()> {
+        unimplemented!()
+    }
+
+    pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report {
+        unimplemented!()
+    }
 }
 
 const MAX_CLUSTER: u64 = 12;

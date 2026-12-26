@@ -34,6 +34,29 @@ pub struct Job {
     pub optimize: OptimizeSettings,
 }
 
+/// How much of the stock is held at once. Not a setting: the parameter is for
+/// the tests.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Of one slab, without the layers it shares with its neighbors.
+    pub slab_bytes: u64,
+    /// Of the grid kept for viewing.
+    pub view_voxels: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits { slab_bytes: 1 << 30, view_voxels: 100_000_000 }
+    }
+}
+
+/// The most memory that the grids of a run take, u64::MAX when the voxel size
+/// is unusable.
+pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
+    unimplemented!()
+}
+
 #[derive(Debug)]
 pub struct Simulation {
     pub program: Program,
@@ -73,6 +96,21 @@ impl Job {
     pub fn simulate(&self, progress: &dyn Progress) -> Result<Simulation> {
         let tools = self.checked_tools()?;
         self.run_pipeline(&self.gcode, &tools, progress)
+    }
+
+    #[doc(hidden)]
+    pub fn simulate_within(&self, limits: &Limits, progress: &dyn Progress) -> Result<Simulation> {
+        unimplemented!()
+    }
+
+    #[doc(hidden)]
+    pub fn optimize_within(
+        &self,
+        limits: &Limits,
+        before: &Simulation,
+        progress: &dyn Progress,
+    ) -> Result<Optimized> {
+        unimplemented!()
     }
 
     /// Plans, emits, simulates the output and compares.

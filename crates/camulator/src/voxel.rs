@@ -1,5 +1,6 @@
 //! The voxel grid; each voxel stores the first segment that cut it.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::geom::{Error, Result, SegmentId, Vec3};
@@ -13,8 +14,13 @@ pub const MATERIAL: u32 = u32::MAX;
 pub trait VoxelGrid: Send + Sync + std::fmt::Debug {
     fn size(&self) -> f64;
     fn dims(&self) -> [usize; 3];
-    /// Center of voxel 0,0,0, in the stock frame.
+    /// Center of voxel 0,0,0 of the whole grid, in the stock frame.
     fn origin(&self) -> Vec3;
+    /// The X layer of the whole grid that x = 0 is here, more than 0 only in a
+    /// slab. A voxel's center along X is origin + (first_layer + x) * size.
+    fn first_layer(&self) -> usize {
+        0
+    }
     /// Panics when out of range, as does cut.
     fn get(&self, x: usize, y: usize, z: usize) -> u32;
     /// Atomic minimum.
@@ -58,6 +64,30 @@ pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>> {
     let mut grid = DenseGrid { size: voxel, dims, origin, voxels };
     grid.clear_outside(stock);
     Ok(Box::new(grid))
+}
+
+/// The voxels along each side of the whole grid. An error when the stock or
+/// voxel size is unusable, or there are too many voxels to ever simulate.
+pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
+    unimplemented!()
+}
+
+/// The layers along X, in order, cut into slabs whose voxels take at most
+/// `bytes`, but at least one layer each. Errors as `dims`.
+pub fn slabs(stock: &Stock, voxel: f64, bytes: u64) -> Result<Vec<Range<usize>>> {
+    unimplemented!()
+}
+
+/// Only these X layers of the grid that `create` would give: its layer
+/// `layers.start` is layer 0 here. Its `origin` is that of the whole grid, so
+/// centers and values are the same numbers.
+pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<Box<dyn VoxelGrid>> {
+    unimplemented!()
+}
+
+/// A grid of nothing but material, whatever the stock, to copy voxels into.
+pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<Box<dyn VoxelGrid>> {
+    unimplemented!()
 }
 
 const BYTES_PER_VOXEL: u64 = std::mem::size_of::<AtomicU32>() as u64;

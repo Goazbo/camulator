@@ -580,12 +580,15 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     let server = Server::new();
     let mut two = job("G0 X1 Y0 Z5\nT3 M6\nG1 X2 F100\nT1 M6\nG1 X3\nT2 M6\nG0 X4\n");
     server.set_job(&two);
-    // 40 x 20 x 10 voxels of 4 bytes. T2 only makes a G0.
-    assert_eq!(server.fetch("/api/job/estimate"), json!({"bytes": 32000, "tools_used": [1, 3]}));
-    // 2000 x 1000 x 500 voxels: counted, not allocated.
+    // 40 x 20 x 10 voxels of 4 bytes, twice for a slab and a view each. T2 only
+    // makes a G0.
+    assert_eq!(server.fetch("/api/job/estimate"), json!({"bytes": 128000, "tools_used": [1, 3]}));
+    // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540
+    // layers and two views of every third voxel.
     two["voxel"] = json!(0.01);
     server.set_job(&two);
-    assert_eq!(server.fetch("/api/job/estimate")["bytes"], json!(4_000_000_000u64));
+    let bytes = 2 * (540 * 1000 * 500 * 4u64) + 2 * (667 * 334 * 167 * 4u64);
+    assert_eq!(server.fetch("/api/job/estimate")["bytes"], json!(bytes));
     for voxel in [1e-6, 0.0] {
         two["voxel"] = json!(voxel);
         server.set_job(&two);

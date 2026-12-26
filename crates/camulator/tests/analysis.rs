@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use camulator::analysis::{
     analyze, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
-    SegmentResult, Settings, Totals,
+    SegmentResult, Settings, Tally, Totals,
 };
 use camulator::geom::{LineId, Pose, SegmentId, Vec3};
 use camulator::segment::{Path, Segment};
 use camulator::sim::{Progress, ToolMap};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::CutterShape;
-use camulator::voxel::{create, VoxelGrid, MATERIAL, NEVER};
+use camulator::voxel::{create, create_layers, VoxelGrid, MATERIAL, NEVER};
 
 // Most tests cut the voxels directly, as sim would have. A feed segment that
 // owns no voxel can only be classified with cut::touches; the tests that have
@@ -811,4 +811,50 @@ fn rapid_cut_lines_are_ascending_and_each_once() {
     let segments = [on(1, 7), on(2, 3), on(3, 3), on(4, 5)];
     let analysis = Analysis { results: vec![], rapid_cuts: vec![1, 2, 3] };
     assert_eq!(rapid_cut_lines(&analysis, &segments), [3, 7]);
+}
+
+// slabs
+
+#[test]
+fn a_tally_over_slabs_finds_what_one_grid_does() {
+    // 16 layers. Segment 1 owns voxels in the first and the last, 2 is a G0
+    // that cuts, 3 and 4 only touch material, 5 is in air.
+    let segments = [
+        some_feed(1),
+        some_rapid(2),
+        feed(3, 1, [1.25, 0.0, 2.0], [1.25, 0.5, 2.0]),
+        feed(4, 1, [7.75, 0.0, 2.0], [7.75, 0.5, 2.0]),
+        feed(5, 1, [3.0, 0.0, 9.0], [4.0, 0.0, 9.0]),
+    ];
+    let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 1.0 })]);
+    let settings = Settings { air_margin: VOXEL, workers: 2 };
+    let cut = |grid: &dyn VoxelGrid, first: usize| {
+        for (x, by) in [(0, 1), (15, 1), (7, 2), (8, 2)] {
+            if (first..first + grid.dims()[0]).contains(&x) {
+                grid.cut(x - first, 0, 0, by);
+            }
+        }
+    };
+    let whole = block();
+    cut(whole.as_ref(), 0);
+    let want = analyze(whole.as_ref(), &segments, &tools, &settings, &Quiet).unwrap();
+    let classes: Vec<_> = want.results.iter().map(|r| r.class).collect();
+    use Class::{Air, Contact, Cutting};
+    assert_eq!(classes, [Cutting, Cutting, Contact, Contact, Air]);
+
+    let stock = Stock {
+        shape: StockShape::Box { x: 8.0, y: 6.0, z: 4.0 },
+        z_zero: ZZero::Centerline,
+        xy_zero: [0.0, 0.0],
+    };
+    for layers in [1, 3, 16] {
+        let mut tally = Tally::new(segments.len());
+        for start in (0..16).step_by(layers) {
+            let slab = create_layers(&stock, VOXEL, start..16.min(start + layers)).unwrap();
+            cut(slab.as_ref(), start);
+            let all = 0..slab.dims()[0];
+            tally.add(slab.as_ref(), all, &segments, &tools, &settings, &Quiet).unwrap();
+        }
+        assert_eq!(tally.finish(&segments, VOXEL), want, "{layers} layers");
+    }
 }

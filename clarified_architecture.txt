@@ -131,6 +131,13 @@ does not have, so the estimate is also compared with the available memory
 before allocating. The first version is a
 dense array. It sits behind an interface so sparse storage can replace it.
 
+A voxel depends only on the segments, never on other voxels. So the stock is
+simulated in slabs along X of at most 1 GiB, one after the other, each counted
+and dropped before the next: a finer voxel costs time, not memory. A slab
+computes a voxel's center from its index in the whole grid, so it has exactly
+the centers of that. For viewing, a grid of at most 100 million voxels is kept, coarser
+than the simulation if need be. The results are those of one grid.
+
 3.4 The cutter extends upward
 
 The cutter is treated as continuing straight up above its tip at its widest
@@ -464,6 +471,10 @@ Before saving, simulate the output and compare:
                       block); a missing pass leaves a patch (25). A missing
                       pass of a cutter under 3 voxels wide can still escape.
   - No new G0 move cuts material. Original G0 moves that cut are a warning.
+
+Both programs are compared slab by slab (3.3). A slab carries 2 more layers on
+each side, which the neighborhood and the cluster look at but which are counted
+by their own slab.
 
 If it fails, saving is refused unless the user overrides it.
 
