@@ -108,7 +108,9 @@ PHASE 3 - FIRST USABLE VERSION
          Done: the first half, ./test.py --long e2e. Only two of the twelve
          programs have air to remove, and none as part of a single line with a
          straight G0. Open: camulator's stock against the external one.
-[ ] 3.3  Measure speed and memory at 0.1 mm voxels; fix the slow parts.
+[x] 3.3  Measure speed and memory at 0.1 mm voxels; fix the slow parts.
+         100 x 100 x 20 mm, 100 000 lines, 12 threads: simulated in 4 s with
+         0.9 GB, optimized in 9 s with 1.7 GB. Nothing slow to fix.
 [ ] 3.4  Confirm the Z1 Pro profile on the machine: F rule, speed limits,
          A direction, straight G0, what M6 does, and whether the F formula
          measures the radius from the G92 zero or the machine's. (user)
@@ -140,7 +142,6 @@ LATER
 
 [ ] Tell the user which air was left because the position was not certain
 [ ] G93
-[ ] Skip relinks that are not faster
 [ ] Lower the feed at high load
 [ ] Toolpath in the 3D view
 [ ] Sparse voxel storage

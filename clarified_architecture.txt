@@ -365,9 +365,9 @@ Everything else, so also several lines, an arc, or a G0 that is not straight:
 
 Lines that are only partly in the run are split. The cutting part is kept.
 
-The basic version always applies the relink. Skipping relinks that are not
-faster comes later. Settings that are negative, not finite, or a plunge feed of
-0 are errors.
+A relink that would not be faster than the run it replaces is left out, and the
+run stays as it is. Acceleration is not counted here either. Settings that are
+negative, not finite, or a plunge feed of 0 are errors.
 
 6.3 Writing it
 

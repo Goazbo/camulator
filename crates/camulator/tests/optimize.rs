@@ -703,6 +703,21 @@ fn a_crooked_rapid_means_a_relink_even_within_one_move() {
 }
 
 #[test]
+fn a_relink_that_is_not_faster_is_left_out() {
+    // From X0 to X10 at Z0: up 5 mm and down 4 mm at 1000 mm/min, across 10 mm
+    // at 3000, and a plunge of 1 mm at 200.
+    let relinked = 9.0 / 1000.0 + 10.0 / 3000.0 + 1.0 / 200.0;
+    let program = program("G1 X10 F600\n");
+    let (mut segments, analysis) = analysed(&program, &[AIR10]);
+    let mut plan_of = |minutes: f64| {
+        segments.iter_mut().for_each(|s| s.minutes = minutes / 10.0);
+        plan(&program, &segments, &analysis, &dogleg(), &stock(), &settings()).unwrap()
+    };
+    assert_plan(plan_of(relinked - 1e-6), &[]);
+    assert_plan(plan_of(relinked + 1e-6), &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)]);
+}
+
+#[test]
 fn an_arc_in_air_is_relinked() {
     // Half a circle of radius 5: 15.7 mm.
     let classes = ["aaaaaaaaaaaaaaaa"];
