@@ -214,37 +214,27 @@ fn ending(text: &str) -> &'static str {
     }
 }
 
-/// An arc piece, as far as it takes to write it.
-#[derive(Clone, Copy)]
-struct Arc {
-    plane: Plane,
-    center: [f64; 3],
-    /// Signed degrees of the piece.
-    sweep: f64,
-}
-
 /// A new motion line.
 #[derive(Clone, Copy)]
 struct MotionLine {
-    code: u8,
+    /// The sweep of an arc is that of this line.
+    motion: Motion,
     from: Axes,
     to: Axes,
     /// Axes to write even if they do not change.
     stated: [bool; 4],
     /// mm/min, or degrees/min when only A moves.
     feed: Option<f64>,
-    arc: Option<Arc>,
 }
 
 impl MotionLine {
     fn rapid(from: Axes, to: Axes, stated: [bool; 4]) -> Self {
         MotionLine {
-            code: 0,
+            motion: Motion::Rapid,
             from,
             to,
             stated,
             feed: None,
-            arc: None,
         }
     }
 }
@@ -317,9 +307,7 @@ impl<'a> Writer<'a> {
         }
         self.modes.read(&text);
         self.out.push_str(&text);
-        if !ending(&line.text).is_empty() {
-            self.newline = ending(&line.text);
-        }
+        self.follow_ending(line);
         Ok(())
     }
 
@@ -384,12 +372,9 @@ impl<'a> Writer<'a> {
                 plunge_from_z,
                 plunge_feed,
             } => {
-                let mut stated = NONE;
-                for m in &self.program.moves[first.id as usize..=last.id as usize] {
-                    for (stated, of_move) in stated.iter_mut().zip(m.stated) {
-                        *stated |= of_move;
-                    }
-                }
+                let replaced = &self.program.moves[first.id as usize..=last.id as usize];
+                let stated: [bool; 4] =
+                    std::array::from_fn(|k| replaced.iter().any(|m| m.stated[k]));
                 let at_height = |mut p: Axes, z: f64| {
                     p[2] = z;
                     p
@@ -403,12 +388,11 @@ impl<'a> Writer<'a> {
                 self.motion_line(MotionLine::rapid(up, over, but_z))?;
                 self.motion_line(MotionLine::rapid(over, down, NONE))?;
                 self.motion_line(MotionLine {
-                    code: 1,
+                    motion: Motion::Linear,
                     from: down,
                     to: end,
                     stated: NONE,
                     feed: Some(plunge_feed),
-                    arc: None,
                 })?;
                 self.stated_written = Some(last.id);
             }
@@ -429,30 +413,16 @@ impl<'a> Writer<'a> {
     fn piece(&mut self, m: &Move, a: f64, b: f64) -> Result<()> {
         self.set_source(m.line);
         let (from, to) = (m.at(a), m.at(b));
-        let (code, arc) = match m.motion {
-            Motion::Rapid => (0, None),
-            Motion::Linear => (1, None),
-            Motion::Arc {
-                plane,
-                center,
-                sweep,
-            } => {
-                let sweep_of_piece = sweep * (b - a);
-                let arc = Arc {
-                    plane,
-                    center,
-                    sweep: sweep_of_piece,
-                };
-                (if sweep > 0.0 { 3 } else { 2 }, Some(arc))
-            }
-        };
+        let mut motion = m.motion;
+        if let Motion::Arc { sweep, .. } = &mut motion {
+            *sweep *= b - a;
+        }
         let line = MotionLine {
-            code,
+            motion,
             from,
             to,
             stated: self.stated_of(m),
             feed: self.piece_feed(m, a, b),
-            arc,
         };
         if self.motion_line(line)? {
             self.stated_written = Some(m.id);
@@ -477,7 +447,12 @@ impl<'a> Writer<'a> {
 
     fn set_source(&mut self, line: LineId) {
         self.source = line;
-        let ending = ending(&self.program.lines[line as usize].text);
+        self.follow_ending(&self.program.lines[line as usize]);
+    }
+
+    /// New lines end like the input line they follow or replace.
+    fn follow_ending(&mut self, line: &Line) {
+        let ending = ending(&line.text);
         if !ending.is_empty() {
             self.newline = ending;
         }
@@ -497,7 +472,12 @@ impl<'a> Writer<'a> {
     /// The G code and the words of a move, without F. No words if it has
     /// nothing to say.
     fn motion_words(&self, line: &MotionLine, decimals: usize) -> (u8, Vec<String>) {
-        let mut code = line.code;
+        let mut code = match line.motion {
+            Motion::Rapid => 0,
+            Motion::Linear => 1,
+            Motion::Arc { sweep, .. } if sweep > 0.0 => 3,
+            Motion::Arc { .. } => 2,
+        };
         let mut axes = Vec::new();
         for k in 0..4 {
             let word = |position: f64| number(position - self.shift()[k], decimals);
@@ -507,20 +487,25 @@ impl<'a> Writer<'a> {
             }
         }
         let mut offsets = Vec::new();
-        if let Some(arc) = line.arc {
-            let [u, v, _] = plane_axes(arc.plane);
+        if let Motion::Arc {
+            plane,
+            center,
+            sweep,
+        } = line.motion
+        {
+            let [u, v, _] = plane_axes(plane);
             let plane = [u, v];
             // In the order I, J, K.
             let mut by_letter = plane;
             by_letter.sort_unstable();
             for k in by_letter {
-                let text = number(arc.center[k] - line.from[k], decimals);
+                let text = number(center[k] - line.from[k], decimals);
                 offsets.push(format!("{}{text}", char::from(OFFSET_LETTERS[k])));
             }
             // Ends closer than the controller resolves would read as one.
             let [u, v] = plane.map(|k| line.to[k] - line.from[k]);
             if u.hypot(v) < 10.0_f64.powi(-i32::from(self.machine.decimals)) {
-                if arc.sweep.abs() < 180.0 {
+                if sweep.abs() < 180.0 {
                     // It would be read as a full circle.
                     code = 1;
                     offsets.clear();
@@ -535,9 +520,9 @@ impl<'a> Writer<'a> {
         }
 
         let mut words = Vec::new();
-        if let Some(arc) = line.arc.filter(|_| code > 1) {
-            if arc.plane != self.modes.plane {
-                words.push(plane_code(arc.plane).to_string());
+        if let Motion::Arc { plane, .. } = line.motion {
+            if code > 1 && plane != self.modes.plane {
+                words.push(plane_code(plane).to_string());
             }
         }
         words.push(format!("G{code}"));
@@ -562,8 +547,10 @@ impl<'a> Writer<'a> {
         if words.is_empty() {
             return Ok(false);
         }
-        if let Some(arc) = line.arc.filter(|_| code > 1) {
-            self.modes.plane = arc.plane;
+        if let Motion::Arc { plane, .. } = line.motion {
+            if code > 1 {
+                self.modes.plane = plane;
+            }
         }
         let feed = self.feed_word(line.feed)?;
         self.begin_wrap()?;
@@ -572,15 +559,21 @@ impl<'a> Writer<'a> {
         Ok(true)
     }
 
-    /// The F word, if the controller does not have that feed already.
+    /// The feed as written, if the controller does not have it already.
+    fn changed_feed(&self, feed: f64) -> Option<String> {
+        let text = self.number(feed);
+        let same = self.modes.feed.is_some_and(|current| self.number(current) == text);
+        (!same).then_some(text)
+    }
+
+    /// The F word, if it is needed.
     fn feed_word(&mut self, feed: Option<f64>) -> Result<Option<String>> {
         let Some(feed) = feed else {
             return Ok(None);
         };
-        let text = self.number(feed);
-        if self.modes.feed.is_some_and(|current| self.number(current) == text) {
+        let Some(text) = self.changed_feed(feed) else {
             return Ok(None);
-        }
+        };
         match text.parse::<f64>() {
             Ok(value) if value > 0.0 => {
                 self.modes.feed = Some(value);
@@ -615,15 +608,11 @@ impl<'a> Writer<'a> {
             .or_else(|| Some(words.concat()).filter(fits))
     }
 
-    fn push_line(&mut self, line: &str) {
-        self.out.push_str(line);
-        self.out.push_str(self.newline);
-    }
-
     fn push_words(&mut self, words: &[String]) -> Result<()> {
         match self.fitted(words) {
             Some(line) => {
-                self.push_line(&line);
+                self.out.push_str(&line);
+                self.out.push_str(self.newline);
                 Ok(())
             }
             None => self.too_long(self.source),
@@ -632,16 +621,13 @@ impl<'a> Writer<'a> {
 
     /// A move line. F goes on a line of its own before it if need be.
     fn push_with_feed(&mut self, mut words: Vec<String>, feed: Option<String>) -> Result<()> {
-        let Some(feed) = feed else {
-            return self.push_words(&words);
-        };
-        words.push(feed);
-        if let Some(line) = self.fitted(&words) {
-            self.push_line(&line);
-            return Ok(());
+        if let Some(feed) = feed {
+            words.push(feed);
+            if self.fitted(&words).is_none() {
+                let feed = words.split_off(words.len() - 1);
+                self.push_words(&feed)?;
+            }
         }
-        let feed = words.split_off(words.len() - 1);
-        self.push_words(&feed)?;
         self.push_words(&words)
     }
 
@@ -665,11 +651,9 @@ impl<'a> Writer<'a> {
                 self.modes.motion = target.motion;
             }
         }
-        if let Some(wanted) = target.feed.map(|feed| self.number(feed)) {
-            if self.modes.feed.map(|feed| self.number(feed)).as_ref() != Some(&wanted) {
-                self.modes.feed = wanted.parse().ok();
-                words.push(format!("F{wanted}"));
-            }
+        if let Some(wanted) = target.feed.and_then(|feed| self.changed_feed(feed)) {
+            self.modes.feed = wanted.parse().ok();
+            words.push(format!("F{wanted}"));
         }
         if self.modes.plane != target.plane {
             words.push(plane_code(target.plane).to_string());
@@ -680,13 +664,12 @@ impl<'a> Writer<'a> {
             self.modes.absolute = target.absolute;
         }
         if words.is_empty() {
-            return Ok(());
+            Ok(())
+        } else if self.fitted(&words).is_some() {
+            self.push_words(&words)
+        } else {
+            words.into_iter().try_for_each(|word| self.push_words(&[word]))
         }
-        if let Some(line) = self.fitted(&words) {
-            self.push_line(&line);
-            return Ok(());
-        }
-        words.into_iter().try_for_each(|word| self.push_words(&[word]))
     }
 }
 
