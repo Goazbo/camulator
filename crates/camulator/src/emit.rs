@@ -5,15 +5,16 @@
 
 use std::borrow::Cow;
 
-use crate::gcode::{
-    plane_axes, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
-    AXIS_LETTERS, OFFSET_LETTERS,
-};
+use crate::gcode::{ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
-use crate::optimize::{
-    check_mm, rapid_keeps_to_path, relink_path, Cursor, Edit, Plan, Replacement,
-};
+use crate::optimize::{relink_path, Cursor, Edit, Plan, Replacement};
+
+mod check;
+mod line;
+
+use check::check_plan;
+use line::{ending, fitted, number, plane_code, with_code, MotionLine};
 
 /// An empty plan returns the input byte for byte. Otherwise the program must be
 /// in mm. Coordinates are written with the G92 shift that applies at that line.
@@ -55,143 +56,7 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
     Ok(writer.finish())
 }
 
-/// Decimals of new coordinates, unless the line gets too long. Enough to write
-/// what the input says, so that the lines kept after new ones start where they
-/// did, to within what the parser takes for the same place.
-const COORDINATE_DECIMALS: usize = 6;
 const NONE: [bool; 4] = [false; 4];
-
-// ---------------------------------------------------------------- checking the plan
-
-fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
-    check_mm(program)?;
-    let mut done: Option<Cursor> = None;
-    for edit in &plan.edits {
-        let (from, to) = (edit.from, edit.to);
-        let (Some(first), Some(last)) = (cursor_move(program, from), cursor_move(program, to))
-        else {
-            return Err(Error::new("an edit names a position that does not exist"));
-        };
-        let line = first.line;
-        if !is_before(from, to) {
-            return Err(Error::at(line, "an edit does not end after it starts"));
-        }
-        if done.is_some_and(|done| is_before(from, done)) {
-            return Err(Error::at(line, "edits overlap or are out of order"));
-        }
-        done = Some(to);
-        check_lines(program, first.line, last.line)?;
-        match edit.replacement {
-            Replacement::Rapid => {
-                if first.id != last.id || matches!(first.motion, Motion::Arc { .. }) {
-                    return Err(Error::at(line, "only part of one straight move can become a G0"));
-                }
-                if !rapid_keeps_to_path(machine, &first.at(from.t), &first.at(to.t)) {
-                    return Err(Error::at(line, "the G0 of this machine does not keep to the path"));
-                }
-            }
-            Replacement::Relink {
-                clear_z,
-                plunge_from_z,
-                plunge_feed,
-            } => {
-                let usable = clear_z.is_finite() && plunge_from_z.is_finite();
-                if !(usable && plunge_feed.is_finite() && plunge_feed > 0.0) {
-                    return Err(Error::at(line, "a relink has an unusable height or feed"));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn cursor_move(program: &Program, cursor: Cursor) -> Option<&Move> {
-    let inside = (0.0..=1.0).contains(&cursor.t);
-    program.moves.get(cursor.move_id as usize).filter(|_| inside)
-}
-
-fn is_before(a: Cursor, b: Cursor) -> bool {
-    a.move_id < b.move_id || (a.move_id == b.move_id && a.t < b.t)
-}
-
-fn check_lines(program: &Program, first: LineId, last: LineId) -> Result<()> {
-    let lines = &program.lines[first as usize..=last as usize];
-    match lines.iter().find(|line| line.content.is_blocking()) {
-        Some(line) => Err(Error::at(line.id, "an edit covers a line that must be kept")),
-        None => Ok(()),
-    }
-}
-
-// ---------------------------------------------------------------- numbers and lines
-
-/// Where a G code goes in a line: after its line number, else before its first
-/// word.
-fn code_position(text: &str) -> usize {
-    let mut rest = text;
-    loop {
-        rest = rest.trim_start();
-        match rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
-            Some((_, after)) => rest = after,
-            None => break,
-        }
-    }
-    if let Some(number) = rest.strip_prefix(['N', 'n']) {
-        rest = number
-            .trim_start()
-            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
-            .trim_start();
-    }
-    text.len() - rest.len()
-}
-
-/// Without trailing zeros and never -0.
-fn number(value: f64, decimals: usize) -> String {
-    let mut text = format!("{value:.decimals$}");
-    if text.contains('.') {
-        text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
-    }
-    if text == "-0" {
-        text.remove(0);
-    }
-    text
-}
-
-fn ending(text: &str) -> &'static str {
-    if text.ends_with("\r\n") {
-        "\r\n"
-    } else if text.ends_with('\n') {
-        "\n"
-    } else {
-        ""
-    }
-}
-
-/// A new motion line.
-#[derive(Clone, Copy)]
-struct MotionLine {
-    /// The sweep of an arc is that of this line.
-    motion: Motion,
-    from: Axes,
-    to: Axes,
-    /// Axes to write even if they do not change.
-    stated: [bool; 4],
-    /// mm/min, or degrees/min when only A moves.
-    feed: Option<f64>,
-}
-
-impl MotionLine {
-    fn rapid(from: Axes, to: Axes, stated: [bool; 4]) -> Self {
-        MotionLine {
-            motion: Motion::Rapid,
-            from,
-            to,
-            stated,
-            feed: None,
-        }
-    }
-}
-
-// ---------------------------------------------------------------- writing
 
 struct Writer<'a> {
     program: &'a Program,
@@ -256,28 +121,16 @@ impl<'a> Writer<'a> {
             let mode = line.state_after.motion;
             // The line relies on a G2 or G3 that was not restored.
             if let Some(code) = mode.filter(|_| !m.states_motion && self.modes.motion != mode) {
-                text = Cow::Owned(self.with_code(line, code)?);
+                let Some(restored) = with_code(&line.text, code, self.machine) else {
+                    return self.too_long(line.id);
+                };
+                text = Cow::Owned(restored);
             }
         }
         self.modes.read(&text, self.machine.dialect.rapid_has_own_feed);
         self.out.push_str(&text);
         self.follow_ending(line);
         Ok(())
-    }
-
-    fn with_code(&self, line: &Line, code: u8) -> Result<String> {
-        let (before, after) = line.text.split_at(code_position(&line.text));
-        let length = line.text.trim_end_matches(['\r', '\n']).len();
-        let code = format!("G{code}");
-        let limit = self.machine.dialect.max_line_length;
-        let fits = |added: usize| limit.map_or(true, |limit| length + added <= limit);
-        if fits(code.len() + 1) {
-            Ok(format!("{before}{code} {after}"))
-        } else if fits(code.len()) {
-            Ok(format!("{before}{code}{after}"))
-        } else {
-            self.too_long(line.id)
-        }
     }
 
     // ------------------------------------------------------------ edits
@@ -406,8 +259,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    // ------------------------------------------------------------ new lines
-
     /// A feed rate as written.
     fn number(&self, value: f64) -> String {
         number(value, usize::from(self.machine.decimals))
@@ -417,81 +268,9 @@ impl<'a> Writer<'a> {
         self.program.lines[self.source as usize].state_after.shift
     }
 
-    /// The G code and the words of a move, without F. No words if it has
-    /// nothing to say.
-    fn motion_words(&self, line: &MotionLine, decimals: usize) -> (u8, Vec<String>) {
-        let mut code = match line.motion {
-            Motion::Rapid => 0,
-            Motion::Linear => 1,
-            Motion::Arc { sweep, .. } if sweep > 0.0 => 3,
-            Motion::Arc { .. } => 2,
-        };
-        let mut axes = Vec::new();
-        for k in 0..4 {
-            let word = |position: f64| number(position - self.shift()[k], decimals);
-            let text = word(line.to[k]);
-            if line.stated[k] || text != word(line.from[k]) {
-                axes.push((k, text));
-            }
-        }
-        let mut offsets = Vec::new();
-        if let Motion::Arc {
-            plane,
-            center,
-            sweep,
-        } = line.motion
-        {
-            let [u, v, _] = plane_axes(plane);
-            let plane = [u, v];
-            // In the order I, J, K.
-            let mut by_letter = plane;
-            by_letter.sort_unstable();
-            for k in by_letter {
-                let text = number(center[k] - line.from[k], decimals);
-                offsets.push(format!("{}{text}", char::from(OFFSET_LETTERS[k])));
-            }
-            // Ends closer than the controller resolves would read as one.
-            let [u, v] = plane.map(|k| line.to[k] - line.from[k]);
-            if u.hypot(v) < 10.0_f64.powi(-i32::from(self.machine.decimals)) {
-                if sweep.abs() < 180.0 {
-                    // It would be read as a full circle.
-                    code = 1;
-                    offsets.clear();
-                } else {
-                    // Ends told apart might read as hardly any turn.
-                    axes.retain(|word| !plane.contains(&word.0));
-                }
-            }
-        }
-        if axes.is_empty() && offsets.is_empty() {
-            return (code, offsets);
-        }
-
-        let mut words = Vec::new();
-        if let Motion::Arc { plane, .. } = line.motion {
-            if code > 1 && plane != self.modes.plane {
-                words.push(plane_code(plane).to_string());
-            }
-        }
-        words.push(format!("G{code}"));
-        for (k, text) in axes {
-            words.push(format!("{}{text}", char::from(AXIS_LETTERS[k])));
-        }
-        words.append(&mut offsets);
-        (code, words)
-    }
-
     /// Writes a move, unless it has no word to say. False if not written.
     fn motion_line(&mut self, line: MotionLine) -> Result<bool> {
-        // A line that does not fit gets fewer digits, down to the machine's.
-        let mut decimals = COORDINATE_DECIMALS;
-        let (code, words) = loop {
-            let (code, words) = self.motion_words(&line, decimals);
-            if self.fitted(&words).is_some() || decimals <= usize::from(self.machine.decimals) {
-                break (code, words);
-            }
-            decimals -= 1;
-        };
+        let (code, words) = line.words(self.machine, self.shift(), self.modes.plane);
         if words.is_empty() {
             return Ok(false);
         }
@@ -547,17 +326,8 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// The words joined into a line within the limit, without spaces if needed.
-    fn fitted(&self, words: &[String]) -> Option<String> {
-        let limit = self.machine.dialect.max_line_length;
-        let fits = |line: &String| limit.map_or(true, |limit| line.len() <= limit);
-        Some(words.join(" "))
-            .filter(fits)
-            .or_else(|| Some(words.concat()).filter(fits))
-    }
-
     fn push_words(&mut self, words: &[String]) -> Result<()> {
-        match self.fitted(words) {
+        match fitted(words, self.machine) {
             Some(line) => {
                 self.out.push_str(&line);
                 self.out.push_str(self.newline);
@@ -571,7 +341,7 @@ impl<'a> Writer<'a> {
     fn push_with_feed(&mut self, mut words: Vec<String>, feed: Option<String>) -> Result<()> {
         if let Some(feed) = feed {
             words.push(feed);
-            if self.fitted(&words).is_none() {
+            if fitted(&words, self.machine).is_none() {
                 let feed = words.split_off(words.len() - 1);
                 self.push_words(&feed)?;
             }
@@ -621,18 +391,10 @@ impl<'a> Writer<'a> {
         }
         if words.is_empty() {
             Ok(())
-        } else if self.fitted(&words).is_some() {
+        } else if fitted(&words, self.machine).is_some() {
             self.push_words(&words)
         } else {
             words.into_iter().try_for_each(|word| self.push_words(&[word]))
         }
-    }
-}
-
-fn plane_code(plane: Plane) -> &'static str {
-    match plane {
-        Plane::XY => "G17",
-        Plane::ZX => "G18",
-        Plane::YZ => "G19",
     }
 }

@@ -1,0 +1,65 @@
+//! Whether an edit plan can be applied to its program at all.
+
+use crate::gcode::{Motion, Move, Program};
+use crate::geom::{Error, LineId, Result};
+use crate::machine::Machine;
+use crate::optimize::{check_mm, rapid_keeps_to_path, Cursor, Plan, Replacement};
+
+pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
+    check_mm(program)?;
+    let mut done: Option<Cursor> = None;
+    for edit in &plan.edits {
+        let (from, to) = (edit.from, edit.to);
+        let (Some(first), Some(last)) = (cursor_move(program, from), cursor_move(program, to))
+        else {
+            return Err(Error::new("an edit names a position that does not exist"));
+        };
+        let line = first.line;
+        if !is_before(from, to) {
+            return Err(Error::at(line, "an edit does not end after it starts"));
+        }
+        if done.is_some_and(|done| is_before(from, done)) {
+            return Err(Error::at(line, "edits overlap or are out of order"));
+        }
+        done = Some(to);
+        check_lines(program, first.line, last.line)?;
+        match edit.replacement {
+            Replacement::Rapid => {
+                if first.id != last.id || matches!(first.motion, Motion::Arc { .. }) {
+                    return Err(Error::at(line, "only part of one straight move can become a G0"));
+                }
+                if !rapid_keeps_to_path(machine, &first.at(from.t), &first.at(to.t)) {
+                    return Err(Error::at(line, "the G0 of this machine does not keep to the path"));
+                }
+            }
+            Replacement::Relink {
+                clear_z,
+                plunge_from_z,
+                plunge_feed,
+            } => {
+                let usable = clear_z.is_finite() && plunge_from_z.is_finite();
+                if !(usable && plunge_feed.is_finite() && plunge_feed > 0.0) {
+                    return Err(Error::at(line, "a relink has an unusable height or feed"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn cursor_move(program: &Program, cursor: Cursor) -> Option<&Move> {
+    let inside = (0.0..=1.0).contains(&cursor.t);
+    program.moves.get(cursor.move_id as usize).filter(|_| inside)
+}
+
+fn is_before(a: Cursor, b: Cursor) -> bool {
+    a.move_id < b.move_id || (a.move_id == b.move_id && a.t < b.t)
+}
+
+fn check_lines(program: &Program, first: LineId, last: LineId) -> Result<()> {
+    let lines = &program.lines[first as usize..=last as usize];
+    match lines.iter().find(|line| line.content.is_blocking()) {
+        Some(line) => Err(Error::at(line.id, "an edit covers a line that must be kept")),
+        None => Ok(()),
+    }
+}

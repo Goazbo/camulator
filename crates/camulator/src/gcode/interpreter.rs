@@ -1,0 +1,343 @@
+//! Runs the lines of a file in order, as the controller would, and records them.
+
+use super::arc;
+use super::block::{without_bom, Block, DropTurns, LineResult, G92};
+use super::{
+    ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program, Warning, SAME,
+};
+use crate::geom::{Axes, Error, LineId, MoveId, Result};
+
+/// Interprets the whole text, from the machine at `start`.
+pub(super) fn run(
+    text: &str,
+    start: Axes,
+    drop_turns: Option<DropTurns>,
+    rapid_has_own_feed: bool,
+) -> Result<Program> {
+    let mentioned = mentioned_axes(text, drop_turns.as_ref());
+    let mut interpreter = Interpreter::new(start, mentioned, drop_turns, rapid_has_own_feed);
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        interpreter.run_line(index as LineId, line)?;
+    }
+    Ok(interpreter.program)
+}
+
+struct Interpreter {
+    state: ControllerState,
+    mentioned: [bool; 4],
+    /// Axes stated in G90 since the machine last may have moved by itself.
+    certain: [bool; 4],
+    drop_turns: Option<DropTurns>,
+    /// See Dialect.
+    rapid_has_own_feed: bool,
+    ended: bool,
+    program: Program,
+}
+
+impl Interpreter {
+    fn new(
+        start: Axes,
+        mentioned: [bool; 4],
+        drop_turns: Option<DropTurns>,
+        rapid_has_own_feed: bool,
+    ) -> Self {
+        Interpreter {
+            state: ControllerState {
+                motion: None,
+                plane: Plane::XY,
+                absolute: true,
+                inches: false,
+                feed: None,
+                written_feed: None,
+                selected_tool: 0,
+                loaded_tool: 0,
+                position: start.map(Some),
+                shift: [0.0; 4],
+            },
+            mentioned,
+            certain: [false; 4],
+            drop_turns,
+            rapid_has_own_feed,
+            ended: false,
+            program: Program {
+                lines: Vec::new(),
+                moves: Vec::new(),
+                warnings: Vec::new(),
+            },
+        }
+    }
+
+    fn run_line(&mut self, id: LineId, text: &str) -> Result<()> {
+        let content = if self.ended {
+            LineContent::Barrier
+        } else {
+            let code = if id == 0 { without_bom(text) } else { text };
+            self.interpret(id, code).map_err(|message| Error::at(id, message))?
+        };
+        self.program.lines.push(Line {
+            id,
+            text: text.to_owned(),
+            content,
+            state_after: self.state.clone(),
+        });
+        Ok(())
+    }
+
+    fn interpret(&mut self, id: LineId, code: &str) -> LineResult<LineContent> {
+        let dropped = self.drop_turns.as_ref().and_then(|d| d.matches(code));
+        if let Some(unclosed_comment) = dropped {
+            if unclosed_comment {
+                self.warn(id, "unclosed comment".into());
+            }
+            self.drop_whole_turns();
+            return Ok(LineContent::Barrier);
+        }
+        let block = Block::read(code)?;
+        self.check_unknown_codes(id, &block)?;
+        if block.unclosed_comment {
+            self.warn(id, "unclosed comment".into());
+        }
+        self.apply_modes(&block);
+        self.ended = block.ends_program;
+        self.check_machine_move(&block)?;
+        if let Some(g92) = block.g92 {
+            self.apply_g92(g92, &block)?;
+        }
+
+        let arc_mode = matches!(self.state.motion, Some(2 | 3));
+        let moves = block.axes_are_targets()
+            && (block.has_axes() || (arc_mode && block.has_center()));
+        if block.home {
+            self.forget_position(&block);
+        }
+        if block.change_tool || block.home {
+            self.certain = [false; 4];
+        }
+        let move_id = if moves {
+            self.run_motion(id, &block)?
+        } else {
+            None
+        };
+
+        if moves && self.state.absolute {
+            for (certain, word) in self.certain.iter_mut().zip(block.axes) {
+                *certain |= word.is_some();
+            }
+        }
+
+        let other = block.other || block.home || (block.has_center() && !(moves && arc_mode));
+        Ok(match move_id {
+            Some(id) => LineContent::Move {
+                id,
+                has_other_commands: other,
+            },
+            // `moves` without an id is a G0 from an unknown position.
+            None if other || moves => LineContent::Barrier,
+            None if block.sets_mode() => LineContent::ModeOnly,
+            None => LineContent::Passive,
+        })
+    }
+
+    fn warn(&mut self, line: LineId, message: String) {
+        self.program.warnings.push(Warning {
+            line: Some(line),
+            message,
+        });
+    }
+
+    fn check_unknown_codes(&mut self, line: LineId, block: &Block) -> LineResult<()> {
+        for &code in &block.unknown_codes {
+            if block.has_axes() {
+                return Err(format!("unknown code G{code} with axis words"));
+            }
+            self.warn(line, format!("unknown code G{code} is kept as it is"));
+        }
+        Ok(())
+    }
+
+    /// Everything on a line that takes effect before its motion.
+    fn apply_modes(&mut self, block: &Block) {
+        let state = &mut self.state;
+        let mut modes = Modes {
+            motion: state.motion,
+            plane: state.plane,
+            absolute: state.absolute,
+            feed: None,
+        };
+        modes.apply(block, self.rapid_has_own_feed);
+        state.motion = modes.motion;
+        state.plane = modes.plane;
+        state.absolute = modes.absolute;
+        state.inches = block.inches.unwrap_or(state.inches);
+        if let Some(feed) = modes.feed {
+            state.written_feed = Some(feed);
+            state.feed = Some(state.mm(feed));
+        }
+        state.selected_tool = block.tool.unwrap_or(state.selected_tool);
+        if block.change_tool {
+            state.loaded_tool = state.selected_tool;
+        }
+    }
+
+    /// The effect of G28, G30 and G53.
+    fn forget_position(&mut self, block: &Block) {
+        let all = !block.has_axes();
+        for axis in 0..4 {
+            if self.mentioned[axis] && (all || block.axes[axis].is_some()) {
+                self.state.position[axis] = None;
+            }
+        }
+    }
+
+    /// A G53 move that cuts would not be simulated.
+    fn check_machine_move(&self, block: &Block) -> LineResult<()> {
+        let cutting = matches!(self.state.motion, Some(1..=3));
+        let explicit = matches!(block.motion, Some(1..=3));
+        if block.machine_coords && (explicit || (cutting && block.has_axes())) {
+            return Err("G53 with a cutting move is not supported".into());
+        }
+        Ok(())
+    }
+
+    /// Changes what positions are called. Nothing moves.
+    fn apply_g92(&mut self, g92: G92, block: &Block) -> LineResult<()> {
+        match g92 {
+            G92::Set => {
+                for axis in 0..4 {
+                    let Some(written) = block.axes[axis] else {
+                        continue;
+                    };
+                    let Some(position) = self.state.position[axis] else {
+                        return Err("G92 on an unknown position".into());
+                    };
+                    self.state.shift[axis] = position - self.value(axis, written);
+                }
+            }
+            G92::Clear => self.state.shift = [0.0; 4],
+        }
+        Ok(())
+    }
+
+    /// Where the program sees A beyond one turn, only the shift changes,
+    /// leaving the remainder. An unknown A is left alone.
+    fn drop_whole_turns(&mut self) {
+        let Some(position) = self.state.position[3] else {
+            return;
+        };
+        let seen = position - self.state.shift[3];
+        if seen.abs() > 360.0 {
+            self.state.shift[3] = position - seen % 360.0;
+        }
+    }
+
+    /// A written axis word in mm or degrees. Rotary words are degrees in
+    /// either unit.
+    fn value(&self, axis: usize, written: f64) -> f64 {
+        if axis < 3 {
+            self.state.mm(written)
+        } else {
+            written
+        }
+    }
+
+    fn target(&self, block: &Block) -> [Option<f64>; 4] {
+        std::array::from_fn(|axis| {
+            let now = self.state.position[axis];
+            let Some(written) = block.axes[axis] else {
+                return now;
+            };
+            let value = self.value(axis, written);
+            if self.state.absolute {
+                Some(value + self.state.shift[axis])
+            } else {
+                now.map(|p| p + value)
+            }
+        })
+    }
+
+    /// Returns None for a G0 that starts from an unknown position.
+    fn run_motion(&mut self, line: LineId, block: &Block) -> LineResult<Option<MoveId>> {
+        let Some(mode) = self.state.motion else {
+            return Err("axis words without G0, G1, G2 or G3".into());
+        };
+        let target = self.target(block);
+        let (Some(start), Some(end)) = (known(self.state.position), known(target)) else {
+            if mode != 0 {
+                return Err("cutting move from an unknown position".into());
+            }
+            self.state.position = target;
+            return Ok(None);
+        };
+        let motion = match mode {
+            0 => Motion::Rapid,
+            1 => Motion::Linear,
+            _ => arc::motion(block, &self.state, mode == 3, &start, &end)?,
+        };
+        let feed = match motion {
+            Motion::Rapid => None,
+            _ => Some(self.move_feed(motion, &start, &end)?),
+        };
+        let id = self.program.moves.len() as MoveId;
+        self.program.moves.push(Move {
+            id,
+            line,
+            motion,
+            start,
+            end,
+            feed,
+            tool: self.state.loaded_tool,
+            stated: block.axes.map(|word| self.state.absolute && word.is_some()),
+            certain: self.certain,
+            states_motion: block.motion.is_some(),
+        });
+        self.state.position = target;
+        Ok(Some(id))
+    }
+
+    fn move_feed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
+        // Unit conversions leave a restated position a hair off.
+        let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
+        let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && goes(3);
+        let feed = if only_rotary {
+            self.state.written_feed
+        } else {
+            self.state.feed
+        };
+        match feed {
+            Some(feed) if feed > 0.0 => Ok(feed),
+            _ => Err("feed move without a feed rate".into()),
+        }
+    }
+}
+
+/// The axes that some G0-G3 line names. Only these can become unknown.
+fn mentioned_axes(text: &str, drop_turns: Option<&DropTurns>) -> [bool; 4] {
+    let mut mentioned = [false; 4];
+    for line in text.split_inclusive('\n') {
+        // A line that cannot be read is reported by the main pass.
+        let line = without_bom(line);
+        if drop_turns.is_some_and(|d| d.matches(line).is_some()) {
+            continue;
+        }
+        let Ok(block) = Block::read(line) else {
+            continue;
+        };
+        if block.axes_are_targets() {
+            for (seen, word) in mentioned.iter_mut().zip(block.axes) {
+                *seen |= word.is_some();
+            }
+        }
+        if block.ends_program {
+            break;
+        }
+    }
+    mentioned
+}
+
+fn known(position: [Option<f64>; 4]) -> Option<Axes> {
+    let mut axes = [0.0; 4];
+    for (axis, value) in axes.iter_mut().zip(position) {
+        *axis = value?;
+    }
+    Some(axes)
+}
