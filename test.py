@@ -36,6 +36,11 @@ MEMORY = 6 << 30
 EXTERNAL = ["reference", "e2e"]
 
 
+def module_files(module):
+    """The files of a module, its submodules included."""
+    return [CRATE / f"src/{module}.rs", *(CRATE / f"src/{module}").rglob("*.rs")]
+
+
 def used_modules(module):
     """The module, what its test uses, and everything those use in turn."""
     found, todo = set(), [module]
@@ -44,10 +49,10 @@ def used_modules(module):
         todo += re.findall(r"\bcamulator::(\w+)", test.read_text())
     while todo:
         name = todo.pop()
-        source = CRATE / f"src/{name}.rs"
-        if name not in found and source.exists():
+        if name not in found and (CRATE / f"src/{name}.rs").exists():
             found.add(name)
-            todo += re.findall(r"\bcrate::(\w+)", source.read_text())
+            for source in module_files(name):
+                todo += re.findall(r"\bcrate::(\w+)", source.read_text())
     return found
 
 
@@ -57,14 +62,14 @@ def inputs(target):
         reference = (CRATE / "tests/reference").rglob("*")
         return data + [p for p in reference if p.is_file() and "__pycache__" not in p.parts]
     if target == "e2e":
-        sources = [p for p in (ROOT / "crates").rglob("src/*.rs")]
+        sources = [p for p in (ROOT / "crates").rglob("src/**/*.rs")]
         return inputs("reference") + sources + list((ROOT / "machines").glob("*.json"))
     if target == "server":
         sources = [p for p in (ROOT / "crates").rglob("*.rs") if "target" not in p.parts]
         builds = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", *(ROOT / "crates").glob("*/Cargo.toml")]
         return sources + builds + [p for p in (ROOT / "web").iterdir() if p.is_file()]
     test = CRATE / f"tests/{target}.rs"
-    files = [CRATE / f"src/{m}.rs" for m in used_modules(target)]
+    files = [p for m in used_modules(target) for p in module_files(m)]
     files += [test, CRATE / "src/lib.rs", CRATE / "Cargo.toml", ROOT / "Cargo.toml",
               ROOT / "Cargo.lock"]
     text = test.read_text()
