@@ -1895,8 +1895,6 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
                 line: m.line,
                 t0,
                 t1,
-                start: m.at(t0),
-                end: m.at(t1),
                 path: Cut::Straight {
                     start: pose,
                     end: pose,

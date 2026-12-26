@@ -82,13 +82,6 @@ fn assert_close(got: f64, expected: f64, tolerance: f64) {
     assert!((got - expected).abs() <= tolerance, "got {got}, expected {expected}");
 }
 
-#[track_caller]
-fn assert_axes(got: Axes, expected: Axes) {
-    for i in 0..4 {
-        assert!((got[i] - expected[i]).abs() < EPS, "got {got:?}, expected {expected:?}");
-    }
-}
-
 fn distance(a: Vec3, b: Vec3) -> f64 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
@@ -97,6 +90,15 @@ fn distance(a: Vec3, b: Vec3) -> f64 {
 fn assert_pose(got: Pose, expected: Pose) {
     assert!(distance(got.tip, expected.tip) < EPS, "got {got:?}, expected {expected:?}");
     assert!(distance(got.axis, expected.axis) < EPS, "got {got:?}, expected {expected:?}");
+}
+
+/// The poses a known path starts and ends with.
+fn ends(path: Path) -> [Pose; 2] {
+    match path {
+        Path::Straight { start, end } => [start, end],
+        Path::Curved(poses) => [poses[0], poses[4]],
+        Path::Unknown => panic!("an unknown path has no ends"),
+    }
 }
 
 /// The exact pose at a fraction `u` of a segment.
@@ -174,7 +176,7 @@ fn segments_of_a_move_join_exactly() {
     for (_, of_move) in by_move(&program, &segments) {
         for pair in of_move.windows(2) {
             assert_eq!(pair[0].t1, pair[1].t0);
-            assert_eq!(pair[0].end, pair[1].start);
+            assert_eq!(ends(pair[0].path)[1], ends(pair[1].path)[0]);
         }
     }
 }
@@ -187,8 +189,9 @@ fn segments_start_and_end_at_the_ends_of_their_move() {
     for (i, of_move) in moves {
         let (first, last) = (of_move[0], of_move[of_move.len() - 1]);
         assert_eq!((first.t0, last.t1), (0.0, 1.0));
-        assert_axes(first.start, program.moves[i].start);
-        assert_axes(last.end, program.moves[i].end);
+        let pose = |at| machine().pose(&stock(), &at);
+        assert_pose(ends(first.path)[0], pose(program.moves[i].start));
+        assert_pose(ends(last.path)[1], pose(program.moves[i].end));
     }
 }
 
@@ -207,8 +210,9 @@ fn segment_ends_are_the_move_at_t0_and_t1() {
     let (program, segments) = run(MIXED, START, 1.0);
     for (i, of_move) in by_move(&program, &segments) {
         for segment in of_move {
-            assert_axes(segment.start, program.moves[i].at(segment.t0));
-            assert_axes(segment.end, program.moves[i].at(segment.t1));
+            let pose = |t| machine().pose(&stock(), &program.moves[i].at(t));
+            assert_pose(ends(segment.path)[0], pose(segment.t0));
+            assert_pose(ends(segment.path)[1], pose(segment.t1));
         }
     }
 }
@@ -526,9 +530,10 @@ fn minutes_of_an_arc_within_the_limits_are_length_over_feed() {
 #[test]
 fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
     // A full circle ends where it starts, so only the segments show the limit.
-    let (_, segments) = run("G2 X0 Y0 I10 J0 F100000\n", START, 1.0);
+    let (program, segments) = run("G2 X0 Y0 I10 J0 F100000\n", START, 1.0);
     for s in &segments {
-        let slowest = (s.end[0] - s.start[0]).abs().max((s.end[1] - s.start[1]).abs()) / 1000.0;
+        let [start, end] = [s.t0, s.t1].map(|t| program.moves[0].at(t));
+        let slowest = (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) / 1000.0;
         assert_close(s.minutes, slowest, EPS);
     }
     // The integral of max(|cos|, |sin|) around the circle is 4 sqrt 2.

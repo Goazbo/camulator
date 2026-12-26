@@ -303,8 +303,6 @@ pub struct Segment {
     /// The part of the move it covers, 0..1.
     pub t0: f64,
     pub t1: f64,
-    pub start: Axes,
-    pub end: Axes,
     pub path: Path,
     pub rapid: bool,
     pub tool: u32,

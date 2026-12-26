@@ -23,8 +23,6 @@ pub struct Segment {
     /// The part of the move it covers, 0..1.
     pub t0: f64,
     pub t1: f64,
-    pub start: Axes,
-    pub end: Axes,
     pub path: Path,
     pub rapid: bool,
     pub tool: u32,
@@ -175,23 +173,21 @@ impl Splitter<'_> {
         // Without rotation the tip moves evenly between these two.
         let last = if straight { self.pose(&mv.end) } else { first };
         let known = comes_from_known_place(mv);
-        let mut start = mv.start;
         let mut from = first;
         for k in 0..count {
             let (t0, t1) = (f64::from(k) / n, f64::from(k + 1) / n);
             let mut minutes = share;
-            let (end, to, path, length) = if straight {
-                let end = axes_at(mv, t1);
+            let (to, path, length) = if straight {
                 let to = if k + 1 == count {
                     last
                 } else {
                     Pose { tip: blend([first.tip, last.tip], [1.0 - t1, t1]), axis: first.axis }
                 };
-                (end, to, Path::Straight { start: from, end: to }, path_mm / n)
+                (to, Path::Straight { start: from, end: to }, path_mm / n)
             } else {
                 let quarter = |j: u32| (f64::from(k) * 4.0 + f64::from(j)) / (n * 4.0);
                 let axes = [
-                    start,
+                    axes_at(mv, t0),
                     axes_at(mv, quarter(1)),
                     axes_at(mv, quarter(2)),
                     axes_at(mv, quarter(3)),
@@ -223,7 +219,7 @@ impl Splitter<'_> {
                     let limit = self.machine.duration(&[0.0; 4], &moved, 0.0, None);
                     minutes = minutes.max(limit);
                 }
-                (axes[4], poses[4], Path::Curved(poses), tip.max(surface))
+                (poses[4], Path::Curved(poses), tip.max(surface))
             };
             let path = if known {
                 path
@@ -240,15 +236,12 @@ impl Splitter<'_> {
                 line: mv.line,
                 t0,
                 t1,
-                start,
-                end,
                 path,
                 rapid: mv.motion == Motion::Rapid,
                 tool: mv.tool,
                 length,
                 minutes,
             });
-            start = end;
             from = to;
         }
     }

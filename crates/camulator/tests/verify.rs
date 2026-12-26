@@ -33,8 +33,6 @@ fn feed(line: LineId) -> Segment {
         line,
         t0: 0.0,
         t1: 1.0,
-        start: [0.0; 4],
-        end: [1.0, 0.0, 0.0, 0.0],
         path: Path::Straight { start: pose(0.0), end: pose(1.0) },
         rapid: false,
         tool: 1,

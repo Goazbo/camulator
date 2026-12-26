@@ -123,8 +123,6 @@ fn analysed(program: &Program, classes: &[&str]) -> (Vec<Segment>, Analysis) {
                 line: m.line,
                 t0,
                 t1,
-                start: m.at(t0),
-                end: m.at(t1),
                 path: Path::Straight {
                     start: pose,
                     end: pose,

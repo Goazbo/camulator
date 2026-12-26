@@ -41,8 +41,6 @@ fn segment(id: SegmentId, tool: u32, from: Vec3, to: Vec3) -> Segment {
         line: id + 10,
         t0: 0.0,
         t1: 1.0,
-        start: [0.0; 4],
-        end: [0.0; 4],
         path: Path::Straight { start: pose(from), end: pose(to) },
         rapid: false,
         tool,

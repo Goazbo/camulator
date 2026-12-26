@@ -64,8 +64,6 @@ fn segment(id: SegmentId, path: Path, length: f64) -> Segment {
         line: 0,
         t0: 0.0,
         t1: 1.0,
-        start: [0.0; 4],
-        end: [0.0; 4],
         path,
         rapid: false,
         tool: 1,
