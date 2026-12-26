@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use crate::gcode::{ControllerState, Line, LineContent, Motion, Move, Plane, Program};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
-use crate::optimize::{check_mm, Cursor, Edit, Plan, Replacement};
+use crate::optimize::{check_mm, is_one_axis, Cursor, Edit, Plan, Replacement};
 
 /// An empty plan returns the input byte for byte. Otherwise the program must be
 /// in mm. Coordinates are written with the G92 shift that applies at that line.
@@ -21,10 +21,11 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
     let mut next = 0;
     let mut edits = plan.edits.as_slice();
     while !edits.is_empty() {
-        // Edits that share a line are written together.
+        // Edits on the same or consecutive lines are written together, so that
+        // modes are restored once, after the last.
         let line_of = |c: Cursor| program.moves[c.move_id as usize].line as usize;
         let mut count = 1;
-        while count < edits.len() && line_of(edits[count].from) <= line_of(edits[count - 1].to) {
+        while count < edits.len() && line_of(edits[count].from) <= line_of(edits[count - 1].to) + 1 {
             count += 1;
         }
         let (group, rest) = edits.split_at(count);
@@ -34,7 +35,12 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
             writer.keep(line)?;
         }
         writer.replace(group)?;
-        writer.restore(&program.lines[last].state_after)?;
+        // A next line with its own G code needs no motion mode from here.
+        let states_motion = program.lines.get(last + 1).is_some_and(|line| {
+            matches!(line.content, LineContent::Move { id, .. }
+                if program.moves[id as usize].states_motion)
+        });
+        writer.restore(&program.lines[last].state_after, states_motion)?;
         next = last + 1;
         edits = rest;
     }
@@ -84,7 +90,7 @@ fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
                 if first.id != last.id || matches!(first.motion, Motion::Arc { .. }) {
                     return error(line, "only part of one straight move can become a G0");
                 }
-                if !machine.rapid_is_straight {
+                if !(machine.rapid_is_straight || is_one_axis(&first.at(from.t), &first.at(to.t))) {
                     return error(line, "the G0 of this machine does not keep to the path");
                 }
             }
@@ -366,21 +372,24 @@ impl<'a> Writer<'a> {
 
     // ------------------------------------------------------------ edits
 
-    /// Writes the lines of a group of edits that share lines.
+    /// Writes the lines of a group of edits with no line between them.
     fn replace(&mut self, group: &[Edit]) -> Result<()> {
         let program = self.program;
         let mut done: Option<Cursor> = None;
         for edit in group {
             let first = &program.moves[edit.from.move_id as usize];
             let last = &program.moves[edit.to.move_id as usize];
+            if let Some(end) = done.filter(|c| c.move_id != first.id && c.t < 1.0) {
+                self.piece(&program.moves[end.move_id as usize], end.t, 1.0)?;
+            }
             let kept_from = done.filter(|c| c.move_id == first.id).map_or(0.0, |c| c.t);
             if edit.from.t > kept_from {
                 self.piece(first, kept_from, edit.from.t)?;
             }
             self.replacement(edit, first, last)?;
-            self.end_wrap()?;
             for line in &program.lines[first.line as usize..=last.line as usize] {
                 if !matches!(line.content, LineContent::Move { .. }) {
+                    self.end_wrap()?;
                     self.keep(line)?;
                 }
             }
@@ -679,9 +688,9 @@ impl<'a> Writer<'a> {
 
     /// Sets what the replaced lines had set. G2 and G3 are left to the next line
     /// that relies on them.
-    fn restore(&mut self, target: &ControllerState) -> Result<()> {
+    fn restore(&mut self, target: &ControllerState, states_motion: bool) -> Result<()> {
         let mut words = Vec::new();
-        if let Some(code @ (0 | 1)) = target.motion {
+        if let Some(code @ (0 | 1)) = target.motion.filter(|_| !states_motion) {
             if self.modes.motion != target.motion {
                 words.push(format!("G{code}"));
                 self.modes.motion = target.motion;

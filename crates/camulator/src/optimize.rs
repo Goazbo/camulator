@@ -32,7 +32,8 @@ pub struct Cursor {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Replacement {
-    /// The same path, as G0. Within one straight move.
+    /// The same path, as G0. Within one straight move; on a machine whose G0 is
+    /// not straight, only one axis may change in it.
     Rapid,
     /// Retract to clear_z, travel, go down.
     Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64 },
@@ -91,7 +92,7 @@ pub fn plan(
             continue;
         }
         let end = planner.run_end(at);
-        edits.extend(planner.edit(at, planner.lead_in(at, end))?);
+        edits.extend(planner.edits(at, planner.lead_in(at, end))?);
         at = end;
     }
     Ok(Plan { edits })
@@ -146,6 +147,12 @@ pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate> {
 /// Positions and lengths closer than this differ only by rounding.
 const SAME: f64 = 1e-9;
 
+/// Does at most one of X Y Z A change? Then a G0 keeps to the path on any
+/// machine.
+pub(crate) fn is_one_axis(from: &Axes, to: &Axes) -> bool {
+    (0..4).filter(|&k| (to[k] - from[k]).abs() > SAME).count() <= 1
+}
+
 struct Planner<'a> {
     program: &'a Program,
     segments: &'a [Segment],
@@ -190,57 +197,79 @@ impl Planner<'_> {
         end
     }
 
-    /// What to do with the run of segments `from..end`, if anything.
-    fn edit(&self, from: usize, end: usize) -> Result<Option<Edit>> {
+    /// The edits for the run of segments `from..end`: G0 in place or one
+    /// relink, whichever leaves the run shorter. None if neither saves time.
+    fn edits(&self, from: usize, end: usize) -> Result<Vec<Edit>> {
         let run = &self.segments[from..end];
-        let (Some(first), Some(last)) = (run.first(), run.last()) else {
-            return Ok(None);
-        };
         let feed_travel: f64 = run.iter().filter(|s| !s.rapid).map(|s| s.length).sum();
-        if feed_travel + SAME < self.settings.min_air_run {
-            return Ok(None);
+        if run.is_empty() || feed_travel + SAME < self.settings.min_air_run {
+            return Ok(Vec::new());
         }
-        let from = Cursor {
-            move_id: first.move_id,
-            t: first.t0,
-        };
-        let to = Cursor {
-            move_id: last.move_id,
-            t: last.t1,
-        };
-        let moves = self
-            .program
-            .moves
-            .get(from.move_id as usize..=to.move_id as usize);
-        let Some(moves @ [start, ..]) = moves else {
-            return fail("a segment names a move that does not exist");
-        };
-        let straight = moves.len() == 1 && start.motion == Motion::Linear;
-        let rapid = straight && self.machine.rapid_is_straight;
-        if !is_certain(moves, !rapid) {
-            return Ok(None);
-        }
-        let replacement = if rapid {
-            Replacement::Rapid
-        } else {
-            let before = run.iter().map(|s| s.minutes).sum();
-            let (start, end) = (start.at(from.t), moves[moves.len() - 1].at(to.t));
-            match self.relink(start, end, last.rapid, before) {
-                Some(relink) => relink,
-                None => return Ok(None),
-            }
-        };
-        Ok(Some(Edit {
-            from,
-            to,
-            replacement,
-        }))
+        let before: f64 = run.iter().map(|s| s.minutes).sum();
+        let (in_place, saved) = self.in_place(run)?;
+        Ok(match self.relink(run, before)? {
+            Some((relink, minutes)) if minutes + SAME < before - saved => vec![relink],
+            _ => in_place,
+        })
     }
 
-    /// None if it would not take less than `before`, in minutes.
-    fn relink(&self, start: Axes, end: Axes, ends_with_g0: bool, before: f64) -> Option<Replacement> {
+    fn moves(&self, first: MoveId, last: MoveId) -> Result<&[Move]> {
+        match self.program.moves.get(first as usize..=last as usize) {
+            Some(moves) if !moves.is_empty() => Ok(moves),
+            _ => fail("a segment names a move that does not exist"),
+        }
+    }
+
+    /// G0 along the path, for each feed move of the run where that is possible
+    /// and faster. Also the minutes this saves.
+    fn in_place(&self, run: &[Segment]) -> Result<(Vec<Edit>, f64)> {
+        let (mut edits, mut saved) = (Vec::new(), 0.0);
+        let mut rest = run;
+        while let Some(first) = rest.first() {
+            let count = rest.iter().take_while(|s| s.move_id == first.move_id).count();
+            let (part, after) = rest.split_at(count);
+            rest = after;
+            let moves = self.moves(first.move_id, first.move_id)?;
+            let m = &moves[0];
+            let (t0, t1) = (first.t0, part[count - 1].t1);
+            let (start, end) = (m.at(t0), m.at(t1));
+            let straight = self.machine.rapid_is_straight;
+            // The G0 line also has the axes the replaced line states. If the
+            // machine is not there, they make it a move along several axes.
+            let may_stray = !straight && (0..4).any(|k| m.stated[k] && !m.certain[k]);
+            if m.motion != Motion::Linear
+                || !(straight || is_one_axis(&start, &end))
+                || may_stray
+                || !is_certain(moves, false)
+            {
+                continue;
+            }
+            let minutes: f64 = part.iter().map(|s| s.minutes).sum();
+            let rapid = self.machine.duration(&start, &end, 0.0, None);
+            if rapid + SAME < minutes {
+                saved += minutes - rapid;
+                edits.push(Edit {
+                    from: Cursor { move_id: m.id, t: t0 },
+                    to: Cursor { move_id: m.id, t: t1 },
+                    replacement: Replacement::Rapid,
+                });
+            }
+        }
+        Ok((edits, saved))
+    }
+
+    /// One relink of the whole run, and its minutes. None if it would not take
+    /// less than `before`.
+    fn relink(&self, run: &[Segment], before: f64) -> Result<Option<(Edit, f64)>> {
+        let (first, last) = (&run[0], &run[run.len() - 1]);
+        let moves = self.moves(first.move_id, last.move_id)?;
+        if !is_certain(moves, true) {
+            return Ok(None);
+        }
+        let start = moves[0].at(first.t0);
+        let end = moves[moves.len() - 1].at(last.t1);
         let clear_z = self.clear_z.max(start[2]).max(end[2]);
-        let plunge_from_z = if ends_with_g0 {
+        let plunge_from_z = if last.rapid {
             end[2]
         } else {
             clear_z.min(end[2] + self.settings.plunge_gap)
@@ -256,7 +285,12 @@ impl Planner<'_> {
             + g0(&up, &over)
             + g0(&over, &down)
             + self.machine.duration(&down, &end, plunge, Some(plunge_feed));
-        (after < before).then_some(Replacement::Relink { clear_z, plunge_from_z, plunge_feed })
+        let edit = Edit {
+            from: Cursor { move_id: first.move_id, t: first.t0 },
+            to: Cursor { move_id: last.move_id, t: last.t1 },
+            replacement: Replacement::Relink { clear_z, plunge_from_z, plunge_feed },
+        };
+        Ok((after < before).then_some((edit, after)))
     }
 }
 
