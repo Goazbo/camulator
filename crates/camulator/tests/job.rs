@@ -643,6 +643,29 @@ fn optimizing_the_output_again_saves_nothing_more() {
     }
 }
 
+/// Three rows along X, joined along Y, that run 15 mm past both ends of the box.
+const RASTER: &str = "T1 M6\nG0 X-15 Y-3 Z5\nG0 Z-1\nG1 X35 F300\nG1 Y0\nG1 X-15\nG1 Y3\n\
+    G1 X35\nG0 Z5\n";
+
+#[test]
+fn a_raster_loses_its_air_in_place_although_g0_is_crooked() {
+    let mut job = job(RASTER);
+    job.machine.rapid_is_straight = false;
+    // High, so that lifting over the part is slower than the G0 along the path.
+    job.optimize.clearance = 20.0;
+    let (before, optimized) = optimize(&job);
+    let edits = &optimized.plan.edits;
+    assert!(edits.iter().all(|e| e.replacement == Replacement::Rapid), "{edits:?}");
+    assert_passed(&optimized);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert!(saved_minutes(&optimized) > 0.1, "{}", saved_minutes(&optimized));
+    let gcode = &optimized.gcode;
+    assert!(gcode.contains("G0 Y0\n") && gcode.contains("G0 Y3\n"), "{gcode}");
+    // The only G0 with a Z are the original three.
+    let with_z = gcode.lines().filter(|l| l.starts_with("G0") && l.contains('Z'));
+    assert_eq!(with_z.count(), 3, "{gcode}");
+}
+
 /// A cylinder of diameter 10, zero on its axis. A flat is cut at A0, then the
 /// cutter feeds 3 mm clear of the stock while it turns, and cuts at A180.
 const FOUR_AXIS: &str = "T1 M6\nG0 X5 Y0 Z8 A0\nG1 Z4 F300\nG1 X15 F600\nG0 Z8\n\

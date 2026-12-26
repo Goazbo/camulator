@@ -44,7 +44,8 @@ fn machine() -> Machine {
     }
 }
 
-/// G0 is not straight, so every run is relinked.
+/// G0 is not straight, so only a move along one axis can become a G0 in place:
+/// runs of moves along two or more are relinked.
 fn dogleg() -> Machine {
     Machine {
         rapid_is_straight: false,
@@ -438,8 +439,8 @@ fn comments_blank_and_mode_only_lines_do_not_end_a_run() {
         "G21",
         "G1 F900",
     ] {
-        let program = program(&format!("G1 X10 F600\n{line}\nG1 X20\n"));
-        let actual = plan_on(&program, &[AIR10, AIR10], &machine(), &stock(), &settings());
+        let program = program(&format!("G1 X10 Y1 F600\n{line}\nG1 X20 Y2\n"));
+        let actual = plan_on(&program, &[AIR10, AIR10], &dogleg(), &stock(), &settings());
         let expected = relink((0, 0.0), (1, 1.0), 5.0, 1.0);
         assert!(
             actual.edits.len() == 1 && same_edit(&actual.edits[0], &expected),
@@ -452,7 +453,7 @@ fn comments_blank_and_mode_only_lines_do_not_end_a_run() {
 #[test]
 fn a_zero_length_move_inside_a_run_does_not_end_it() {
     assert_plan(
-        planned("G1 X10 F600\nG1 X10\nG1 X20\n", &[AIR10, "", AIR10]),
+        relinked("G1 X10 Y1 F600\nG1 X10\nG1 X20 Y2\n", &[AIR10, "", AIR10]),
         &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)],
     );
 }
@@ -695,19 +696,19 @@ fn a_rotary_only_move_in_air_becomes_a_rapid() {
 
 #[test]
 fn a_crooked_rapid_means_a_relink_even_within_one_move() {
-    // End X10 Z0: travel at 5, plunge from 0 + 1.
+    // End X10 Y1 Z0: travel at 5, plunge from 0 + 1.
     assert_plan(
-        relinked("G1 X10 F600\n", &[AIR10]),
+        relinked("G1 X10 Y1 F600\n", &[AIR10]),
         &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)],
     );
 }
 
 #[test]
 fn a_relink_that_is_not_faster_is_left_out() {
-    // From X0 to X10 at Z0: up 5 mm and down 4 mm at 1000 mm/min, across 10 mm
+    // From X0 Y0 to X10 Y1 at Z0: up 5 mm and down 4 mm at 1000 mm/min, across 10 mm
     // at 3000, and a plunge of 1 mm at 200.
     let relinked = 9.0 / 1000.0 + 10.0 / 3000.0 + 1.0 / 200.0;
-    let program = program("G1 X10 F600\n");
+    let program = program("G1 X10 Y1 F600\n");
     let (mut segments, analysis) = analysed(&program, &[AIR10]);
     let mut plan_of = |minutes: f64| {
         segments.iter_mut().for_each(|s| s.minutes = minutes / 10.0);
@@ -795,7 +796,7 @@ fn plunge_from_z_is_at_most_clear_z() {
         clearance: 0.5,
         ..settings()
     };
-    let program = program("G1 X10 F600\n");
+    let program = program("G1 X10 Y1 F600\n");
     let actual = plan_on(&program, &[AIR10], &dogleg(), &stock(), &settings);
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), 0.5, 0.5)]);
 }
@@ -805,6 +806,114 @@ fn a_run_that_ends_with_a_g0_plunges_from_its_end() {
     assert_plan(
         planned("G1 X10 F600\nG0 X20 Z-2\n", &[AIR10, AIR10]),
         &[relink((0, 0.0), (1, 1.0), 5.0, -2.0)],
+    );
+}
+
+// ---------------------------------------------------------------- G0 in place
+
+/// Plans on the crooked machine, all air, each move taking these minutes now.
+fn crooked_with_minutes(text: &str, minutes: &[f64]) -> Plan {
+    let program = program(text);
+    let (mut segments, analysis) = analysed(&program, &vec![AIR10; minutes.len()]);
+    for s in &mut segments {
+        s.minutes = minutes[s.move_id as usize] / 10.0;
+    }
+    plan(&program, &segments, &analysis, &dogleg(), &stock(), &settings()).unwrap()
+}
+
+#[test]
+fn moves_along_one_axis_become_g0_in_place_although_g0_is_crooked() {
+    // Three G0 of 10 mm at 3000: 0.01 min. A relink to X0 Y10 lifts 5 mm,
+    // crosses 10 mm, goes down 4 mm and plunges 1 mm: 0.0173 min.
+    assert_plan(
+        relinked("G1 X10 F600\nG1 Y10\nG1 X0\n", &[AIR10, AIR10, AIR10]),
+        &[
+            rapid((0, 0.0), (0, 1.0)),
+            rapid((1, 0.0), (1, 1.0)),
+            rapid((2, 0.0), (2, 1.0)),
+        ],
+    );
+}
+
+#[test]
+fn a_move_that_only_turns_becomes_g0_in_place_too() {
+    assert_plan(
+        relinked("G1 A90 F600\n", &[AIR10]),
+        &[rapid((0, 0.0), (0, 1.0))],
+    );
+}
+
+#[test]
+fn a_relink_that_is_shorter_than_g0_in_place_wins() {
+    // Six rows of 10 mm and five steps of 1 mm: 0.0217 min as G0. A relink
+    // from X0 Y0 to X0 Y5 takes 0.0157.
+    let text = "G1 X10 F600\nG1 Y1\nG1 X0\nG1 Y2\nG1 X10\nG1 Y3\nG1 X0\nG1 Y4\n\
+                G1 X10\nG1 Y5\nG1 X0\n";
+    assert_plan(
+        relinked(text, &[AIR10; 11]),
+        &[relink((0, 0.0), (10, 1.0), 5.0, 1.0)],
+    );
+}
+
+#[test]
+fn a_move_along_two_axes_stays_between_the_g0_in_place() {
+    assert_plan(
+        crooked_with_minutes("G1 X10 F600\nG1 X11 Y1\nG1 Y11\n", &[0.1, 0.001, 0.1]),
+        &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
+    );
+}
+
+#[test]
+fn on_equal_time_the_path_is_kept() {
+    // The relink ends at X11 Y11: 0.014 + 11 / 3000 min. In place: two G0 of
+    // 10 / 3000 and the diagonal, so they are equal when that takes 0.011.
+    let of = |diagonal: f64| {
+        crooked_with_minutes("G1 X10 F600\nG1 X11 Y1\nG1 Y11\n", &[0.1, diagonal, 0.1])
+    };
+    let in_place = [rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))];
+    assert_plan(of(0.011 - 1e-6), &in_place);
+    assert_plan(of(0.011), &in_place);
+    assert_plan(of(0.011 + 1e-6), &[relink((0, 0.0), (2, 1.0), 5.0, 1.0)]);
+}
+
+#[test]
+fn a_part_whose_g0_would_not_be_faster_stays() {
+    // 10 mm as G0 takes 1/300 min.
+    assert_plan(
+        crooked_with_minutes("G1 X10 F600\nG1 Y10\n", &[0.001, 0.1]),
+        &[rapid((1, 0.0), (1, 1.0))],
+    );
+    assert_plan(
+        crooked_with_minutes("G1 X10 F600\nG1 Y10\n", &[0.001, 0.001]),
+        &[],
+    );
+}
+
+#[test]
+fn g0_and_arcs_in_a_run_stay_as_they_are() {
+    for middle in ["G0 X20", "G2 X20 I5"] {
+        let text = format!("G1 X10 F600\n{middle}\nG1 X30\n");
+        assert_plan(
+            crooked_with_minutes(&text, &[0.1, 0.001, 0.1]),
+            &[rapid((0, 0.0), (0, 1.0)), rapid((2, 0.0), (2, 1.0))],
+        );
+    }
+}
+
+#[test]
+fn g0_in_place_stops_at_the_lead_in() {
+    // 7 of 10 segments of the second move are air, 1 mm is given back.
+    assert_plan(
+        relinked("G1 X10 F600\nG1 Y10\n", &[AIR10, "aaaaaaaccc"]),
+        &[rapid((0, 0.0), (0, 1.0)), rapid((1, 0.0), (1, 0.6))],
+    );
+}
+
+#[test]
+fn the_minimum_is_for_the_run_not_for_each_g0_in_place() {
+    assert_plan(
+        relinked("G1 X3 F600\nG1 Y3\n", &[AIR10, AIR10]),
+        &[rapid((0, 0.0), (0, 1.0)), rapid((1, 0.0), (1, 1.0))],
     );
 }
 
@@ -818,7 +927,7 @@ fn max_radius() -> f64 {
 #[test]
 fn with_rotation_the_clearance_is_from_the_largest_radius() {
     // Surface zero is 5 above the axis: radius + clearance - 5 = radius.
-    let program = program("G0 A90\nG1 X10 F600\n");
+    let program = program("G0 A90\nG1 X10 Y1 F600\n");
     let actual = plan_on(&program, &["a", AIR10], &dogleg(), &stock(), &settings());
     assert_plan(actual, &[relink((1, 0.0), (1, 1.0), max_radius(), 1.0)]);
 }
@@ -829,7 +938,7 @@ fn with_rotation_and_a_centerline_zero() {
         z_zero: ZZero::Centerline,
         ..stock()
     };
-    let program = program("G0 A90\nG1 X10 F600\n");
+    let program = program("G0 A90\nG1 X10 Y1 F600\n");
     let actual = plan_on(&program, &["a", AIR10], &dogleg(), &stock, &settings());
     assert_plan(
         actual,
@@ -844,21 +953,21 @@ fn without_rotation_and_a_centerline_zero() {
         ..stock()
     };
     // Surface at Z5, clearance plane at Z10. The run is at Z0.
-    let program = program("G1 X10 F600\n");
+    let program = program("G1 X10 Y1 F600\n");
     let actual = plan_on(&program, &[AIR10], &dogleg(), &stock, &settings());
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), 10.0, 1.0)]);
 }
 
 #[test]
 fn rotation_anywhere_in_the_program_raises_every_clear_z() {
-    let program = program("G1 X10 F600\nM5\nG0 A45\n");
+    let program = program("G1 X10 Y1 F600\nM5\nG0 A45\n");
     let actual = plan_on(&program, &[AIR10, "a"], &dogleg(), &stock(), &settings());
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), max_radius(), 1.0)]);
 }
 
 #[test]
 fn a_start_position_away_from_zero_counts_as_rotation() {
-    let program = program_from("G1 X10 F600\n", [0.0, 0.0, 0.0, 30.0]);
+    let program = program_from("G1 X10 Y1 F600\n", [0.0, 0.0, 0.0, 30.0]);
     let actual = plan_on(&program, &[AIR10], &dogleg(), &stock(), &settings());
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), max_radius(), 1.0)]);
 }
@@ -872,7 +981,7 @@ fn a_3_axis_machine_can_be_relinked() {
         rapid_is_straight: false,
         ..machine()
     };
-    let program = program("G1 X10 F600\n");
+    let program = program("G1 X10 Y1 F600\n");
     let (segments, analysis) = analysed(&program, &[AIR10]);
     let plan = plan(&program, &segments, &analysis, &machine, &stock(), &settings()).unwrap();
     assert_plan(plan, &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)]);
@@ -891,7 +1000,7 @@ const FIELDS: [(&str, Field); 5] = [
 ];
 
 fn plan_with(settings: &OptimizeSettings, classes: &str) -> camulator::geom::Result<Plan> {
-    let program = program("G1 X10 F600\n");
+    let program = program("G1 X10 Y1 F600\n");
     let (segments, analysis) = analysed(&program, &[classes]);
     plan(
         &program,
@@ -968,7 +1077,7 @@ fn a_zero_clearance_and_gap_give_exactly_the_surface() {
 
 #[test]
 fn runs_at_the_very_start_and_the_very_end() {
-    let text = "G1 X10 F600\nG1 X20\nG1 X30\n";
+    let text = "G1 X10 Y1 F600\nG1 X20 Y2\nG1 X30 Y3\n";
     assert_plan(
         relinked(text, &[AIR10, "cccccccccc", AIR10]),
         &[
@@ -981,7 +1090,7 @@ fn runs_at_the_very_start_and_the_very_end() {
 #[test]
 fn air_on_both_sides_of_a_tool_change_is_two_runs() {
     assert_plan(
-        relinked("T1 M6\nG1 X10 F600\nM5\nT2 M6\nM3\nG1 X20\n", &[AIR10, AIR10]),
+        relinked("T1 M6\nG1 X10 Y1 F600\nM5\nT2 M6\nM3\nG1 X20 Y2\n", &[AIR10, AIR10]),
         &[
             relink((0, 0.0), (0, 0.9), 5.0, 1.0),
             relink((1, 0.0), (1, 1.0), 5.0, 1.0),
@@ -1115,7 +1224,9 @@ fn assert_edits(text: &str, rapid_machine: usize, relink_machine: usize) {
 
 #[test]
 fn an_unstated_z_blocks_a_relink_but_not_a_rapid() {
-    assert_edits("G0 X0 Y0\nG1 X10 F600\n", 1, 0);
+    assert_edits("G0 X0 Y0\nG1 X10 Y1 F600\n", 1, 0);
+    // Along X alone G0 in place needs no Z, also when G0 is crooked.
+    assert_edits("G0 X0 Y0\nG1 X10 F600\n", 1, 1);
 }
 
 #[test]
@@ -1140,10 +1251,27 @@ fn an_arc_changes_both_axes_of_its_plane_even_as_a_full_circle() {
 
 #[test]
 fn every_move_of_a_run_counts_and_the_start_of_the_first_decides() {
-    // The second line changes Y, which is not certain before the first.
-    assert_edits("G0 X0 Z0\nG1 X10 F600\nG1 Y10\n", 0, 0);
+    // Both lines change Y, which is not certain before the first: no relink.
+    // The second line alone can become a G0, where G0 is straight.
+    assert_edits("G0 X0 Z0\nG1 X10 Y1 F600\nG1 X20 Y2\n", 1, 0);
     // Stating X in the run itself does not make its start certain.
-    assert_edits("G0 Z0\nG1 X10 F600\nG1 X20\n", 0, 0);
+    assert_edits("G0 Y0 Z0\nG1 X10 Y1 F600\nG1 X20 Y2\n", 1, 0);
+}
+
+#[test]
+fn g0_in_place_needs_the_axes_certain_at_the_start_of_its_own_move() {
+    assert_edits("G0 X0 Z0\nG1 X10 F600\nG1 Y10\n", 1, 1);
+    assert_edits("G0 Z0\nG1 X10 F600\nG1 X20\n", 1, 1);
+}
+
+#[test]
+fn on_a_crooked_machine_a_stated_axis_must_be_certain_too() {
+    // The G0 would state Z as well, and the machine may not be there.
+    assert_edits("G0 X0 Y0\nG1 X10 Z0 F600\n", 1, 0);
+    // A relink does not turn A, so only it is left.
+    let text = "G0 X0 Y0 Z0\nG1 X10 A0 F600\n";
+    let plan = planned_as_parsed(text, &dogleg());
+    assert_plan(plan, &[relink((1, 0.0), (1, 1.0), 5.0, 1.0)]);
 }
 
 #[test]
@@ -1223,14 +1351,17 @@ fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, pl
             .iter()
             .filter(|s| (s.move_id, s.t1) > key(e.from) && (s.move_id, s.t0) < key(e.to))
             .collect();
-        let mut feed = 0.0;
-        for s in &covered {
-            let class = analysis.results[s.id as usize - 1].class;
-            assert_eq!(class, Class::Air, "{e:?}");
-            if !s.rapid {
-                feed += s.length;
-            }
+        let air = |s: &Segment| analysis.results[s.id as usize - 1].class == Class::Air;
+        assert!(covered.iter().all(|s| air(s)), "{e:?}");
+        // The minimum is for the run, of which a G0 in place covers one move.
+        let (mut from, mut to) = (covered[0].id as usize - 1, covered[covered.len() - 1].id as usize);
+        while from > 0 && air(&segments[from - 1]) {
+            from -= 1;
         }
+        while to < segments.len() && air(&segments[to]) {
+            to += 1;
+        }
+        let feed: f64 = segments[from..to].iter().filter(|s| !s.rapid).map(|s| s.length).sum();
         assert!(feed + 1e-6 >= settings.min_air_run, "{e:?}");
         let (first, last) = (covered[0].line as usize, covered[covered.len() - 1].line as usize);
         let kept = program.lines[first..=last].iter().any(|l| {
@@ -1280,6 +1411,14 @@ fn plan_random_analyses(seeds: std::ops::Range<u64>, programs: usize) {
                 let plan = plan(&program, &segments, &analysis, &machine, &stock(), &settings())
                     .unwrap_or_else(|e| panic!("{e} for {text}"));
                 assert_sound(&program, &segments, &analysis, &plan);
+                for e in &plan.edits {
+                    let m = &program.moves[e.from.move_id as usize];
+                    let (a, b) = (m.at(e.from.t), m.at(e.to.t));
+                    let axes = (0..4).filter(|&k| (b[k] - a[k]).abs() > 1e-9).count();
+                    let rapid = e.replacement == Replacement::Rapid;
+                    let ok = !rapid || machine.rapid_is_straight || axes <= 1;
+                    assert!(ok, "a crooked G0: {e:?} in {text}");
+                }
                 edits += plan.edits.len();
                 tried += 1;
             }

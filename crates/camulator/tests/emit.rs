@@ -1521,13 +1521,68 @@ fn a_rapid_along_an_arc_is_an_error() {
     assert_refused("G2 X10 I5 F600\n", vec![rapid((0, 0.0), (0, 1.0))]);
 }
 
-#[test]
-fn a_rapid_on_a_machine_with_a_crooked_g0_is_an_error() {
-    let machine = Machine {
+fn crooked() -> Machine {
+    Machine {
         rapid_is_straight: false,
         ..machine()
-    };
-    assert_refused_on(THREE, vec![rapid((0, 0.0), (0, 1.0))], &machine);
+    }
+}
+
+#[test]
+fn a_rapid_along_two_axes_on_a_machine_with_a_crooked_g0_is_an_error() {
+    for text in ["G1 X10 Y5 F600\n", "G1 X10 A90 F600\n", "G1 Y5 Z1 F600\n"] {
+        assert_refused_on(text, vec![rapid((0, 0.0), (0, 1.0))], &crooked());
+        assert_refused_on(text, vec![rapid((0, 0.25), (0, 0.5))], &crooked());
+    }
+}
+
+#[test]
+fn g0_in_place_over_several_lines_restores_the_modes_once() {
+    let edits = [
+        rapid((0, 0.0), (0, 1.0)),
+        rapid((1, 0.0), (1, 1.0)),
+        rapid((2, 0.0), (2, 1.0)),
+    ];
+    let out = |text: &str| check_on(text, &edits, &crooked());
+    assert_eq!(
+        out("G1 X10 F600\nG1 Y1\nG1 X0\nY2\n"),
+        "G0 X10\nG0 Y1\nG0 X0\nG1 F600\nY2\n"
+    );
+    // The next line has its own G1.
+    assert_eq!(
+        out("G1 X10 F600\nG1 Y1\nG1 X0\nG1 Y2\n"),
+        "G0 X10\nG0 Y1\nG0 X0\nF600\nG1 Y2\n"
+    );
+    let text = "F600\nG1 X10\nG1 Y1\nG1 X0\nG1 Y2\n";
+    let edits = [
+        rapid((0, 0.0), (0, 1.0)),
+        rapid((1, 0.0), (1, 1.0)),
+        rapid((2, 0.0), (2, 1.0)),
+    ];
+    assert_eq!(
+        check_on(text, &edits, &crooked()),
+        "F600\nG0 X10\nG0 Y1\nG0 X0\nG1 Y2\n"
+    );
+}
+
+#[test]
+fn g0_in_place_in_a_g91_section_is_wrapped_once() {
+    let text = "G0 X0 Y0 F600\nG91\nG1 X10\nG1 Y1\nG1 X1\n";
+    let edits = [rapid((1, 0.0), (1, 1.0)), rapid((2, 0.0), (2, 1.0))];
+    assert_eq!(
+        check_on(text, &edits, &crooked()),
+        "G0 X0 Y0 F600\nG91\nG90\nG0 X10\nG0 Y1\nG91\nG1 X1\n"
+    );
+}
+
+#[test]
+fn g0_in_place_of_parts_of_consecutive_moves_keeps_the_rest() {
+    let text = "G1 X10 F600\nG1 Y10\nG1 X0\n";
+    let edits = [rapid((0, 0.0), (0, 0.5)), rapid((1, 0.5), (1, 1.0))];
+    assert_eq!(
+        check_on(text, &edits, &crooked()),
+        "G0 X5\nG1 X10 F600\nG1 Y5\nG0 Y10\nG1 X0\n"
+    );
 }
 
 // ---------------------------------------------------------------- random programs
@@ -1699,7 +1754,8 @@ fn random_plan(random: &mut Random, program: &Program, machine: &Machine) -> Vec
         let (start, end) = (first.at(from), last.at(to));
         let from = (first.id, from);
         let straight = i == j && first.motion == Motion::Linear;
-        if straight && machine.rapid_is_straight && random.chance(2) {
+        let one_axis = (0..4).filter(|&k| (end[k] - start[k]).abs() > 1e-9).count() <= 1;
+        if straight && (machine.rapid_is_straight || one_axis) && random.chance(2) {
             edits.push(rapid(from, (last.id, to)));
         } else {
             let clear = 50.0_f64.max(start[2]).max(end[2]);

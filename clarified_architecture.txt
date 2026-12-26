@@ -339,12 +339,17 @@ changes nothing about this. If giving back reaches a G0, it stops there.
 
 New lines are absolute, so they are only right if the machine is where the
 program is assumed to be. An axis is certain once a line has stated it in G90,
-and no longer after M6, G28, G30 or G53, which may move the machine. A run is
-left as it is unless, at the start of its first move, every axis that its moves
-change is certain, and for a relink Z as well. Normally the first positioning
-lines take care of this.
+and no longer after M6, G28, G30 or G53, which may move the machine. Normally
+the first positioning lines take care of this. What must be certain depends on
+what replaces the run (6.2), and a candidate that is not allowed does not count:
+  relink        at the start of the run's first move, every axis that its moves
+                change, and Z
+  G0 in place   at the start of each edited move, every axis that the move
+                changes. On a machine whose G0 is not straight also every axis
+                that its line states: the new line has those too.
 
-The edit goes from the start of the run's first segment to the end of its last.
+A relink goes from the start of the run's first segment to the end of its last.
+G0 in place has one edit for each move, over the part of the move in the run.
 For the view, a line only partly covered by an edit is Split, a fully covered
 one MadeRapid or Deleted, and every other line Kept.
 
@@ -353,29 +358,40 @@ A run whose remaining feed travel is less than the minimum is ignored.
 
 6.2 What replaces a run
 
-Within one straight feed move, on a machine whose G0 is straight:
-  The air part becomes G0 along the same path.
+There are two candidates, and the one with the shorter time for the whole run
+is taken.
 
-Everything else, so also several lines, an arc, or a G0 that is not straight:
-  Delete it and relink:
-    G0 up to clear_z
-    G0 to the X, Y and A position where the run ends
-    G0 down to plunge_from_z
-    G1 the rest of the way at the plunge feed
-  Steps that go nowhere are left out.
+a) G0 in place. Each linear feed move, or the part of it in the run, becomes G0
+   along the same path if a G0 keeps to that path: the machine's G0 is straight,
+   or only one of X Y Z A changes in the move. A move along one axis is straight
+   on any machine, and much of the air in a raster is such moves. A part whose
+   G0 would not be faster stays, and so does everything else in the run: feed
+   moves along several axes on a crooked machine, arcs and G0. The time is that
+   of the new G0 and of the segments that stay.
 
-  clear_z         the clearance the user set above the stock, or the Z where
-                  the run starts or ends if that is higher. If A is away from 0 in the program, the clearance is measured from
-                  the stock's largest radius.
-  plunge_from_z   the plunge gap above the end of the run, at most clear_z. If
-                  the run ends with an original G0, it is the end itself, and
-                  there is no G1.
+b) Relink: the whole run is deleted and replaced by
+     G0 up to clear_z
+     G0 to the X, Y and A position where the run ends
+     G0 down to plunge_from_z
+     G1 the rest of the way at the plunge feed
+   Steps that go nowhere are left out.
+
+   clear_z         the clearance the user set above the stock, or the Z where
+                   the run starts or ends if that is higher. If A is away from
+                   0 in the program, the clearance is measured from the stock's
+                   largest radius.
+   plunge_from_z   the plunge gap above the end of the run, at most clear_z. If
+                   the run ends with an original G0, it is the end itself, and
+                   there is no G1.
+
+On equal time a) is taken, which keeps the path. Neither is taken unless it is
+faster than the run as it is. Acceleration is not counted here either.
+
+An axis changes if its two values differ by more than rounding (1e-9).
 
 Lines that are only partly in the run are split. The cutting part is kept.
 
-A relink that would not be faster than the run it replaces is left out, and the
-run stays as it is. Acceleration is not counted here either. Settings that are
-negative, not finite, or a plunge feed of 0 are errors.
+Settings that are negative, not finite, or a plunge feed of 0 are errors.
 
 6.3 Writing it
 
@@ -385,7 +401,10 @@ negative, not finite, or a plunge feed of 0 are errors.
     lost.
   - After an edit, whatever the replaced lines had set and the new ones did not
     is restored, on one line: F, plane, G90/G91, and motion G0 or G1. Nothing is
-    written when nothing differs.
+    written when nothing differs. The motion code is left out when the next line
+    is a move line with its own G code.
+  - Edits on consecutive lines are written as one: nothing is restored between
+    them, and in a G91 section they are wrapped once.
   - Motion G2 or G3 is not restored that way: controllers may refuse a bare G2.
     If the next move line relies on it, that line gets the G code in front of
     its words (after a line number), and is otherwise unchanged.
@@ -413,8 +432,9 @@ negative, not finite, or a plunge feed of 0 are errors.
     share of the feed distance is not its share of the move (turning A at a
     changing radius), its F is scaled by the ratio, when that is more than 1%
     off.
-  - Rapid is an error over several moves, along an arc, or on a machine whose
-    G0 is not straight. Edits that touch without overlapping are fine.
+  - Rapid is an error over several moves or along an arc, and on a machine
+    whose G0 is not straight also if more than one axis changes in the edited
+    part. Edits that touch without overlapping are fine.
   - New lines have the line ending of the line they replace, no line number,
     ASCII only, and no longer than the machine's max_line_length. If that is
     impossible it is an error.

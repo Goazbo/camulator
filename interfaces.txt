@@ -458,7 +458,8 @@ pub struct Cursor { pub move_id: MoveId, pub t: f64 }
 
 #[derive(Clone, Debug)]
 pub enum Replacement {
-    /// The same path, as G0. Within one straight move.
+    /// The same path, as G0. Within one straight move; on a machine whose G0 is
+    /// not straight, only one axis may change in it.
     Rapid,
     /// Retract to clear_z, travel, go down.
     Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64 },
