@@ -8,9 +8,9 @@ use camulator::gcode::{parse, ControllerState, LineContent, Motion, Move, Plane,
 use camulator::geom::Axes;
 use camulator::machine::Dialect;
 
-const ZERO: Axes = [0.0; 6];
+const ZERO: Axes = [0.0; 4];
 /// A start position with a different value on every axis.
-const START: Axes = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+const START: Axes = [1.0, 2.0, 3.0, 4.0];
 /// sin 45 degrees = cos 45 degrees
 const S: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -60,7 +60,7 @@ fn state(p: &Program) -> &ControllerState {
     &p.lines.last().expect("no lines").state_after
 }
 
-fn position(p: &Program) -> [Option<f64>; 6] {
+fn position(p: &Program) -> [Option<f64>; 4] {
     state(p).position
 }
 
@@ -77,7 +77,7 @@ fn arc(m: &Move) -> (Plane, [f64; 3], f64) {
 }
 
 fn axes(x: f64, y: f64, z: f64) -> Axes {
-    [x, y, z, 0.0, 0.0, 0.0]
+    [x, y, z, 0.0]
 }
 
 // ---------------------------------------------------------------- lines and text
@@ -190,9 +190,9 @@ fn a_bare_axis_word_repeats_the_last_motion() {
 fn each_move_starts_where_the_last_one_ended() {
     let p = run_from("G0 X10\nG0 Y20\n", START);
     assert_eq!(p.moves[0].start, START);
-    assert_eq!(p.moves[0].end, [10.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(p.moves[0].end, [10.0, 2.0, 3.0, 4.0]);
     assert_eq!(p.moves[1].start, p.moves[0].end);
-    assert_eq!(p.moves[1].end, [10.0, 20.0, 3.0, 4.0, 5.0, 6.0]);
+    assert_eq!(p.moves[1].end, [10.0, 20.0, 3.0, 4.0]);
 }
 
 #[test]
@@ -227,17 +227,26 @@ fn g91_adds_to_the_position_and_g90_returns_to_absolute() {
 }
 
 #[test]
-fn a_b_and_c_words_set_the_rotary_axes() {
-    let p = run("G0 A90 B-45 C10.5\n");
-    assert_eq!(last_move(&p).end, [0.0, 0.0, 0.0, 90.0, -45.0, 10.5]);
+fn a_words_set_the_rotary_axis() {
+    let p = run("G0 A90\n");
+    assert_eq!(last_move(&p).end, [0.0, 0.0, 0.0, 90.0]);
+}
+
+#[test]
+fn b_and_c_words_are_refused() {
+    for line in ["G0 B1", "G1 X1 C0 F10", "G92 B0", "G28 C0"] {
+        let error = parse(&format!("G0 X1\n{line}\n"), ZERO, &Dialect::default()).unwrap_err();
+        assert_eq!(error.line, Some(1), "{line}");
+        assert!(error.message.contains("only rotary axis is A"), "{error}");
+    }
 }
 
 #[test]
 fn inches_convert_lengths_and_feed_but_not_rotary_words() {
-    let p = run("G20\nG1 X1 Y-2 Z0.5 A90 B10 C20 F10\n");
+    let p = run("G20\nG1 X1 Y-2 Z0.5 A90 F10\n");
     let m = last_move(&p);
     // 1 in = 25.4 mm
-    assert_close(&m.end, &[25.4, -50.8, 12.7, 90.0, 10.0, 20.0]);
+    assert_close(&m.end, &[25.4, -50.8, 12.7, 90.0]);
     assert_close(&[m.feed.unwrap()], &[254.0]);
     assert!(state(&p).inches);
     assert_close(&[state(&p).feed.unwrap()], &[254.0]);
@@ -484,8 +493,8 @@ fn a_helix_moves_the_third_axis_linearly_in_every_plane() {
 fn a_rotary_word_turns_linearly_along_an_arc() {
     let p = run_from("F100\nG3 X0 Y10 I-10 A90\n", axes(10.0, 0.0, 0.0));
     let m = last_move(&p);
-    assert_close(&m.at(0.5), &[10.0 * S, 10.0 * S, 0.0, 45.0, 0.0, 0.0]);
-    assert_close(&m.at(1.0), &[0.0, 10.0, 0.0, 90.0, 0.0, 0.0]);
+    assert_close(&m.at(0.5), &[10.0 * S, 10.0 * S, 0.0, 45.0]);
+    assert_close(&m.at(1.0), &[0.0, 10.0, 0.0, 90.0]);
     assert_close(&[m.path_mm()], &[5.0 * PI]); // XYZ only
 }
 
@@ -592,10 +601,10 @@ fn radii_differing_by_at_most_0_05_mm_are_accepted() {
 
 #[test]
 fn a_linear_move_interpolates_all_axes() {
-    let p = run("G0 X10 Y-20 Z30 A40 B50 C60\n");
+    let p = run("G0 X10 Y-20 Z30 A40\n");
     assert_close(
         &last_move(&p).at(0.25),
-        &[2.5, -5.0, 7.5, 10.0, 12.5, 15.0],
+        &[2.5, -5.0, 7.5, 10.0],
     );
     assert_close(&last_move(&p).at(0.0), &ZERO);
     assert_close(&last_move(&p).at(1.0), &last_move(&p).end);
@@ -835,7 +844,7 @@ fn t_and_m6_on_one_line_load_that_tool_in_either_order() {
 const KNOWN: &str = "G0 X1 Y2 Z3\n";
 
 /// Position after `KNOWN` followed by `rest`, from START.
-fn after(rest: &str) -> [Option<f64>; 6] {
+fn after(rest: &str) -> [Option<f64>; 4] {
     position(&run_from(&format!("{KNOWN}{rest}"), START))
 }
 
@@ -843,8 +852,8 @@ fn after(rest: &str) -> [Option<f64>; 6] {
 fn g28_g30_and_g53_without_axis_words_lose_every_mentioned_axis() {
     for code in ["G28", "G30", "G53"] {
         let got = after(&format!("{code}\n"));
-        // A, B and C are never mentioned, so they keep the start value.
-        let expected = [None, None, None, Some(4.0), Some(5.0), Some(6.0)];
+        // A is never mentioned, so it keeps the start value.
+        let expected = [None, None, None, Some(4.0)];
         assert_eq!(got, expected, "{code}");
     }
 }
@@ -1072,8 +1081,6 @@ fn a_tool_that_is_never_loaded_is_not_used() {
 fn a_program_that_turns_a_rotary_axis_rotates() {
     for text in [
         "G0 A90\n",
-        "G0 B1\n",
-        "G0 C-1\n",
         "G91\nG0 A360\n",
         "G0 A360\n",
         "F10\nG3 X0 Y0 I5 A90\n",
@@ -1091,7 +1098,7 @@ fn a_program_that_never_turns_does_not_rotate() {
 #[test]
 fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
     // The stock is tilted, so its top is not where it is at zero.
-    let start = [0.0, 0.0, 0.0, 45.0, 0.0, 0.0];
+    let start = [0.0, 0.0, 0.0, 45.0];
     assert!(run_from("G0 X1\n", start).rotates());
 }
 
@@ -1109,10 +1116,10 @@ fn the_drop_turns_line_is_recognized_by_its_words() {
         let p = run_with_drop_turns("G92.4 A0 S0", &format!("G0 A725\n{line}\n"));
         assert_eq!(state(&p).shift[3], 720.0, "{line}");
     }
-    // Any command and any rotary axis.
-    let p = run_with_drop_turns("M333 B0", "G0 A725 B-725\nM333 B0\n");
+    // Any command.
+    let p = run_with_drop_turns("M333 A0", "G0 A-725\nM333 A0\n");
     assert_eq!(p.lines[1].content, LineContent::Barrier);
-    assert_eq!(state(&p).shift, [0.0, 0.0, 0.0, 0.0, -720.0, 0.0]);
+    assert_eq!(state(&p).shift, [0.0, 0.0, 0.0, -720.0]);
     assert_eq!(p.moves.len(), 1);
 }
 
@@ -1169,8 +1176,8 @@ fn a_second_g92_replaces_the_shift() {
 #[test]
 fn g92_as_the_first_command_refers_to_the_start_position() {
     let p = run_from("G92 X0 Y0 Z0 A0\nG0 X1 A10\n", START);
-    assert_eq!(state(&p).shift, [1.0, 2.0, 3.0, 4.0, 0.0, 0.0]);
-    assert_eq!(last_move(&p).end, [2.0, 2.0, 3.0, 14.0, 5.0, 6.0]);
+    assert_eq!(state(&p).shift, [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(last_move(&p).end, [2.0, 2.0, 3.0, 14.0]);
 }
 
 #[test]
@@ -1179,7 +1186,7 @@ fn g92_values_are_absolute_in_g91_and_follow_the_units() {
     assert_eq!(state(&p).shift[0], 5.0);
     assert_eq!(last_move(&p).end[0], 11.0); // relative: unaffected
     let p = run_from("G20\nG92 X1 A10\n", axes(25.4, 0.0, 0.0));
-    assert_close(&state(&p).shift, &[0.0, 0.0, 0.0, -10.0, 0.0, 0.0]);
+    assert_close(&state(&p).shift, &[0.0, 0.0, 0.0, -10.0]);
 }
 
 #[test]
@@ -1325,14 +1332,14 @@ fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
 fn stated(text: &str) -> String {
     let p = run(text);
     let flags = last_move(&p).stated;
-    "XYZABC".chars().zip(flags).filter(|(_, stated)| *stated).map(|(letter, _)| letter).collect()
+    "XYZA".chars().zip(flags).filter(|(_, stated)| *stated).map(|(letter, _)| letter).collect()
 }
 
 #[test]
 fn stated_lists_the_axis_words_of_a_g90_line_changed_or_not() {
     assert_eq!(stated("G0 X10\n"), "X");
     assert_eq!(stated("G0 X0 Y0 Z0\n"), "XYZ");
-    assert_eq!(stated("G0 X1\nG1 A0 C5 F10\n"), "AC");
+    assert_eq!(stated("G0 X1\nG1 X1 A0 F10\n"), "XA");
     assert_eq!(stated("F10\nG2 X10 I5\n"), "X");
     // A full circle without axis words states nothing.
     assert_eq!(stated("G0 X1 Y1\nF10\nG2 I5\n"), "");
@@ -1392,7 +1399,7 @@ fn certain(text: &str) -> String {
     let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
     let p = parse(text, START, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"));
     let flags = last_move(&p).certain;
-    "XYZABC".chars().zip(flags).filter(|(_, certain)| *certain).map(|(letter, _)| letter).collect()
+    "XYZA".chars().zip(flags).filter(|(_, certain)| *certain).map(|(letter, _)| letter).collect()
 }
 
 #[test]

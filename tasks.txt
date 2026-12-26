@@ -91,7 +91,7 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
 
 PHASE 2B - SIMPLIFY
 
-[ ] 2b.1 One A axis: a table along X. No B, C or tilting head.
+[x] 2b.1 One A axis: a table along X. No B, C or tilting head.
 [ ] 2b.2 cut: the tool only leans in the YZ plane.
 [x] 2b.3 Inch files are simulated but not optimized; check tools and order
          progress in one place.

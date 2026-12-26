@@ -1,15 +1,16 @@
 //! Vectors, axis values, tool poses, ids.
 
 pub type Vec3 = [f64; 3];
-/// X Y Z A B C, absolute, in program coordinates.
-pub type Axes = [f64; 6];
+/// X Y Z A, absolute, in program coordinates.
+pub type Axes = [f64; 4];
 
 pub type LineId = u32;
 pub type MoveId = u32;
 /// Starts at 1, in program order. Comparing ids compares time.
 pub type SegmentId = u32;
 
-/// Tool tip and tool direction, in the stock's frame.
+/// Tool tip and tool direction, in the stock's frame. The direction has length 1
+/// and no X component.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub tip: Vec3,

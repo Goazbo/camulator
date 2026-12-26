@@ -8,7 +8,7 @@ use camulator::emit::emit;
 use camulator::gcode::parse;
 use camulator::geom::Axes;
 use camulator::job::{save_gcode, Job, Optimized, Simulation};
-use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement};
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
@@ -29,8 +29,8 @@ fn machine() -> Machine {
     Machine {
         name: "test".to_string(),
         notes: "made up".to_string(),
-        rotary: vec![],
-        max_rate: [1200.0, 1200.0, 1200.0, 36000.0, 36000.0, 36000.0],
+        rotary: None,
+        max_rate: [1200.0, 1200.0, 1200.0, 36000.0],
         feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
@@ -40,14 +40,8 @@ fn machine() -> Machine {
 
 /// A table A axis along X through the stock centerline.
 fn rotary_machine() -> Machine {
-    let a = RotaryAxis {
-        index: 3,
-        direction: [1.0, 0.0, 0.0],
-        center: [0.0, 0.0, 0.0],
-        reversed: true,
-        carries: Carries::Table,
-    };
-    Machine { rotary: vec![a], ..machine() }
+    let a = RotaryAxis { center: [0.0, 0.0], reversed: true };
+    Machine { rotary: Some(a), ..machine() }
 }
 
 fn flat(diameter: f64) -> Tool {
@@ -76,7 +70,7 @@ fn job(gcode: &str) -> Job {
         stock: box_stock(20.0, 10.0, 5.0, [0.0, 0.0]),
         machine: machine(),
         tools: BTreeMap::from([(1, flat(4.0)), (2, flat(2.0))]),
-        start: [0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
+        start: [0.0, 0.0, 10.0, 0.0],
         voxel: 0.5,
         granularity: 1.0,
         analysis: Settings { air_margin: 0.5, workers: 2 },
@@ -214,18 +208,12 @@ const AWKWARD_GCODE: &str = "(Fräse Ø4 – 深さ \"1\" \\ 🙂)\r\nG21\tG90\r
 /// Every field, also the nested ones, differs from what `job` has.
 fn unusual_job() -> Job {
     let shape = StockShape::Cylinder { length: 41.5, diameter: 12.25 };
-    let rotary = RotaryAxis {
-        index: 4,
-        direction: [0.0, 1.0, 0.0],
-        center: [1.0, 2.0, -3.5],
-        reversed: true,
-        carries: Carries::Head,
-    };
+    let rotary = RotaryAxis { center: [2.0, -3.5], reversed: true };
     let machine = Machine {
         name: "other".to_string(),
         notes: "measured: ±0.1 µm".to_string(),
-        rotary: vec![rotary],
-        max_rate: [1100.0, 1200.5, 600.0, 1800.0, 1700.0, 1600.0],
+        rotary: Some(rotary),
+        max_rate: [1100.0, 1200.5, 600.0, 1800.0],
         feed_rule: FeedRule::TurnLength { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
         rapid_is_straight: false,
         decimals: 4,
@@ -242,7 +230,7 @@ fn unusual_job() -> Job {
         stock: Stock { shape, z_zero: ZZero::Centerline, xy_zero: [1.5, -2.25] },
         machine,
         tools: BTreeMap::from([(0, tool("v", v)), (12, tool("taper", tapered))]),
-        start: [1.0, -2.0, 30.5, 45.0, -90.0, 180.0],
+        start: [1.0, -2.0, 30.5, 45.0],
         voxel: 0.37,
         granularity: 0.8,
         analysis: Settings { air_margin: 0.7, workers: 3 },
@@ -276,7 +264,7 @@ fn numbers_survive_a_round_trip_exactly() {
     let mut job = unusual_job();
     for i in 1..200 {
         let n = f64::from(i);
-        job.start = [n / 7.0, -n / 3.0, n.sqrt(), n.ln(), n.sin(), 1.0 / n];
+        job.start = [n / 7.0, -n / 3.0, n.sqrt(), n.ln()];
         job.voxel = n / 11.0;
         assert_eq!(round_trip(&job), job);
     }
@@ -714,7 +702,7 @@ fn air_is_removed_after_a_tool_change() {
 /// What optimize could have returned, made by hand.
 fn optimized(passed: bool) -> Optimized {
     let gcode = "(Ø)\r\nG0 X1\r\nG0 X2".to_string();
-    let program = parse(&gcode, [0.0; 6] as Axes, &Dialect::default()).unwrap();
+    let program = parse(&gcode, [0.0; 4] as Axes, &Dialect::default()).unwrap();
     let grid = create(&box_stock(2.0, 2.0, 2.0, [0.0, 0.0]), 1.0).unwrap();
     let analysis = Analysis { results: vec![], rapid_cuts: vec![] };
     let report = Report {
@@ -794,7 +782,7 @@ fn box_job(name: &str) -> Job {
     Job {
         stock: box_stock(60.0, 40.0, 10.0, [0.0, -20.0]),
         tools: BTreeMap::from([(1, flat(6.0)), (2, ball(3.0))]),
-        start: [0.0, 0.0, 20.0, 0.0, 0.0, 0.0],
+        start: [0.0, 0.0, 20.0, 0.0],
         ..job(&data(name))
     }
 }

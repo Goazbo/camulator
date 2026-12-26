@@ -12,27 +12,21 @@
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{
     line_fates, plan, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement,
 };
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
 
-const ZERO: Axes = [0.0; 6];
+const ZERO: Axes = [0.0; 4];
 /// Ten one mm segments of air on a 10 mm move.
 const AIR10: &str = "aaaaaaaaaa";
 
 // ---------------------------------------------------------------- fixtures
 
-fn table_x() -> RotaryAxis {
-    RotaryAxis {
-        index: 3,
-        direction: [1.0, 0.0, 0.0],
-        center: [0.0, 0.0, 0.0],
-        reversed: false,
-        carries: Carries::Table,
-    }
+fn table() -> RotaryAxis {
+    RotaryAxis { center: [0.0; 2], reversed: false }
 }
 
 /// A 4 axis machine whose G0 is straight.
@@ -40,8 +34,8 @@ fn machine() -> Machine {
     Machine {
         name: "test".into(),
         notes: String::new(),
-        rotary: vec![table_x()],
-        max_rate: [3000.0, 3000.0, 1000.0, 3600.0, 3600.0, 3600.0],
+        rotary: Some(table()),
+        max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
         feed_rule: FeedRule::DegreesAsMm,
         rapid_is_straight: true,
         decimals: 3,
@@ -88,7 +82,7 @@ fn parsed(text: &str, start: Axes) -> Program {
 /// from a certain one. The rule itself is tested with `parsed`.
 fn program_from(text: &str, start: Axes) -> Program {
     let mut program = parsed(text, start);
-    program.moves.iter_mut().for_each(|m| m.certain = [true; 6]);
+    program.moves.iter_mut().for_each(|m| m.certain = [true; 4]);
     program
 }
 
@@ -745,7 +739,7 @@ fn the_plunge_feed_and_gap_come_from_the_settings() {
 
 #[test]
 fn clear_z_is_the_start_of_the_run_when_that_is_higher() {
-    let program = program_from("G1 X10 Z0 F600\n", [0.0, 0.0, 8.0, 0.0, 0.0, 0.0]);
+    let program = program_from("G1 X10 Z0 F600\n", [0.0, 0.0, 8.0, 0.0]);
     let actual = plan_on(&program, &[AIR10], &dogleg(), &stock(), &settings());
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), 8.0, 1.0)]);
 }
@@ -762,7 +756,7 @@ fn clear_z_is_the_end_of_the_run_when_that_is_higher() {
 #[test]
 fn clear_z_uses_the_start_of_the_run_not_of_the_move() {
     // Z goes 20 to 0; the run starts half way, at Z10.
-    let program = program_from("G1 X10 Z0 F600\n", [0.0, 0.0, 20.0, 0.0, 0.0, 0.0]);
+    let program = program_from("G1 X10 Z0 F600\n", [0.0, 0.0, 20.0, 0.0]);
     let classes = ["ccccccccccaaaaaaaaaa"];
     let actual = plan_on(&program, &classes, &dogleg(), &stock(), &settings());
     assert_plan(actual, &[relink((0, 0.5), (0, 1.0), 10.0, 1.0)]);
@@ -848,113 +842,23 @@ fn rotation_anywhere_in_the_program_raises_every_clear_z() {
 
 #[test]
 fn a_start_position_away_from_zero_counts_as_rotation() {
-    let program = program_from("G1 X10 F600\n", [0.0, 0.0, 0.0, 30.0, 0.0, 0.0]);
+    let program = program_from("G1 X10 F600\n", [0.0, 0.0, 0.0, 30.0]);
     let actual = plan_on(&program, &[AIR10], &dogleg(), &stock(), &settings());
     assert_plan(actual, &[relink((0, 0.0), (0, 1.0), max_radius(), 1.0)]);
 }
 
-// ---------------------------------------------------------------- relink refusals
-
-fn machine_with(rotary: Vec<RotaryAxis>, rapid_is_straight: bool) -> Machine {
-    Machine {
-        rotary,
-        rapid_is_straight,
-        ..machine()
-    }
-}
-
-fn head_x() -> RotaryAxis {
-    RotaryAxis {
-        carries: Carries::Head,
-        ..table_x()
-    }
-}
-
-fn table_along(direction: [f64; 3]) -> RotaryAxis {
-    RotaryAxis {
-        direction,
-        ..table_x()
-    }
-}
-
-fn try_plan(text: &str, classes: &[&str], machine: &Machine) -> camulator::geom::Result<Plan> {
-    let program = program(text);
-    let (segments, analysis) = analysed(&program, classes);
-    plan(
-        &program,
-        &segments,
-        &analysis,
-        machine,
-        &stock(),
-        &settings(),
-    )
-}
-
-/// Machines on which retreating upward is not known to be safe.
-fn unsafe_rotaries() -> Vec<Vec<RotaryAxis>> {
-    let second = |axis: RotaryAxis| vec![table_x(), RotaryAxis { index: 4, ..axis }];
-    vec![
-        vec![head_x()],
-        vec![table_along([0.0, 1.0, 0.0])],
-        vec![table_along([0.0, 0.0, 1.0])],
-        vec![table_along([1.0, 1.0, 0.0])],
-        vec![table_along([1.0, 0.0, 0.01])],
-        second(head_x()),
-        second(table_along([0.0, 1.0, 0.0])),
-    ]
-}
-
-#[test]
-fn a_relink_is_refused_unless_every_rotary_axis_is_a_table_along_x() {
-    // The program turns nothing; the machine alone decides.
-    for rotary in unsafe_rotaries() {
-        let machine = machine_with(rotary.clone(), false);
-        let result = try_plan("G1 X10 F600\n", &[AIR10], &machine);
-        assert!(result.is_err(), "accepted {rotary:?}");
-        assert!(!result.unwrap_err().message.is_empty());
-    }
-}
-
-#[test]
-fn a_relink_needed_for_several_moves_is_refused_on_a_tilting_head() {
-    let machine = machine_with(vec![head_x()], true);
-    let result = try_plan("G1 X10 F600\nG1 Y10\n", &[AIR10, AIR10], &machine);
-    assert!(result.is_err());
-}
-
-#[test]
-fn rapids_alone_are_allowed_on_any_rotary_axis() {
-    for rotary in unsafe_rotaries() {
-        let machine = machine_with(rotary.clone(), true);
-        let result = try_plan("G1 X10 F600\n", &[AIR10], &machine);
-        let plan = result.unwrap_or_else(|e| panic!("{e} for {rotary:?}"));
-        assert_plan(plan, &[rapid((0, 0.0), (0, 1.0))]);
-    }
-}
-
-#[test]
-fn a_tilting_head_is_allowed_when_there_is_nothing_to_replace() {
-    let machine = machine_with(vec![head_x()], false);
-    // Cutting, and air that is too short.
-    for classes in ["cccccccccc", "aaaacccccc"] {
-        let plan = try_plan("G1 X10 F600\n", &[classes], &machine).unwrap();
-        assert_plan(plan, &[]);
-    }
-}
-
-#[test]
-fn a_table_axis_along_x_of_any_length_and_sense_can_be_relinked() {
-    for direction in [[-1.0, 0.0, 0.0], [2.0, 0.0, 0.0]] {
-        let machine = machine_with(vec![table_along(direction)], false);
-        let plan = try_plan("G1 X10 F600\n", &[AIR10], &machine).unwrap();
-        assert_plan(plan, &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)]);
-    }
-}
+// ---------------------------------------------------------------- without an A axis
 
 #[test]
 fn a_3_axis_machine_can_be_relinked() {
-    let machine = machine_with(vec![], false);
-    let plan = try_plan("G1 X10 F600\n", &[AIR10], &machine).unwrap();
+    let machine = Machine {
+        rotary: None,
+        rapid_is_straight: false,
+        ..machine()
+    };
+    let program = program("G1 X10 F600\n");
+    let (segments, analysis) = analysed(&program, &[AIR10]);
+    let plan = plan(&program, &segments, &analysis, &machine, &stock(), &settings()).unwrap();
     assert_plan(plan, &[relink((0, 0.0), (0, 1.0), 5.0, 1.0)]);
 }
 
@@ -1246,12 +1150,6 @@ fn after_homing_the_axes_must_be_stated_again() {
 }
 
 #[test]
-fn a_run_that_is_left_alone_needs_no_table_axis() {
-    let machine = machine_with(vec![head_x()], false);
-    assert!(planned_as_parsed("G0 X0 Y0\nG1 X10 F600\n", &machine).edits.is_empty());
-}
-
-#[test]
 fn a_blocked_run_does_not_block_a_later_one() {
     let text = "G1 X10 Y0 Z0 F600\nM8\nG1 X20\n";
     let plan = planned_as_parsed(text, &machine());
@@ -1331,7 +1229,7 @@ fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, pl
         let relink = matches!(e.replacement, Replacement::Relink { .. });
         assert!(!relink || start.certain[2], "a relink without a certain Z: {e:?}");
         for m in &program.moves[e.from.move_id as usize..=e.to.move_id as usize] {
-            for axis in 0..6 {
+            for axis in 0..4 {
                 let changes = (m.end[axis] - m.start[axis]).abs() > 1e-9;
                 assert!(!changes || start.certain[axis], "axis {axis} is not certain: {e:?}");
             }

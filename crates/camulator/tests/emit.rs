@@ -13,12 +13,12 @@ use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::emit::emit;
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{plan, Cursor, Edit, OptimizeSettings, Plan, Replacement};
 use camulator::segment::{Path as Cut, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
 
-const ZERO: Axes = [0.0; 6];
+const ZERO: Axes = [0.0; 4];
 /// Coordinates may be off by the output rounding, also after many relative
 /// moves.
 const NEAR: f64 = 0.003;
@@ -26,22 +26,16 @@ const PLUNGE_FEED: f64 = 150.0;
 
 // ---------------------------------------------------------------- fixtures
 
-fn table(index: usize) -> RotaryAxis {
-    RotaryAxis {
-        index,
-        direction: [1.0, 0.0, 0.0],
-        center: [0.0; 3],
-        reversed: false,
-        carries: Carries::Table,
-    }
+fn table() -> RotaryAxis {
+    RotaryAxis { center: [0.0; 2], reversed: false }
 }
 
 fn machine() -> Machine {
     Machine {
         name: "test".into(),
         notes: String::new(),
-        rotary: vec![table(3)],
-        max_rate: [3000.0, 3000.0, 1000.0, 3600.0, 3600.0, 3600.0],
+        rotary: Some(table()),
+        max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
         feed_rule: FeedRule::DegreesAsMm,
         rapid_is_straight: true,
         decimals: 3,
@@ -51,7 +45,6 @@ fn machine() -> Machine {
 
 fn limited(limit: Option<usize>) -> Machine {
     let mut machine = machine();
-    machine.rotary = vec![table(3), table(4), table(5)];
     machine.dialect.max_line_length = limit;
     machine
 }
@@ -182,7 +175,7 @@ impl Want {
 
     /// Too small to matter: it goes nowhere after rounding.
     fn is_nothing(&self) -> bool {
-        let still = (0..6).all(|i| (self.end[i] - self.start[i]).abs() < NEAR);
+        let still = (0..4).all(|i| (self.end[i] - self.start[i]).abs() < NEAR);
         match self.motion {
             Motion::Arc { sweep, .. } => still && sweep.abs() < 1.0,
             _ => still,
@@ -255,7 +248,7 @@ fn near(a: f64, b: f64) -> bool {
 }
 
 fn near_axes(a: &Axes, b: &Axes) -> bool {
-    (0..6).all(|i| near(a[i], b[i]))
+    (0..4).all(|i| near(a[i], b[i]))
 }
 
 fn near_feed(a: Option<f64>, b: Option<f64>) -> bool {
@@ -271,7 +264,7 @@ fn near_feed(a: Option<f64>, b: Option<f64>) -> bool {
 fn same_speed(want: &Want, got: &Want, machine: &Machine) -> bool {
     let same_feed = near_feed(want.feed, got.feed) || near_feed(want.or_feed, got.feed);
     let path = |w: &Want| (0..3).map(|i| w.end[i] - w.start[i]).fold(0.0, f64::hypot);
-    let turns = (3..6).any(|i| (got.end[i] - got.start[i]).abs() > 1e-6);
+    let turns = (3..4).any(|i| (got.end[i] - got.start[i]).abs() > 1e-6);
     let lost_travel = want.motion == Motion::Linear && path(want) > 1e-6 && path(got) <= 1e-6;
     let (Some(want_feed), Some(got_feed), true) = (want.feed, got.feed, lost_travel && turns)
     else {
@@ -320,7 +313,7 @@ fn same_motion(want: &Want, got: Motion) -> bool {
     }
 }
 
-fn same_position(a: &[Option<f64>; 6], b: &[Option<f64>; 6]) -> bool {
+fn same_position(a: &[Option<f64>; 4], b: &[Option<f64>; 4]) -> bool {
     a.iter().zip(b).all(|pair| match pair {
         (Some(a), Some(b)) => near(*a, *b),
         (a, b) => a == b,
@@ -473,7 +466,7 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
     // A move at the limit of the output's rounding may be on one side only.
     let slight = |w: &Want| {
         !matches!(w.motion, Motion::Arc { .. })
-            && (0..6).all(|i| (w.end[i] - w.start[i]).abs() < 2.0 * NEAR)
+            && (0..4).all(|i| (w.end[i] - w.start[i]).abs() < 2.0 * NEAR)
     };
     let (mut i, mut j) = (0, 0);
     while i < want.len() || j < got.len() {
@@ -1058,15 +1051,15 @@ fn zero_is_never_negative_and_numbers_have_no_trailing_zeros() {
 }
 
 const LONG: &str = "\
-    G0 X-1234.567 Y-1234.567 Z-1234.567 A-3600.125 B-3600.125 C-3600.125\n\
-    G1 X-2345.678 Y-2345.678 Z-2345.678 A-7200.125 B-7200.125 C-7200.125 F10\n\
+    G0 X-1234.567 Y-1234.567 Z-1234.567 A-3600.125\n\
+    G1 X-2345.678 Y-2345.678 Z-2345.678 A-7200.125 F10\n\
     G1 X1\n";
 
 #[test]
-fn six_axes_fit_in_63_characters() {
+fn four_axes_fit_in_42_characters() {
     // With spaces the G0 is too long; without them it fits. A G1 piece fits
     // only if its F goes on a line of its own. `check_on` measures new lines.
-    let machine = limited(Some(63));
+    let machine = limited(Some(42));
     check_on(LONG, &[rapid((1, 0.0), (1, 1.0))], &machine);
     check_on(LONG, &[rapid((1, 0.5), (1, 1.0))], &machine);
     check_on(LONG, &[rapid((1, 0.0), (1, 0.5))], &machine);
@@ -1103,7 +1096,7 @@ fn short_new_lines_pass_a_small_limit() {
 // ---------------------------------------------------------------- stated axes
 
 /// Where a machine might really be when the program starts.
-const ELSEWHERE: Axes = [37.0, -41.0, 23.0, 77.0, 0.0, 0.0];
+const ELSEWHERE: Axes = [37.0, -41.0, 23.0, 77.0];
 
 /// The output must bring a machine that is not where the user said to the same
 /// places as the original, on every axis the original has stated by then. Only
@@ -1116,19 +1109,19 @@ fn check_from_elsewhere(text: &str, edits: &[Edit]) {
     let (before, after) = (parsed(text), parsed(&out));
     let replaced = touched(&before, edits);
     // The axes stated up to and including each line.
-    let stated: Vec<[bool; 6]> = before
+    let stated: Vec<[bool; 4]> = before
         .lines
         .iter()
-        .scan([false; 6], |stated, line| {
+        .scan([false; 4], |stated, line| {
             if let LineContent::Move { id, .. } = line.content {
                 let flags = before.moves[id as usize].stated;
-                (0..6).for_each(|axis| stated[axis] |= flags[axis]);
+                (0..4).for_each(|axis| stated[axis] |= flags[axis]);
             }
             Some(*stated)
         })
         .collect();
     let wrong = |line: usize, got: &ControllerState| {
-        (0..6).filter(|&axis| stated[line][axis]).find_map(|axis| {
+        (0..4).filter(|&axis| stated[line][axis]).find_map(|axis| {
             let want = before.lines[line].state_after.position[axis].unwrap();
             let got = got.position[axis].unwrap();
             let message = format!("axis {axis} after line {}: {want} became {got}", line + 1);
@@ -1803,11 +1796,19 @@ fn data_files() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Such a program is not edited. One of the public files is.
+fn in_inches(program: &Program) -> bool {
+    program.lines.iter().any(|line| line.state_after.inches)
+}
+
 /// Any valid plan, not only what the planner would choose.
 fn random_plans_on(files: &[(String, String)], rounds: u64) {
     let machine = z1();
     for (name, text) in files {
         let program = program_on(text, &machine);
+        if in_inches(&program) {
+            continue;
+        }
         for round in 0..rounds {
             let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let edits = random_plan(&mut random, &program, &machine);
@@ -1900,6 +1901,9 @@ fn planned_edits_on(files: &[(String, String)], rounds: u64) {
                 continue;
             }
             let program = program_on(text, &machine);
+            if in_inches(&program) {
+                continue;
+            }
             for round in 0..rounds {
                 let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
                 let edits = planned_on(&mut random, &program, &machine);

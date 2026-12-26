@@ -33,9 +33,9 @@ pub struct Move {
     /// T number in the spindle.
     pub tool: u32,
     /// Axes the line states in G90. Their position is certain afterwards.
-    pub stated: [bool; 6],
+    pub stated: [bool; 4],
     /// Axes whose position was certain when the move started, see section 6.1.
-    pub certain: [bool; 6],
+    pub certain: [bool; 4],
     /// Whether the line has its own G0-G3, or relies on the one in effect.
     pub states_motion: bool,
 }
@@ -61,7 +61,7 @@ pub struct ControllerState {
     pub loaded_tool: u32,
     /// Measured from the original program zero, whatever G92 did. None where
     /// it is unknown, such as after G28.
-    pub position: [Option<f64>; 6],
+    pub position: [Option<f64>; 4],
     /// Set by G92. A coordinate in the text is the position minus this.
     pub shift: Axes,
 }
@@ -175,12 +175,21 @@ impl Program {
         tools.into_iter().collect()
     }
 
-    /// True if any move starts or ends with a rotary axis away from 0.
+    /// True if any move starts or ends with A away from 0.
     pub fn rotates(&self) -> bool {
-        let tilted = |p: &Axes| p[3..].iter().any(|angle| angle.abs() > SAME);
+        let tilted = |p: &Axes| p[3].abs() > SAME;
         self.moves
             .iter()
             .any(|m| tilted(&m.start) || tilted(&m.end))
+    }
+
+    /// The first line with an A word, whatever the line does with it.
+    pub(crate) fn first_a_word(&self) -> Option<LineId> {
+        let has_a = |line: &&Line| {
+            let words = Words::read(without_bom(&line.text));
+            words.is_ok_and(|(words, _)| words.has(b'A'))
+        };
+        self.lines.iter().find(has_a).map(|line| line.id)
     }
 }
 
@@ -189,7 +198,7 @@ const MM_PER_INCH: f64 = 25.4;
 const ARC_TOLERANCE: f64 = 0.05;
 /// Positions closer than this differ only by rounding.
 const SAME: f64 = 1e-6;
-const AXIS_LETTERS: &[u8; 6] = b"XYZABC";
+const AXIS_LETTERS: &[u8; 4] = b"XYZA";
 const OFFSET_LETTERS: &[u8; 3] = b"IJK";
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
@@ -317,6 +326,10 @@ impl Words {
         words.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         Ok((Words(words), scanner.unclosed_comment))
     }
+
+    fn has(&self, letter: u8) -> bool {
+        self.0.iter().any(|word| word.0 == letter)
+    }
 }
 
 /// The machine's command for dropping whole turns.
@@ -328,15 +341,10 @@ impl DropTurns {
     fn read(setting: &str) -> std::result::Result<DropTurns, String> {
         let (words, _) = Words::read(setting)?;
         let drop_turns = DropTurns { words };
-        if drop_turns.axes().next().is_none() {
-            return Err(format!("{setting:?} names no rotary axis"));
+        if !drop_turns.words.has(b'A') {
+            return Err(format!("{setting:?} does not name the A axis"));
         }
         Ok(drop_turns)
-    }
-
-    /// The rotary axes the command names.
-    fn axes(&self) -> impl Iterator<Item = usize> + '_ {
-        (3..6).filter(|&axis| self.words.0.iter().any(|w| w.0 == AXIS_LETTERS[axis]))
     }
 
     /// Whether the line is this command, and then whether it has an unclosed
@@ -367,7 +375,7 @@ struct Block {
     feed: Option<f64>,
     tool: Option<u32>,
     /// As written, not yet converted from inches.
-    axes: [Option<f64>; 6],
+    axes: [Option<f64>; 4],
     offsets: [Option<f64>; 3],
     radius: Option<f64>,
     turns: Option<f64>,
@@ -437,6 +445,10 @@ impl Block {
             b'G' => return self.add_g(value),
             b'M' => return self.add_m(value),
             b'N' => {}
+            b'B' | b'C' => {
+                let letter = char::from(letter);
+                return Err(format!("{letter} words are not supported: the only rotary axis is A"));
+            }
             b'F' if value < 0.0 => return Err("F must not be negative".into()),
             b'F' => self.feed = Some(value),
             b'R' => self.radius = Some(value),
@@ -555,8 +567,8 @@ fn set_mode<T>(slot: &mut Option<T>, value: T, kind: &str) -> std::result::Resul
 }
 
 /// The axes that some G0-G3 line names. Only these can become unknown.
-fn mentioned_axes(text: &str, drop_turns: Option<&DropTurns>) -> [bool; 6] {
-    let mut mentioned = [false; 6];
+fn mentioned_axes(text: &str, drop_turns: Option<&DropTurns>) -> [bool; 4] {
+    let mut mentioned = [false; 4];
     for line in text.split_inclusive('\n') {
         // A line that cannot be read is reported by the main pass.
         let line = without_bom(line);
@@ -586,16 +598,16 @@ fn without_bom(line: &str) -> &str {
 
 struct Interpreter {
     state: ControllerState,
-    mentioned: [bool; 6],
+    mentioned: [bool; 4],
     /// Axes stated in G90 since the machine last may have moved by itself.
-    certain: [bool; 6],
+    certain: [bool; 4],
     drop_turns: Option<DropTurns>,
     ended: bool,
     program: Program,
 }
 
 impl Interpreter {
-    fn new(start: Axes, mentioned: [bool; 6], drop_turns: Option<DropTurns>) -> Self {
+    fn new(start: Axes, mentioned: [bool; 4], drop_turns: Option<DropTurns>) -> Self {
         Interpreter {
             state: ControllerState {
                 motion: None,
@@ -607,10 +619,10 @@ impl Interpreter {
                 selected_tool: 0,
                 loaded_tool: 0,
                 position: start.map(Some),
-                shift: [0.0; 6],
+                shift: [0.0; 4],
             },
             mentioned,
-            certain: [false; 6],
+            certain: [false; 4],
             drop_turns,
             ended: false,
             program: Program {
@@ -668,7 +680,7 @@ impl Interpreter {
             self.forget_position(&block);
         }
         if block.change_tool || block.home {
-            self.certain = [false; 6];
+            self.certain = [false; 4];
         }
         let move_id = if moves {
             self.run_motion(id, &block)?
@@ -743,7 +755,7 @@ impl Interpreter {
     /// The effect of G28, G30 and G53.
     fn forget_position(&mut self, block: &Block) {
         let all = !block.has_axes();
-        for axis in 0..6 {
+        for axis in 0..4 {
             if self.mentioned[axis] && (all || block.axes[axis].is_some()) {
                 self.state.position[axis] = None;
             }
@@ -764,7 +776,7 @@ impl Interpreter {
     fn apply_g92(&mut self, g92: G92, block: &Block) -> std::result::Result<(), String> {
         match g92 {
             G92::Set => {
-                for axis in 0..6 {
+                for axis in 0..4 {
                     let Some(written) = block.axes[axis] else {
                         continue;
                     };
@@ -774,25 +786,20 @@ impl Interpreter {
                     self.state.shift[axis] = position - self.value(axis, written);
                 }
             }
-            G92::Clear => self.state.shift = [0.0; 6],
+            G92::Clear => self.state.shift = [0.0; 4],
         }
         Ok(())
     }
 
-    /// Where the program sees a named axis beyond one turn, only the shift
-    /// changes, leaving the remainder. An unknown axis is left alone.
+    /// Where the program sees A beyond one turn, only the shift changes,
+    /// leaving the remainder. An unknown A is left alone.
     fn drop_whole_turns(&mut self) {
-        let Some(drop_turns) = &self.drop_turns else {
+        let Some(position) = self.state.position[3] else {
             return;
         };
-        for axis in drop_turns.axes() {
-            let Some(position) = self.state.position[axis] else {
-                continue;
-            };
-            let seen = position - self.state.shift[axis];
-            if seen.abs() > 360.0 {
-                self.state.shift[axis] = position - seen % 360.0;
-            }
+        let seen = position - self.state.shift[3];
+        if seen.abs() > 360.0 {
+            self.state.shift[3] = position - seen % 360.0;
         }
     }
 
@@ -814,7 +821,7 @@ impl Interpreter {
         }
     }
 
-    fn target(&self, block: &Block) -> [Option<f64>; 6] {
+    fn target(&self, block: &Block) -> [Option<f64>; 4] {
         std::array::from_fn(|axis| {
             let now = self.state.position[axis];
             let Some(written) = block.axes[axis] else {
@@ -880,7 +887,7 @@ impl Interpreter {
     ) -> std::result::Result<f64, String> {
         // Unit conversions leave a restated position a hair off.
         let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
-        let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && (3..6).any(goes);
+        let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && goes(3);
         let feed = if only_rotary {
             self.state.written_feed
         } else {
@@ -951,8 +958,8 @@ impl Interpreter {
     }
 }
 
-fn known(position: [Option<f64>; 6]) -> Option<Axes> {
-    let mut axes = [0.0; 6];
+fn known(position: [Option<f64>; 4]) -> Option<Axes> {
+    let mut axes = [0.0; 4];
     for (axis, value) in axes.iter_mut().zip(position) {
         *axis = value?;
     }

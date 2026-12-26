@@ -50,9 +50,9 @@ const ARC_TOLERANCE: f64 = 0.05;
 const SAME: f64 = 1e-9;
 /// XYZ travel, in mm, that the parser, like any machine, takes for none.
 const NO_TRAVEL: f64 = 1e-6;
-const AXIS_LETTERS: [char; 6] = ['X', 'Y', 'Z', 'A', 'B', 'C'];
+const AXIS_LETTERS: [char; 4] = ['X', 'Y', 'Z', 'A'];
 const OFFSET_LETTERS: [char; 3] = ['I', 'J', 'K'];
-const NONE: [bool; 6] = [false; 6];
+const NONE: [bool; 4] = [false; 4];
 
 fn error<T>(line: Option<LineId>, message: impl Into<String>) -> Result<T> {
     Err(Error {
@@ -271,14 +271,14 @@ struct MotionLine {
     from: Axes,
     to: Axes,
     /// Axes to write even if they do not change.
-    stated: [bool; 6],
-    /// mm/min, or degrees/min when only rotary axes move.
+    stated: [bool; 4],
+    /// mm/min, or degrees/min when only A moves.
     feed: Option<f64>,
     arc: Option<Arc>,
 }
 
 impl MotionLine {
-    fn rapid(from: Axes, to: Axes, stated: [bool; 6]) -> Self {
+    fn rapid(from: Axes, to: Axes, stated: [bool; 4]) -> Self {
         MotionLine {
             code: 0,
             from,
@@ -321,7 +321,7 @@ impl<'a> Writer<'a> {
                 absolute: true,
                 feed: None,
             },
-            drift: [0.0; 6],
+            drift: [0.0; 4],
             source: 0,
             newline: if newline.is_empty() { "\n" } else { newline },
             wrapped: false,
@@ -502,8 +502,8 @@ impl<'a> Writer<'a> {
                 let up = at_height(start, clear_z);
                 let over = at_height(end, clear_z);
                 let down = at_height(end, plunge_from_z);
-                let only_z = [false, false, stated[2], false, false, false];
-                let but_z = [stated[0], stated[1], false, stated[3], stated[4], stated[5]];
+                let only_z = [false, false, stated[2], false];
+                let but_z = [stated[0], stated[1], false, stated[3]];
                 self.motion_line(MotionLine::rapid(start, up, only_z))?;
                 self.motion_line(MotionLine::rapid(up, over, but_z))?;
                 self.motion_line(MotionLine::rapid(over, down, NONE))?;
@@ -522,7 +522,7 @@ impl<'a> Writer<'a> {
     }
 
     /// The axes the move's line states, unless a new line has had them already.
-    fn stated_of(&self, m: &Move) -> [bool; 6] {
+    fn stated_of(&self, m: &Move) -> [bool; 4] {
         if self.stated_written == Some(m.id) {
             NONE
         } else {
@@ -613,7 +613,7 @@ impl<'a> Writer<'a> {
         self.settle_before_a_turn(&mut line)?;
         let mut code = line.code;
         let mut axes = Vec::new();
-        for k in 0..6 {
+        for k in 0..4 {
             let (text, read) = self.axis_word(k, line.to[k]);
             if line.stated[k] || text != self.axis_word(k, line.from[k]).0 {
                 axes.push((k, text, read));
@@ -691,7 +691,7 @@ impl<'a> Writer<'a> {
     /// rounding error away is brought there first.
     fn settle_before_a_turn(&mut self, line: &mut MotionLine) -> Result<()> {
         let goes = |k: usize| (line.to[k] - line.from[k]).abs() > NO_TRAVEL;
-        if line.code != 1 || (0..3).any(goes) || !(3..6).any(goes) {
+        if line.code != 1 || (0..3).any(goes) || !goes(3) {
             return Ok(());
         }
         let mut astray = NONE;
@@ -718,7 +718,7 @@ impl<'a> Writer<'a> {
             read[k] = position;
         }
         let goes = |k: usize| (read[k] - held[k]).abs() > NO_TRAVEL;
-        if (0..3).any(goes) || !(3..6).any(goes) {
+        if (0..3).any(goes) || !goes(3) {
             return value;
         }
         let path = (0..3).map(|k| line.to[k] - line.from[k]).fold(0.0, f64::hypot);

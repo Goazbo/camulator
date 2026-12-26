@@ -37,6 +37,12 @@ pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f
         let message = format!("segment length must be more than zero, not {granularity}");
         return Err(Error { message, line: None });
     }
+    if machine.rotary.is_none() {
+        if let Some(line) = program.first_a_word() {
+            let message = "the machine has no A axis".to_string();
+            return Err(Error { message, line: Some(line) });
+        }
+    }
     let splitter = Splitter { machine, stock, granularity, radius: stock.max_radius() };
 
     // Count first, so that too many are refused before any memory is taken.
@@ -101,18 +107,9 @@ struct Splitter<'a> {
 }
 
 impl Splitter<'_> {
-    /// Combined angle of the rotary axes, in degrees.
-    fn angle(&self, mv: &Move) -> f64 {
-        self.machine
-            .rotary
-            .iter()
-            .map(|axis| (mv.end[axis.index] - mv.start[axis.index]).abs())
-            .fold(0.0, f64::hypot)
-    }
-
     /// Number of sections, 0 for a move that goes nowhere.
     fn count(&self, mv: &Move) -> Result<u32> {
-        let angle = self.angle(mv);
+        let angle = turned(mv);
         let sweep = match mv.motion {
             Motion::Arc { sweep, .. } => sweep.abs(),
             Motion::Rapid | Motion::Linear => 0.0,
@@ -159,7 +156,7 @@ impl Splitter<'_> {
 
     fn split_move(&self, mv: &Move, count: u32, segments: &mut Vec<Segment>) {
         let n = f64::from(count);
-        let angle = self.angle(mv);
+        let angle = turned(mv);
         let arc = match mv.motion {
             Motion::Arc { sweep, .. } => Some(sweep.abs()),
             Motion::Rapid | Motion::Linear => None,
@@ -211,14 +208,14 @@ impl Splitter<'_> {
                 // Only an arc moves an axis unevenly, so only there can a
                 // section need longer than its share.
                 if arc.is_some() {
-                    let mut moved = [0.0; 6];
+                    let mut moved = [0.0; 4];
                     for pair in axes.windows(2) {
-                        for i in 0..6 {
+                        for i in 0..4 {
                             moved[i] += (pair[1][i] - pair[0][i]).abs();
                         }
                     }
                     // The time at the axis limits for these distances.
-                    let limit = self.machine.duration(&[0.0; 6], &moved, 0.0, None);
+                    let limit = self.machine.duration(&[0.0; 4], &moved, 0.0, None);
                     minutes = minutes.max(limit);
                 }
                 (axes[4], poses[4], Path::Curved(poses), tip.max(surface))
@@ -241,6 +238,11 @@ impl Splitter<'_> {
             from = to;
         }
     }
+}
+
+/// Degrees of A.
+fn turned(mv: &Move) -> f64 {
+    (mv.end[3] - mv.start[3]).abs()
 }
 
 /// Like Move::at, but exact at both ends.

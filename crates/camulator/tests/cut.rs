@@ -2,7 +2,7 @@ use std::f64::consts::PI;
 
 use camulator::cut::{cut, touches};
 use camulator::geom::{Pose, SegmentId, Vec3};
-use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::CutterShape;
@@ -64,8 +64,8 @@ fn segment(id: SegmentId, path: Path, length: f64) -> Segment {
         line: 0,
         t0: 0.0,
         t1: 1.0,
-        start: [0.0; 6],
-        end: [0.0; 6],
+        start: [0.0; 4],
+        end: [0.0; 4],
         path,
         rapid: false,
         tool: 1,
@@ -105,14 +105,8 @@ fn on_table(x: f64, y: f64, z: f64, a: f64) -> Pose {
     let machine = Machine {
         name: "test".to_string(),
         notes: String::new(),
-        rotary: vec![RotaryAxis {
-            index: 3,
-            direction: [1.0, 0.0, 0.0],
-            center: [0.0; 3],
-            reversed: false,
-            carries: Carries::Table,
-        }],
-        max_rate: [1000.0; 6],
+        rotary: Some(RotaryAxis { center: [0.0; 2], reversed: false }),
+        max_rate: [1000.0; 4],
         feed_rule: FeedRule::XyzOnly,
         rapid_is_straight: true,
         decimals: 3,
@@ -120,7 +114,7 @@ fn on_table(x: f64, y: f64, z: f64, a: f64) -> Pose {
     };
     // With centerline zero at the origin, any stock gives the same pose.
     let any = stock(StockShape::Cylinder { length: 1.0, diameter: 1.0 });
-    machine.pose(&any, &[x, y, z, a, 0.0, 0.0])
+    machine.pose(&any, &[x, y, z, a])
 }
 
 fn voxels(grid: &dyn VoxelGrid) -> impl Iterator<Item = ([usize; 3], Vec3)> {

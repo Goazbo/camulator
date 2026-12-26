@@ -2,13 +2,13 @@ use std::f64::consts::PI;
 
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose, Vec3};
-use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
 use camulator::segment::{split, Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
 
 const EPS: f64 = 1e-9;
 /// 30 mm above the centerline, clear of the stock.
-const START: Axes = [0.0, 0.0, 30.0, 0.0, 0.0, 0.0];
+const START: Axes = [0.0, 0.0, 30.0, 0.0];
 /// Lines, arcs, a rotary move, a rapid and all of them at once.
 const MIXED: &str = "G0 X10 Y0 Z30\nG1 Z22 F200\nG1 X20.3 Y4\nG2 X30.3 Y4 I5 J0\n(comment)\n\
                      G1 A90\nG0 Z40\nG1 X5 Z25 A-30\n";
@@ -18,14 +18,8 @@ fn machine(rule: FeedRule) -> Machine {
     Machine {
         name: "test".to_string(),
         notes: String::new(),
-        rotary: vec![RotaryAxis {
-            index: 3,
-            direction: [1.0, 0.0, 0.0],
-            center: [0.0; 3],
-            reversed: false,
-            carries: Carries::Table,
-        }],
-        max_rate: [1000.0, 1000.0, 600.0, 3600.0, 3600.0, 3600.0],
+        rotary: Some(RotaryAxis { center: [0.0; 2], reversed: false }),
+        max_rate: [1000.0, 1000.0, 600.0, 3600.0],
         feed_rule: rule,
         rapid_is_straight: true,
         decimals: 3,
@@ -74,7 +68,7 @@ fn assert_close(got: f64, expected: f64, tolerance: f64) {
 
 #[track_caller]
 fn assert_axes(got: Axes, expected: Axes) {
-    for i in 0..6 {
+    for i in 0..4 {
         assert!((got[i] - expected[i]).abs() < EPS, "got {got:?}, expected {expected:?}");
     }
 }
@@ -239,7 +233,7 @@ fn a_program_without_moves_gives_no_segments() {
 #[test]
 fn turning_a_with_the_tip_on_the_centerline_still_splits() {
     // A point at radius 20 travels 20 * pi / 2 = 31.4 mm.
-    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], 1.0);
+    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 0.0, 0.0], 1.0);
     assert_eq!(segments.len(), 32);
     for s in segments {
         assert_close(s.length, 10.0 * PI / 32.0, EPS);
@@ -249,7 +243,7 @@ fn turning_a_with_the_tip_on_the_centerline_still_splits() {
 #[test]
 fn a_tip_beyond_the_stock_radius_sets_the_length_of_a_turn() {
     // The tip at radius 40 travels 40 * pi / 2 = 62.8 mm.
-    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 40.0, 0.0, 0.0, 0.0], 1.0);
+    let (_, segments) = run("G1 A90 F360\n", [10.0, 0.0, 40.0, 0.0], 1.0);
     assert_eq!(segments.len(), 63);
     for s in segments {
         assert_close(s.length, 20.0 * PI / 63.0, 1e-3);
@@ -259,14 +253,14 @@ fn a_tip_beyond_the_stock_radius_sets_the_length_of_a_turn() {
 #[test]
 fn length_is_the_larger_of_tip_travel_and_surface_travel() {
     // The tip moves 10 mm, a point at radius 20 moves 31.4 mm.
-    let (_, segments) = run("G1 X20 A90 F100\n", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0], 1.0);
+    let (_, segments) = run("G1 X20 A90 F100\n", [10.0, 0.0, 0.0, 0.0], 1.0);
     assert_eq!(segments.len(), 32);
 }
 
 #[test]
 fn an_arc_is_measured_along_the_arc() {
     // Quarter circle of radius 10: 5 pi = 15.7 mm, the chord only 14.1.
-    let (_, segments) = run("G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0, 0.0, 0.0], 1.0);
+    let (_, segments) = run("G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0], 1.0);
     assert_eq!(segments.len(), 16);
     for s in segments {
         assert_close(s.length, 5.0 * PI / 16.0, 1e-3);
@@ -406,12 +400,12 @@ fn fitted_curve_follows_a_tight_arc() {
 
 #[test]
 fn fitted_curve_follows_a_turn_at_a_large_radius() {
-    assert_fits("G1 A360 F360\n", [0.0, 0.0, 100.0, 0.0, 0.0, 0.0]);
+    assert_fits("G1 A360 F360\n", [0.0, 0.0, 100.0, 0.0]);
 }
 
 #[test]
 fn fitted_curve_follows_a_turn_on_the_centerline() {
-    assert_fits("G1 A360 F360\n", [10.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_fits("G1 A360 F360\n", [10.0, 0.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -453,7 +447,7 @@ fn minutes_follow_the_turn_length_rule_of_the_whole_move() {
     // r = 20 at the end point: 360 degrees * (40 pi + 30) / 360 / 100. The
     // radius at the end of each segment must not be used.
     let rule = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
-    let start = [0.0, 0.0, 5.0, 0.0, 0.0, 0.0];
+    let start = [0.0, 0.0, 5.0, 0.0];
     let (_, segments) = run_with(rule, "G1 Z20 A360 F100\n", start, 1.0);
     assert_shared_evenly(&segments, (40.0 * PI + 30.0) / 100.0);
 }
@@ -494,4 +488,17 @@ fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
     }
     // The integral of max(|cos|, |sin|) around the circle is 4 sqrt 2.
     assert_close(total_minutes(&segments), 40.0 * 2.0_f64.sqrt() / 1000.0, 1e-4);
+}
+
+#[test]
+fn an_a_word_on_a_machine_without_an_a_axis_is_an_error() {
+    let machine = Machine { rotary: None, ..machine(FeedRule::XyzOnly) };
+    // Also where it moves nothing, or is not a move at all.
+    for line in ["G0 A90", "G91 G0 A0", "G92 A0", "G28 A0"] {
+        let text = format!("G0 X1 (A)\n{line}\n");
+        let program = parse(&text, START, &machine.dialect).unwrap();
+        let error = split(&program, &machine, &stock(), 1.0).unwrap_err();
+        assert_eq!(error.line, Some(1), "{line}");
+        assert!(error.message.contains("no A axis"), "{error}");
+    }
 }

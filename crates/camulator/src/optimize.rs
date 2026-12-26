@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{LineContent, Motion, Move, Plane, Program};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
-use crate::machine::{Carries, Machine};
+use crate::machine::Machine;
 use crate::segment::Segment;
 use crate::stock::Stock;
 
@@ -223,7 +223,7 @@ impl Planner<'_> {
         let replacement = if rapid {
             Replacement::Rapid
         } else {
-            self.relink(start.at(from.t), moves[moves.len() - 1].at(to.t), last.rapid)?
+            self.relink(start.at(from.t), moves[moves.len() - 1].at(to.t), last.rapid)
         };
         Ok(Some(Edit {
             from,
@@ -232,19 +232,18 @@ impl Planner<'_> {
         }))
     }
 
-    fn relink(&self, start: Axes, end: Axes, ends_with_g0: bool) -> Result<Replacement> {
-        check_retreat(self.machine)?;
+    fn relink(&self, start: Axes, end: Axes, ends_with_g0: bool) -> Replacement {
         let clear_z = self.clear_z.max(start[2]).max(end[2]);
         let plunge_from_z = if ends_with_g0 {
             end[2]
         } else {
             clear_z.min(end[2] + self.settings.plunge_gap)
         };
-        Ok(Replacement::Relink {
+        Replacement::Relink {
             clear_z,
             plunge_from_z,
             plunge_feed: self.settings.plunge_feed,
-        })
+        }
     }
 }
 
@@ -254,7 +253,7 @@ fn is_certain(moves: &[Move], relink: bool) -> bool {
     let Some(first) = moves.first() else {
         return true;
     };
-    let mut needed = [false, false, relink, false, false, false];
+    let mut needed = [false, false, relink, false];
     for m in moves {
         for (axis, needed) in needed.iter_mut().enumerate() {
             *needed |= (m.end[axis] - m.start[axis]).abs() > SAME;
@@ -273,21 +272,6 @@ fn is_certain(moves: &[Move], relink: bool) -> bool {
         .iter()
         .zip(first.certain)
         .all(|(&needed, certain)| certain || !needed)
-}
-
-/// Retreating upward is only known to be clear when every rotary axis is a
-/// table along X.
-fn check_retreat(machine: &Machine) -> Result<()> {
-    let along_x = |d: [f64; 3]| d[1].hypot(d[2]) <= SAME * d[0].abs();
-    let safe = machine
-        .rotary
-        .iter()
-        .all(|axis| axis.carries == Carries::Table && along_x(axis.direction));
-    if safe {
-        Ok(())
-    } else {
-        fail("air can only be relinked when every rotary axis is a table along X")
-    }
 }
 
 fn check_settings(settings: &OptimizeSettings) -> Result<()> {
