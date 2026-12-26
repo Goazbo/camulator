@@ -9,12 +9,11 @@ use std::sync::Arc;
 use camulator::analysis::{histogram, lines_in_range, rapid_cut_lines, totals, Class};
 use camulator::gcode::parse;
 use camulator::geom::Error;
-use camulator::job::{Job, Simulation};
+use camulator::job::{estimate_bytes, Job, Simulation};
 use camulator::machine::Machine;
 use camulator::mesh;
 use camulator::optimize::{line_fates, LineFate};
 use camulator::tool::ToolLibrary;
-use camulator::voxel::estimate_bytes;
 use serde_json::{json, Value};
 
 use crate::http::{Connection, Failure, Head, Response};

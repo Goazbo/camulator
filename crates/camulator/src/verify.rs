@@ -34,12 +34,30 @@ pub struct Simulated<'a> {
     pub analysis: &'a Analysis,
 }
 
+const MAX_CLUSTER: u64 = 12;
+/// A cluster reaches this many voxels to each side of its center.
+const REACH: usize = 2;
+
+/// Grids of different size or position are an error.
+pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report> {
+    let mut comparison = Comparison::default();
+    let layers = 0..before.grid.dims()[0];
+    comparison.add(before.grid, after.grid, layers, before.segments, after.segments)?;
+    Ok(comparison.report(before.segments, after.segments))
+}
+
 /// Layers a slab needs beyond each of its ends, where the whole grid has them.
 pub const HALO: usize = REACH;
 
 /// What `compare` finds, gathered from slabs of the two grids.
 #[derive(Default)]
-pub struct Comparison {}
+pub struct Comparison {
+    surface_voxels: u64,
+    surface_differences: u64,
+    deep_differences: u64,
+    largest_cluster: u64,
+    rapid_lines: BTreeSet<LineId>,
+}
 
 impl Comparison {
     /// Takes in the X layers `layers` of the two grids, which hold `HALO` more
@@ -52,90 +70,82 @@ impl Comparison {
         before_segments: &[Segment],
         after_segments: &[Segment],
     ) -> Result<()> {
-        unimplemented!()
-    }
-
-    pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report {
-        unimplemented!()
-    }
-}
-
-const MAX_CLUSTER: u64 = 12;
-/// A cluster reaches this many voxels to each side of its center.
-const REACH: usize = 2;
-
-/// Grids of different size or position are an error.
-pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report> {
-    let (a, b) = (before.grid, after.grid);
-    if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
-        return Err(Error {
-            message: "cannot compare: the voxel grids differ in size or position".to_string(),
-            line: None,
-        });
-    }
-    let [nx, ny, nz] = a.dims();
-
-    let mut surface_voxels = 0;
-    let mut surface_differences = 0;
-    let mut deep_differences = 0;
-    let mut rapid_lines = BTreeSet::new();
-    // What the 3 x 3 voxels around each (y, z) hold, in three slices along X.
-    let outside = vec![EMPTY; ny * nz];
-    let mut previous = outside.clone();
-    let mut current = outside.clone();
-    let mut next = outside.clone();
-    let mut scratch = outside.clone();
-    neighborhood(a, 0, &mut scratch, &mut current);
-    for x in 0..nx {
-        if x + 1 < nx {
-            neighborhood(a, x + 1, &mut scratch, &mut next);
-        } else {
-            next.copy_from_slice(&outside);
+        let (a, b) = (before, after);
+        if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
+            return Err(Error {
+                message: "cannot compare: the voxel grids differ in size or position".to_string(),
+                line: None,
+            });
         }
-        for y in 0..ny {
-            for z in 0..nz {
-                let i = y * nz + z;
-                let (was, is) = (a.get(x, y, z), b.get(x, y, z));
-                let material = was == MATERIAL;
-                // At the surface: something around it is of the other kind.
-                let other = if material { EMPTY } else { SOLID };
-                let at_surface = (previous[i] | current[i] | next[i]) & other != 0;
-                surface_voxels += u64::from(at_surface);
-                if material != (is == MATERIAL) {
-                    if at_surface {
-                        surface_differences += 1;
-                    } else {
-                        deep_differences += 1;
+        let [nx, ny, nz] = a.dims();
+
+        let differences_before = self.surface_differences + self.deep_differences;
+        // What the 3 x 3 voxels around each (y, z) hold, in three slices along X.
+        let outside = vec![EMPTY; ny * nz];
+        let mut previous = outside.clone();
+        let mut current = outside.clone();
+        let mut next = outside.clone();
+        let mut scratch = outside.clone();
+        if let Some(x) = layers.start.checked_sub(1) {
+            neighborhood(a, x, &mut scratch, &mut previous);
+        }
+        neighborhood(a, layers.start, &mut scratch, &mut current);
+        for x in layers.clone() {
+            if x + 1 < nx {
+                neighborhood(a, x + 1, &mut scratch, &mut next);
+            } else {
+                next.copy_from_slice(&outside);
+            }
+            for y in 0..ny {
+                for z in 0..nz {
+                    let i = y * nz + z;
+                    let (was, is) = (a.get(x, y, z), b.get(x, y, z));
+                    let material = was == MATERIAL;
+                    // At the surface: something around it is of the other kind.
+                    let other = if material { EMPTY } else { SOLID };
+                    let at_surface = (previous[i] | current[i] | next[i]) & other != 0;
+                    self.surface_voxels += u64::from(at_surface);
+                    if material != (is == MATERIAL) {
+                        if at_surface {
+                            self.surface_differences += 1;
+                        } else {
+                            self.deep_differences += 1;
+                        }
                     }
-                }
-                if let Some(segment) = rapid(after.segments, is) {
-                    if rapid(before.segments, was).is_none() {
-                        rapid_lines.insert(segment.line);
+                    if let Some(segment) = rapid(after_segments, is) {
+                        if rapid(before_segments, was).is_none() {
+                            self.rapid_lines.insert(segment.line);
+                        }
                     }
                 }
             }
+            std::mem::swap(&mut previous, &mut current);
+            std::mem::swap(&mut current, &mut next);
         }
-        std::mem::swap(&mut previous, &mut current);
-        std::mem::swap(&mut current, &mut next);
+
+        if self.surface_differences + self.deep_differences > differences_before {
+            self.largest_cluster = self.largest_cluster.max(largest_cluster(a, b, layers));
+        }
+        Ok(())
     }
 
-    let differences = surface_differences + deep_differences;
-    let largest_cluster = if differences == 0 { 0 } else { largest_cluster(a, b) };
-    let new_rapid_cuts: Vec<LineId> = rapid_lines.into_iter().collect();
-    let minutes = |segments: &[Segment]| segments.iter().map(|s| s.minutes).sum();
-    Ok(Report {
-        passed: deep_differences == 0
-            && surface_differences * 100 <= surface_voxels
-            && largest_cluster <= MAX_CLUSTER
-            && new_rapid_cuts.is_empty(),
-        surface_differences,
-        surface_voxels,
-        deep_differences,
-        largest_cluster,
-        new_rapid_cuts,
-        minutes_before: minutes(before.segments),
-        minutes_after: minutes(after.segments),
-    })
+    pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report {
+        let new_rapid_cuts: Vec<LineId> = self.rapid_lines.into_iter().collect();
+        let minutes = |segments: &[Segment]| segments.iter().map(|s| s.minutes).sum();
+        Report {
+            passed: self.deep_differences == 0
+                && self.surface_differences * 100 <= self.surface_voxels
+                && self.largest_cluster <= MAX_CLUSTER
+                && new_rapid_cuts.is_empty(),
+            surface_differences: self.surface_differences,
+            surface_voxels: self.surface_voxels,
+            deep_differences: self.deep_differences,
+            largest_cluster: self.largest_cluster,
+            new_rapid_cuts,
+            minutes_before: minutes(before_segments),
+            minutes_after: minutes(after_segments),
+        }
+    }
 }
 
 /// The G0 segment with this id, if the voxel value is one.
@@ -176,8 +186,9 @@ fn neighborhood(grid: &dyn VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u
     }
 }
 
-/// The most differing voxels in the block around any differing one.
-fn largest_cluster(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> u64 {
+/// The most differing voxels in the block around any differing one of the X
+/// layers `layers`.
+fn largest_cluster(a: &dyn VoxelGrid, b: &dyn VoxelGrid, layers: Range<usize>) -> u64 {
     const WIDTH: usize = 2 * REACH + 1;
     let [nx, ny, nz] = a.dims();
     // The differences in the last WIDTH slices along X, 1 where they differ,
@@ -204,7 +215,8 @@ fn largest_cluster(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> u64 {
         }
 
         // The slice whose blocks are now complete.
-        let Some(center) = x.checked_sub(REACH) else { continue };
+        let center = x.checked_sub(REACH).filter(|center| layers.contains(center));
+        let Some(center) = center else { continue };
         for (i, _) in slices[center % WIDTH].iter().enumerate().filter(|(_, &d)| d != 0) {
             let (y, z) = (i / nz, i % nz);
             let count = (y.saturating_sub(REACH)..ny.min(y + REACH + 1))

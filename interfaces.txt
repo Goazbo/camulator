@@ -607,6 +607,9 @@ impl Job {
 /// most 1 GiB, at least one layer. optimize simulates the original again, slab
 /// by slab beside the output, to compare them.
 
+/// simulate and optimize have variants that take the sizes of a slab and of the
+/// view (Limits), hidden from the documentation: for the tests, no setting.
+
 /// The most memory that the grids of a run take: two slabs and two grids for
 /// viewing. u64::MAX when the voxel size is unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64;

@@ -77,51 +77,26 @@ pub fn analyze(
     settings: &Settings,
     progress: &dyn Progress,
 ) -> Result<Analysis> {
-    let workers = settings.workers.max(1);
-    let stop = Stop::new(progress);
-    let owned = owned_voxels(grid, segments.len(), workers, &stop);
-    stop.check()?;
-
-    let voxel_volume = grid.size().powi(3);
-    let mut results = Vec::with_capacity(segments.len());
-    let mut rapid_cuts = Vec::new();
-    for (segment, &voxels) in segments.iter().zip(&owned) {
-        let volume = voxels as f64 * voxel_volume;
-        let timed = !segment.rapid && segment.minutes > 0.0;
-        let load = if timed { volume / segment.minutes } else { 0.0 };
-        // Feed segments that cut nothing may still turn out to be Contact.
-        let class = if voxels > 0 { Class::Cutting } else { Class::Air };
-        if segment.rapid && voxels > 0 {
-            rapid_cuts.push(segment.id);
-        }
-        results.push(SegmentResult { class, volume, load });
-    }
-
-    let contact: Vec<AtomicBool> = segments.iter().map(|_| AtomicBool::new(false)).collect();
-    for_each(segments.len(), workers, &stop, |i| {
-        let segment = &segments[i];
-        if results[i].class == Class::Air && !segment.rapid {
-            let cutter = &tools[&segment.tool];
-            if touches(grid, segment, cutter, settings.air_margin) {
-                contact[i].store(true, Ordering::Relaxed);
-            }
-        }
-    })?;
-    for (result, contact) in results.iter_mut().zip(contact) {
-        if contact.into_inner() {
-            result.class = Class::Contact;
-        }
-    }
-    Ok(Analysis { results, rapid_cuts })
+    let mut tally = Tally::new(segments.len());
+    tally.add(grid, 0..grid.dims()[0], segments, tools, settings, progress)?;
+    Ok(tally.finish(segments, grid.size()))
 }
 
 /// What `analyze` finds, gathered from the slabs of a grid one at a time.
-pub struct Tally {}
+pub struct Tally {
+    /// Voxels each segment was the first to cut.
+    owned: Vec<AtomicU64>,
+    /// Whether the grown cutter of a segment that owns none touched material.
+    contact: Vec<AtomicBool>,
+}
 
 impl Tally {
     /// For `count` segments.
     pub fn new(count: usize) -> Tally {
-        unimplemented!()
+        Tally {
+            owned: (0..count).map(|_| AtomicU64::new(0)).collect(),
+            contact: (0..count).map(|_| AtomicBool::new(false)).collect(),
+        }
     }
 
     /// Takes in the X layers `layers` of `grid`. Each layer of the whole grid
@@ -135,11 +110,46 @@ impl Tally {
         settings: &Settings,
         progress: &dyn Progress,
     ) -> Result<()> {
-        unimplemented!()
+        let workers = settings.workers.max(1);
+        let stop = Stop::new(progress);
+        count_owned(grid, layers, &self.owned, workers, &stop);
+        stop.check()?;
+        for_each(segments.len(), workers, &stop, |i| {
+            let segment = &segments[i];
+            // Those that cut, or are already known to touch, need no look.
+            let known = self.owned[i].load(Ordering::Relaxed) > 0
+                || self.contact[i].load(Ordering::Relaxed);
+            if !known && !segment.rapid {
+                let cutter = &tools[&segment.tool];
+                if touches(grid, segment, cutter, settings.air_margin) {
+                    self.contact[i].store(true, Ordering::Relaxed);
+                }
+            }
+        })
     }
 
     pub fn finish(self, segments: &[Segment], voxel_size: f64) -> Analysis {
-        unimplemented!()
+        let voxel_volume = voxel_size.powi(3);
+        let mut results = Vec::with_capacity(segments.len());
+        let mut rapid_cuts = Vec::new();
+        for ((segment, voxels), contact) in segments.iter().zip(self.owned).zip(self.contact) {
+            let voxels = voxels.into_inner();
+            let volume = voxels as f64 * voxel_volume;
+            let timed = !segment.rapid && segment.minutes > 0.0;
+            let load = if timed { volume / segment.minutes } else { 0.0 };
+            let class = if voxels > 0 {
+                Class::Cutting
+            } else if contact.into_inner() {
+                Class::Contact
+            } else {
+                Class::Air
+            };
+            if segment.rapid && voxels > 0 {
+                rapid_cuts.push(segment.id);
+            }
+            results.push(SegmentResult { class, volume, load });
+        }
+        Analysis { results, rapid_cuts }
     }
 }
 
@@ -211,22 +221,27 @@ fn cutting_feeds<'a>(
         .map(|(result, segment)| (result.load, segment))
 }
 
-/// How many voxels each of the `count` segments was the first to cut, in one
-/// pass over the grid. Incomplete when cancelled.
-fn owned_voxels(grid: &dyn VoxelGrid, count: usize, workers: usize, stop: &Stop) -> Vec<u64> {
-    let [nx, ny, nz] = grid.dims();
-    // Indexed by id - 1.
-    let owned: Vec<AtomicU64> = (0..count).map(|_| AtomicU64::new(0)).collect();
+/// Adds to `owned`, indexed by id - 1, the voxels of the layers that each
+/// segment was the first to cut, in one pass over them. Incomplete when
+/// cancelled.
+fn count_owned(
+    grid: &dyn VoxelGrid,
+    layers: Range<usize>,
+    owned: &[AtomicU64],
+    workers: usize,
+    stop: &Stop,
+) {
+    let [_, ny, nz] = grid.dims();
     // NEVER wraps around and MATERIAL is past the end.
     let add = |id: SegmentId, voxels: u64| {
         if let Some(total) = owned.get((id as usize).wrapping_sub(1)) {
             total.fetch_add(voxels, Ordering::Relaxed);
         }
     };
-    let next_slice = AtomicUsize::new(0);
-    in_parallel(workers.min(nx), stop, || loop {
+    let next_slice = AtomicUsize::new(layers.start);
+    in_parallel(workers.min(layers.len()), stop, || loop {
         let x = next_slice.fetch_add(1, Ordering::Relaxed);
-        if x >= nx {
+        if x >= layers.end {
             return;
         }
         for y in 0..ny {
@@ -246,5 +261,4 @@ fn owned_voxels(grid: &dyn VoxelGrid, count: usize, workers: usize, stop: &Stop)
             add(owner, run);
         }
     });
-    owned.into_iter().map(AtomicU64::into_inner).collect()
 }

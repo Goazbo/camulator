@@ -38,69 +38,88 @@ pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
 
 /// Returns an error, not a crash, when memory cannot be allocated.
 pub fn create(stock: &Stock, voxel: f64) -> Result<Box<dyn VoxelGrid>> {
-    stock.validate()?;
-    if !(voxel > 0.0 && voxel.is_finite()) {
-        return fail(format!("voxel size must be more than zero, not {voxel}"));
-    }
-    let bytes = estimate_bytes(stock, voxel);
-    let too_large = || Error {
-        message: format!(
-            "not enough memory for {voxel} mm voxels ({bytes} bytes needed); use a larger voxel size"
-        ),
-        line: None,
-    };
-    let dims = dims_for(stock, voxel).filter(|_| bytes < u64::MAX).ok_or_else(too_large)?;
-    if available_memory().map_or(false, |available| bytes > available) {
-        return Err(too_large());
-    }
-    let count = usize::try_from(bytes / BYTES_PER_VOXEL).map_err(|_| too_large())?;
-    let mut voxels = Vec::new();
-    voxels.try_reserve_exact(count).map_err(|_| too_large())?;
-    voxels.resize_with(count, || AtomicU32::new(MATERIAL));
-
-    // No dimension is larger than the count, which fits.
-    let dims = dims.map(|n| n as usize);
-    let origin = stock.bounds().min.map(|min| min + voxel / 2.0);
-    let mut grid = DenseGrid { size: voxel, dims, origin, voxels };
-    grid.clear_outside(stock);
-    Ok(Box::new(grid))
+    create_layers(stock, voxel, 0..dims(stock, voxel)?[0])
 }
 
 /// The voxels along each side of the whole grid. An error when the stock or
 /// voxel size is unusable, or there are too many voxels to ever simulate.
 pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
-    unimplemented!()
+    stock.validate()?;
+    if !(voxel > 0.0 && voxel.is_finite()) {
+        return fail(format!("voxel size must be more than zero, not {voxel}"));
+    }
+    let count = |[x, y, z]: [u64; 3]| x.checked_mul(y)?.checked_mul(z);
+    let countable = |n| n <= MAX_VOXELS && usize::try_from(n).is_ok();
+    match dims_for(stock, voxel).filter(|&d| count(d).map_or(false, countable)) {
+        // No dimension is larger than the count, which fits.
+        Some(dims) => Ok(dims.map(|n| n as usize)),
+        None => fail(format!("{voxel} mm voxels are too many to simulate; use a larger voxel size")),
+    }
 }
 
 /// The layers along X, in order, cut into slabs whose voxels take at most
 /// `bytes`, but at least one layer each. Errors as `dims`.
 pub fn slabs(stock: &Stock, voxel: f64, bytes: u64) -> Result<Vec<Range<usize>>> {
-    unimplemented!()
+    let [nx, ny, nz] = dims(stock, voxel)?;
+    let layer = ny as u64 * nz as u64 * BYTES_PER_VOXEL;
+    let thickness = (bytes / layer).clamp(1, nx as u64) as usize;
+    Ok((0..nx).step_by(thickness).map(|x| x..nx.min(x + thickness)).collect())
 }
 
 /// Only these X layers of the grid that `create` would give: its layer
 /// `layers.start` is layer 0 here. Its `origin` is that of the whole grid, so
 /// centers and values are the same numbers.
 pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<Box<dyn VoxelGrid>> {
-    unimplemented!()
+    let [nx, ny, nz] = dims(stock, voxel)?;
+    assert!(layers.start < layers.end && layers.end <= nx, "layers {layers:?} of {nx}");
+    let origin = stock.bounds().min.map(|min| min + voxel / 2.0);
+    let mut grid = DenseGrid::new(voxel, [layers.len(), ny, nz], origin)?;
+    grid.first_layer = layers.start;
+    grid.clear_outside(stock);
+    Ok(Box::new(grid))
 }
 
 /// A grid of nothing but material, whatever the stock, to copy voxels into.
 pub fn blank(size: f64, dims: [usize; 3], origin: Vec3) -> Result<Box<dyn VoxelGrid>> {
-    unimplemented!()
+    Ok(Box::new(DenseGrid::new(size, dims, origin)?))
 }
 
-const BYTES_PER_VOXEL: u64 = std::mem::size_of::<AtomicU32>() as u64;
+/// About 4 TB as one grid.
+const MAX_VOXELS: u64 = 1 << 40;
+
+pub(crate) const BYTES_PER_VOXEL: u64 = std::mem::size_of::<AtomicU32>() as u64;
 
 /// One number per voxel. Z runs fastest, then Y, then X.
 struct DenseGrid {
     size: f64,
     dims: [usize; 3],
+    /// Of the whole grid, of which this may be the layers from `first_layer`.
     origin: Vec3,
+    first_layer: usize,
     voxels: Vec<AtomicU32>,
 }
 
 impl DenseGrid {
+    /// All material.
+    fn new(size: f64, dims: [usize; 3], origin: Vec3) -> Result<DenseGrid> {
+        let [x, y, z] = dims.map(|n| n as u64);
+        let bytes = x.saturating_mul(y).saturating_mul(z).saturating_mul(BYTES_PER_VOXEL);
+        let too_large = || Error {
+            message: format!(
+                "not enough memory for the voxel grid ({bytes} bytes needed); use a larger voxel size"
+            ),
+            line: None,
+        };
+        if available_memory().map_or(false, |available| bytes > available) {
+            return Err(too_large());
+        }
+        let count = usize::try_from(bytes / BYTES_PER_VOXEL).map_err(|_| too_large())?;
+        let mut voxels = Vec::new();
+        voxels.try_reserve_exact(count).map_err(|_| too_large())?;
+        voxels.resize_with(count, || AtomicU32::new(MATERIAL));
+        Ok(DenseGrid { size, dims, origin, first_layer: 0, voxels })
+    }
+
     #[inline]
     fn index(&self, x: usize, y: usize, z: usize) -> usize {
         let [nx, ny, nz] = self.dims;
@@ -113,16 +132,16 @@ impl DenseGrid {
     /// same cross-section all along X, so the first slice serves for the rest.
     fn clear_outside(&mut self, stock: &Stock) {
         let [_, ny, nz] = self.dims;
-        let (origin, size) = (self.origin, self.size);
+        let (origin, size, first_layer) = (self.origin, self.size, self.first_layer);
         let at = |axis: usize, i: usize| origin[axis] + i as f64 * size;
         let (first, rest) = self.voxels.split_at_mut(ny * nz);
         for (i, voxel) in first.iter_mut().enumerate() {
-            if !stock.contains([at(0, 0), at(1, i / nz), at(2, i % nz)]) {
+            if !stock.contains([at(0, first_layer), at(1, i / nz), at(2, i % nz)]) {
                 *voxel.get_mut() = NEVER;
             }
         }
         let end = stock.bounds().max[0];
-        for (x, slice) in (1..).zip(rest.chunks_mut(ny * nz)) {
+        for (x, slice) in (first_layer + 1..).zip(rest.chunks_mut(ny * nz)) {
             let past_the_end = at(0, x) > end;
             for (voxel, pattern) in slice.iter_mut().zip(first.iter_mut()) {
                 *voxel.get_mut() = if past_the_end { NEVER } else { *pattern.get_mut() };
@@ -142,6 +161,10 @@ impl VoxelGrid for DenseGrid {
 
     fn origin(&self) -> Vec3 {
         self.origin
+    }
+
+    fn first_layer(&self) -> usize {
+        self.first_layer
     }
 
     #[inline]
@@ -168,6 +191,7 @@ impl std::fmt::Debug for DenseGrid {
             .field("size", &self.size)
             .field("dims", &self.dims)
             .field("origin", &self.origin)
+            .field("first_layer", &self.first_layer)
             .finish()
     }
 }

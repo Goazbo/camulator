@@ -200,6 +200,9 @@ struct Sweep<'a> {
     origin: Vec3,
     size: f64,
     dims: [usize; 3],
+    /// Index in the whole grid of voxel 0 along each axis: a slab starts
+    /// further along X.
+    first: [usize; 3],
 }
 
 impl<'a> Sweep<'a> {
@@ -213,6 +216,7 @@ impl<'a> Sweep<'a> {
             origin: grid.origin(),
             size: grid.size(),
             dims: grid.dims(),
+            first: [grid.first_layer(), 0, 0],
         }
     }
 
@@ -275,14 +279,15 @@ impl<'a> Sweep<'a> {
     fn span(&self, axis: usize, [low, high]: [f64; 2]) -> Range<usize> {
         let count = self.dims[axis] as f64;
         let index = |value: f64| (value - self.origin[axis]) / self.size;
+        let skipped = self.first[axis] as f64;
         // Clamped while still f64: the values can be far outside the grid.
-        let first = index(low).ceil().max(0.0).min(count) as usize;
-        let end = (index(high).floor() + 1.0).max(0.0).min(count) as usize;
+        let first = (index(low).ceil() - skipped).max(0.0).min(count) as usize;
+        let end = (index(high).floor() + 1.0 - skipped).max(0.0).min(count) as usize;
         first..end.max(first)
     }
 
     fn center(&self, axis: usize, index: usize) -> f64 {
-        self.origin[axis] + index as f64 * self.size
+        self.origin[axis] + (self.first[axis] + index) as f64 * self.size
     }
 
     /// Call `visit` with every column the pieces may sweep and the voxels of it

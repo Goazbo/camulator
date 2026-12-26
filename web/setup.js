@@ -168,9 +168,9 @@ export function createSetup(app) {
       memory.className = "bad";
     } else {
       const size = bytes >= 1e9 ? `${fixed(bytes / 1e9, 1)} GB` : `${fixed(bytes / 1e6, 1)} MB`;
-      memory.textContent = `The voxel grid needs about ${size} of memory.`;
+      memory.textContent = `The voxel grids need about ${size} of memory.`;
       if (bytes >= WARN_BYTES) {
-        memory.textContent += " That is a lot: a larger voxel size needs much less.";
+        memory.textContent += " A voxel this fine takes a long time: a larger one is much faster.";
         memory.className = "warn";
       }
     }
