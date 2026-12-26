@@ -11,6 +11,8 @@ its Rust tests or interfaces.txt. Keep it that way.
                    they are not kept in this repository)
   refsim.cpp       the stock simulator, dexels, 3 and 4 axis
   run.py           rs274 -> refsim, and camsim + comparison where it can
+  e2e.py           the end-to-end check of camulator: rs274 -> refsim on a
+                   program before and after "camulator optimize"
   volumes.py       refsim against volumes worked out by hand
   exact3axis.py    exact surface for two 3 axis files, to settle disputes
   jobs/NAME.job    stock, tools and rotation sense for ../data/NAME.nc; the
@@ -46,6 +48,73 @@ results have a surface or step within one cell.
 run.py exits 1 if any file fails or the simulators disagree, after doing all
 the files. The one known error of camsim, in pub_3axis_scorpion, is listed in
 run.py with its exact size and does not count (see below).
+
+
+END TO END CHECK
+----------------
+  python3 e2e.py PREFIX OUT --camulator BINARY [NAME ...]
+  python3 e2e.py PREFIX OUT --self-test          needs no camulator
+
+For every ../data program with a job in jobs/ (--data DIR for another place):
+writes OUT/NAME.job.json, runs "BINARY optimize OUT/NAME.job.json -o
+OUT/NAME.opt.nc" and simulates the original and the output with rs274 and
+refsim. A program fails when
+
+  - camulator exits with anything but 0 (1 must come with a message);
+  - refsim compare fails;
+  - rapids cut over 0.01 mm3 more than in the original, in any dexel direction;
+  - the output takes more than 0.01 s longer;
+  - a program with known air (gen_3axis_pocket_air, gen_4axis_air_toolchange)
+    saves less than 25 % or 10 %. Removing only the passes clear above or
+    beside the stock by hand saves 45 % and 27 %;
+  - gen_3axis_no_air is not returned byte for byte.
+
+Job file. refsim states the stock in program coordinates; camulator's stock
+frame has X from 0 along the stock and Y Z 0 in the middle of the cross
+section, and stock = program + program zero. So for a box X0 Y0 Z0 X1 Y1 Z1
+the size is the differences, xy_zero is (-X0, -(Y0+Y1)/2), and z_zero is
+Surface if Z1 = 0 or Centerline if Z0 = -Z1; anything else is refused. A
+cylinder X0 X1 R AY AZ gives length X1-X0, diameter 2R, xy_zero (-X0, -AY),
+Centerline if AZ = 0, Surface if AZ = -R. The machine is
+../../../../machines/makera-z1-pro.json (--machine FILE) with the rotary
+center at refsim's axis in the stock frame, and "reversed" true for sense
+stock (camulator: a positive angle turns the tool right handed about the axis
+relative to the stock, so without it the stock turns left handed). By hand:
+sense stock, A90, a tool above on program Y0 is over the stock's +Y side in
+both conventions; the self-test confirms refsim's half of this. V and tapered
+angles are included angles in camulator, half angle for refsim's taper.
+start_tool becomes tool 0. Voxel 0.25 mm (--voxel), air margin one voxel.
+
+Start position. rs274 assumes a start at 0 0 0. A G0 to X0 Y0 A0, 30 mm above
+the stock, is put in front of each program, and camulator's job has the same
+start.
+
+Cell 0.05 mm, tolerance 0.01 mm. compare forgives a difference where both
+results have a surface within one cell, so a pass of depth h is only caught if
+h - cell > tolerance: at cell 0.25 the self-test's 0.1 mm cases and its 1
+degree case are all accepted. 0.05 catches 0.1 mm. 0.01 mm is well above what
+rounding can move (3 decimals in the output, 4 printed by rs274, 0.0025 mm in
+inches; 0.0013 mm seen for a split X and A move) and well below 0.05.
+
+Time is computed from rs274's moves and the machine file: G0 takes as long as
+its slowest axis, feed moves follow the F rule but no axis goes over its
+limit, no acceleration.
+
+NOT CAUGHT
+  - Differences under about 0.06 mm deep or wide, and on slopes somewhat more.
+    A rotary error below about 0.4 degrees at radius 10.
+  - Which material the rapids cut, when the original's rapids cut too: only
+    the volumes are compared. Exact sets would need refsim to write them.
+  - Anything a real controller does differently: a G0 that is not straight
+    (refsim's is), acceleration, so also whether the output is really faster.
+  - The job conventions agreeing with the real machine (see NOT CONFIRMED), and
+    chuck or clamp collisions.
+  - How much air camulator leaves, beyond the two thresholds.
+  - G0 replaced in place along a straight move: the Z1 profile has no straight
+    G0, so camulator only relinks. --machine with "rapid_is_straight": true
+    exercises it.
+  - A program that moves without a tool before the first tool change is
+    simulated with the job's first tool for those moves.
 
 
 CAMSIM AND MEMORY

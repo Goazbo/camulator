@@ -105,6 +105,9 @@ PHASE 3 - FIRST USABLE VERSION
 [ ] 3.2  End to end test with the external simulator: original and optimized
          gcode leave the same stock, and camulator's stock matches the
          external one within about a voxel. needs 1.5, 1.6
+         Done: the first half, ./test.py --long e2e. Only two of the twelve
+         programs have air to remove, and none as part of a single line with a
+         straight G0. Open: camulator's stock against the external one.
 [ ] 3.3  Measure speed and memory at 0.1 mm voxels; fix the slow parts.
 [ ] 3.4  Confirm the Z1 Pro profile on the machine: F rule, speed limits,
          A direction, straight G0, what M6 does, and whether the F formula

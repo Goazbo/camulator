@@ -10,7 +10,8 @@ A long test is marked #[ignore = "long"]. A module's long tests are due when
 something they depend on changed since they last passed: the module, any module
 it or its test uses, the test itself, the test data, or the build settings.
 "reference" is the external simulators against tests/reference; it needs
-tests/reference/setup.sh target/reference/prefix once.
+tests/reference/setup.sh target/reference/prefix once. "e2e" optimizes the test
+programs and has the external simulators compare the stock before and after.
 """
 import argparse
 import hashlib
@@ -29,6 +30,7 @@ LONG = '#[ignore = "long"]'
 # Low-level modules first, so that the first failure is the closest to the cause.
 MODULES = re.findall(r"^pub mod (\w+);", (CRATE / "src/lib.rs").read_text(), re.M)
 MEMORY = 6 << 30
+EXTERNAL = ["reference", "e2e"]
 
 
 def used_modules(module):
@@ -51,6 +53,9 @@ def inputs(target):
     if target == "reference":
         reference = (CRATE / "tests/reference").rglob("*")
         return data + [p for p in reference if p.is_file() and "__pycache__" not in p.parts]
+    if target == "e2e":
+        sources = [p for p in (ROOT / "crates").rglob("src/*.rs")]
+        return inputs("reference") + sources + list((ROOT / "machines").glob("*.json"))
     test = CRATE / f"tests/{target}.rs"
     files = [CRATE / f"src/{m}.rs" for m in used_modules(target)]
     files += [test, CRATE / "src/lib.rs", CRATE / "Cargo.toml", ROOT / "Cargo.toml",
@@ -78,7 +83,7 @@ def is_due(target):
 
 def long_targets():
     tests = {m: CRATE / f"tests/{m}.rs" for m in MODULES}
-    return [m for m, p in tests.items() if p.exists() and LONG in p.read_text()] + ["reference"]
+    return [m for m, p in tests.items() if p.exists() and LONG in p.read_text()] + EXTERNAL
 
 
 def limit_memory():
@@ -92,22 +97,31 @@ def run(*command):
     return subprocess.run([str(c) for c in command], cwd=ROOT, preexec_fn=limit_memory).returncode == 0
 
 
-def run_reference(prefix):
-    """Three parts at a time. The largest program takes as long as the others
-    together. No memory limit here: run.py sets one for camsim, which needs up
-    to 3.5 GB for the largest and 2.3 GB for the others."""
-    largest = "pub_3axis_scorpion"
-    others = sorted(p.stem for p in (CRATE / "tests/data").glob("*.nc") if p.stem != largest)
-    parts = {"volumes": ["volumes.py"], "largest": ["run.py", largest], "others": ["run.py", *others]}
-    if not (CRATE / f"tests/data/{largest}.nc").exists():
+def run_external(target, prefix):
+    """In parts, side by side. No memory limit here: the scripts set their own
+    for the simulators, which need up to 3.5 GB for the largest program and
+    2.3 GB for the others."""
+    largest, slowest = "pub_3axis_scorpion", "pub_3axis_buildbotics_logo"
+    names = sorted(p.stem for p in (CRATE / "tests/data").glob("*.nc"))
+    if largest not in names:
         print("the public programs are missing: run tests/reference/fetch_public.py")
         return False
+    if target == "reference":
+        others = [n for n in names if n != largest]
+        parts = {"volumes": ["volumes.py"], "largest": ["run.py", largest], "others": ["run.py", *others]}
+    else:
+        if not run("cargo", "build", "--offline", "-q", "--release", "-p", "camulator-cli"):
+            return False
+        others = [n for n in names if n not in (largest, slowest)]
+        binary = ["--camulator", ROOT / "target/release/camulator"]
+        groups = [[slowest], [largest], others[::2], others[1::2]]
+        parts = {f"e2e{i}": ["e2e.py", *binary, *group] for i, group in enumerate(groups)}
     started = []
-    for name, (script, *programs) in parts.items():
+    for name, (script, *arguments) in parts.items():
         out = REFERENCE / name
         out.mkdir(parents=True, exist_ok=True)
         with open(out / "log.txt", "w") as log:
-            command = [sys.executable, "-B", CRATE / "tests/reference" / script, prefix, out, *programs]
+            command = [sys.executable, "-B", CRATE / "tests/reference" / script, prefix, out, *arguments]
             started.append((out, subprocess.Popen(command, cwd=ROOT, stdout=log, stderr=log)))
     ok = True
     for out, process in started:
@@ -122,12 +136,12 @@ def run_long(target):
     before = fingerprint(target)
     start = time.time()
     print(f"\n== long: {target}", flush=True)
-    if target == "reference":
+    if target in EXTERNAL:
         prefix = REFERENCE / "prefix"
         if not prefix.exists():
             print("skipped: run crates/camulator/tests/reference/setup.sh target/reference/prefix")
             return None
-        ok = run_reference(prefix)
+        ok = run_external(target, prefix)
     else:
         # Only the long ones: the short ones have just run.
         ok = run("cargo", "test", "--offline", "-q", "--profile", "long", "-p", "camulator",
@@ -147,7 +161,7 @@ def main():
     parser.add_argument("--long", action="store_true")
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args()
-    unknown = set(args.modules) - set(MODULES) - {"reference"}
+    unknown = set(args.modules) - set(MODULES) - set(EXTERNAL)
     if unknown:
         parser.error(f"unknown module: {' '.join(sorted(unknown))}")
 
