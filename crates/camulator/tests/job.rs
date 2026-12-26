@@ -1,0 +1,870 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use camulator::analysis::{Analysis, Class, Settings};
+use camulator::emit::emit;
+use camulator::gcode::parse;
+use camulator::geom::Axes;
+use camulator::job::{save_gcode, Job, Optimized, Simulation};
+use camulator::machine::{Carries, Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement};
+use camulator::sim::Progress;
+use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::tool::{CutterShape, Tool};
+use camulator::verify::Report;
+use camulator::voxel::{create, VoxelGrid, MATERIAL};
+
+// Unless a test says otherwise: a 20 x 10 x 5 box of 0.5 mm voxels, X0 Y0 at
+// the middle of its left end, Z0 on top. So the stock is X 0..20, Y -5..5,
+// Z -5..0 in program coordinates. T1 is a flat cutter of diameter 4, T2 of 2.
+// G0 is straight at 1200 mm/min, segments are 1 mm, the air margin 0.5 mm.
+
+const EPS: f64 = 1e-9;
+
+// helpers
+
+fn machine() -> Machine {
+    Machine {
+        name: "test".to_string(),
+        notes: "made up".to_string(),
+        rotary: vec![],
+        max_rate: [1200.0, 1200.0, 1200.0, 36000.0, 36000.0, 36000.0],
+        feed_rule: FeedRule::XyzOnly,
+        rapid_is_straight: true,
+        decimals: 3,
+        dialect: Dialect::default(),
+    }
+}
+
+/// A table A axis along X through the stock centerline.
+fn rotary_machine() -> Machine {
+    let a = RotaryAxis {
+        index: 3,
+        direction: [1.0, 0.0, 0.0],
+        center: [0.0, 0.0, 0.0],
+        reversed: true,
+        carries: Carries::Table,
+    };
+    Machine { rotary: vec![a], ..machine() }
+}
+
+fn flat(diameter: f64) -> Tool {
+    Tool {
+        id: format!("flat{diameter}"),
+        name: format!("flat {diameter}"),
+        shape: CutterShape::Flat { diameter },
+    }
+}
+
+fn ball(diameter: f64) -> Tool {
+    Tool {
+        id: format!("ball{diameter}"),
+        name: format!("ball {diameter}"),
+        shape: CutterShape::Ball { diameter },
+    }
+}
+
+fn box_stock(x: f64, y: f64, z: f64, xy_zero: [f64; 2]) -> Stock {
+    Stock { shape: StockShape::Box { x, y, z }, z_zero: ZZero::Surface, xy_zero }
+}
+
+fn job(gcode: &str) -> Job {
+    Job {
+        gcode: gcode.to_string(),
+        stock: box_stock(20.0, 10.0, 5.0, [0.0, 0.0]),
+        machine: machine(),
+        tools: BTreeMap::from([(1, flat(4.0)), (2, flat(2.0))]),
+        start: [0.0, 0.0, 10.0, 0.0, 0.0, 0.0],
+        voxel: 0.5,
+        granularity: 1.0,
+        analysis: Settings { air_margin: 0.5, workers: 2 },
+        optimize: OptimizeSettings {
+            min_air_run: 5.0,
+            lead_in: 1.0,
+            clearance: 2.0,
+            plunge_gap: 1.0,
+            plunge_feed: 300.0,
+        },
+    }
+}
+
+/// Records the progress, and may ask to cancel.
+#[derive(Default)]
+struct Watch {
+    cancel: bool,
+    reports: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Progress for Watch {
+    fn report(&self, done: usize, total: usize) {
+        self.reports.lock().unwrap().push((done, total));
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel
+    }
+}
+
+impl Watch {
+    fn cancelling() -> Watch {
+        Watch { cancel: true, ..Watch::default() }
+    }
+
+    #[track_caller]
+    fn assert_sane(&self) {
+        let reports = self.reports.lock().unwrap();
+        assert!(!reports.is_empty(), "no progress was reported");
+        for &(done, total) in reports.iter() {
+            assert!(done <= total, "{done} of {total}");
+        }
+    }
+}
+
+#[track_caller]
+fn simulate(job: &Job) -> Simulation {
+    job.simulate(&Watch::default()).expect("a simulation")
+}
+
+#[track_caller]
+fn optimize(job: &Job) -> (Simulation, Optimized) {
+    let before = simulate(job);
+    let after = job.optimize(&before, &Watch::default()).expect("an optimization");
+    (before, after)
+}
+
+fn volume(simulation: &Simulation) -> f64 {
+    simulation.analysis.results.iter().map(|r| r.volume).sum()
+}
+
+fn minutes(simulation: &Simulation) -> f64 {
+    simulation.segments.iter().map(|s| s.minutes).sum()
+}
+
+fn saved_minutes(optimized: &Optimized) -> f64 {
+    optimized.report.minutes_before - optimized.report.minutes_after
+}
+
+/// Voxels that are material in one grid and not in the other.
+fn differences(a: &dyn VoxelGrid, b: &dyn VoxelGrid) -> usize {
+    assert_eq!(a.dims(), b.dims());
+    let [nx, ny, nz] = a.dims();
+    let mut count = 0;
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                count += usize::from((a.get(x, y, z) == MATERIAL) != (b.get(x, y, z) == MATERIAL));
+            }
+        }
+    }
+    count
+}
+
+#[track_caller]
+fn assert_passed(optimized: &Optimized) {
+    assert!(optimized.report.passed, "{:?}", optimized.report);
+}
+
+/// A directory of its own, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let name = format!(
+            "camulator-job-{}-{}-{nanos}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        );
+        let path = std::env::temp_dir().join(name);
+        std::fs::create_dir(&path).unwrap();
+        TempDir(path)
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// save and load
+
+/// CRLF, a blank line, characters JSON must escape, non-ASCII comments and no
+/// newline at the end.
+const AWKWARD_GCODE: &str = "(Fräse Ø4 – 深さ \"1\" \\ 🙂)\r\nG21\tG90\r\n\r\nG0 X1 ; höher\r\nG1 X2 F100";
+
+/// Every field, also the nested ones, differs from what `job` has.
+fn unusual_job() -> Job {
+    let shape = StockShape::Cylinder { length: 41.5, diameter: 12.25 };
+    let rotary = RotaryAxis {
+        index: 4,
+        direction: [0.0, 1.0, 0.0],
+        center: [1.0, 2.0, -3.5],
+        reversed: true,
+        carries: Carries::Head,
+    };
+    let machine = Machine {
+        name: "other".to_string(),
+        notes: "measured: ±0.1 µm".to_string(),
+        rotary: vec![rotary],
+        max_rate: [1100.0, 1200.5, 600.0, 1800.0, 1700.0, 1600.0],
+        feed_rule: FeedRule::TurnLength { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
+        rapid_is_straight: false,
+        decimals: 4,
+        dialect: Dialect {
+            drop_turns: Some("G92.4 A0 S0".to_string()),
+            max_line_length: Some(63),
+        },
+    };
+    let v = CutterShape::V { angle: 90.0, tip_diameter: 0.2, diameter: 6.35 };
+    let tapered = CutterShape::TaperedBall { angle: 20.0, tip_radius: 0.5, diameter: 6.0 };
+    let tool = |id: &str, shape| Tool { id: id.to_string(), name: format!("{id} – fin"), shape };
+    Job {
+        gcode: AWKWARD_GCODE.to_string(),
+        stock: Stock { shape, z_zero: ZZero::Centerline, xy_zero: [1.5, -2.25] },
+        machine,
+        tools: BTreeMap::from([(0, tool("v", v)), (12, tool("taper", tapered))]),
+        start: [1.0, -2.0, 30.5, 45.0, -90.0, 180.0],
+        voxel: 0.37,
+        granularity: 0.8,
+        analysis: Settings { air_margin: 0.7, workers: 3 },
+        optimize: OptimizeSettings {
+            min_air_run: 7.5,
+            lead_in: 1.25,
+            clearance: 3.5,
+            plunge_gap: 0.75,
+            plunge_feed: 123.0,
+        },
+    }
+}
+
+#[track_caller]
+fn round_trip(job: &Job) -> Job {
+    let dir = TempDir::new();
+    let path = dir.file("a.job");
+    job.save(&path).unwrap();
+    Job::load(&path).unwrap()
+}
+
+#[test]
+fn a_loaded_job_equals_the_saved_one() {
+    let job = unusual_job();
+    assert_eq!(round_trip(&job), job);
+}
+
+#[test]
+fn numbers_survive_a_round_trip_exactly() {
+    // Values that need all 17 digits, as a computed setting may have.
+    let mut job = unusual_job();
+    for i in 1..200 {
+        let n = f64::from(i);
+        job.start = [n / 7.0, -n / 3.0, n.sqrt(), n.ln(), n.sin(), 1.0 / n];
+        job.voxel = n / 11.0;
+        assert_eq!(round_trip(&job), job);
+    }
+}
+
+#[test]
+fn the_gcode_text_survives_a_round_trip_byte_for_byte() {
+    for gcode in [AWKWARD_GCODE, "", "\n", "\r\n", "G0 X1\nG0 X2\r\nG0 X3\r", "\u{feff}G0 X1\n"] {
+        assert_eq!(round_trip(&job(gcode)).gcode.as_bytes(), gcode.as_bytes(), "{gcode:?}");
+    }
+}
+
+#[test]
+fn saving_replaces_an_existing_job_and_leaves_nothing_else() {
+    let dir = TempDir::new();
+    let path = dir.file("a.job");
+    unusual_job().save(&path).unwrap();
+    let shorter = job("G0 X1\n");
+    shorter.save(&path).unwrap();
+    assert_eq!(Job::load(&path).unwrap(), shorter);
+    assert_eq!(dir.names(), ["a.job"]);
+}
+
+/// A directory that cannot be written stops a save that writes beside the old
+/// file, while the old file itself stays writable.
+#[cfg(unix)]
+#[test]
+fn a_failed_save_leaves_the_old_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new();
+    let path = dir.file("a.job");
+    let old = job("G0 X1\n");
+    old.save(&path).unwrap();
+    let mode = |mode| std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    // Root ignores permissions; there is nothing to test then.
+    if std::fs::write(dir.file("probe"), "").is_ok() {
+        mode(0o700).unwrap();
+        return;
+    }
+    let result = unusual_job().save(&path);
+    mode(0o700).unwrap();
+    let error = result.expect_err("the directory is read only");
+    assert!(error.message.contains("a.job"), "{error}");
+    assert_eq!(Job::load(&path).unwrap(), old);
+}
+
+#[test]
+fn saving_where_there_is_no_directory_is_an_error_that_names_the_file() {
+    let dir = TempDir::new();
+    let error = job("").save(&dir.file("no/such.job")).unwrap_err();
+    assert!(error.message.contains("such.job"), "{error}");
+}
+
+#[track_caller]
+fn assert_load_error(path: &Path, what: &str) {
+    let error = Job::load(path).expect_err(what);
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(error.message.contains(name), "{what}: {error}");
+}
+
+#[test]
+fn loading_a_missing_file_is_an_error_that_names_it() {
+    let dir = TempDir::new();
+    assert_load_error(&dir.file("missing.job"), "missing");
+}
+
+#[test]
+fn loading_broken_json_is_an_error_that_names_the_file() {
+    let dir = TempDir::new();
+    let path = dir.file("broken.job");
+    job("G0 X1\n").save(&path).unwrap();
+    let whole = std::fs::read(&path).unwrap();
+    let cut_off = &whole[..whole.len() / 2];
+    for text in [cut_off, b"", b"{", b"[]", b"null", b"\xff\xfe"] {
+        std::fs::write(&path, text).unwrap();
+        assert_load_error(&path, &String::from_utf8_lossy(text));
+    }
+}
+
+/// A saved job as JSON, for a test to damage.
+fn saved_json(path: &Path) -> serde_json::Value {
+    unusual_job().save(path).unwrap();
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn loading_a_job_with_an_unknown_field_is_an_error() {
+    let dir = TempDir::new();
+    let path = dir.file("unknown.job");
+    let good = saved_json(&path);
+
+    let places = [
+        "", "/machine", "/stock", "/stock/shape/Cylinder", "/tools/0", "/tools/0/shape/V",
+        "/analysis", "/optimize",
+    ];
+    for place in places {
+        let mut bad = good.clone();
+        let object = bad.pointer_mut(place).and_then(|v| v.as_object_mut()).expect(place);
+        object.insert("voxle".to_string(), 1.0.into());
+        std::fs::write(&path, bad.to_string()).unwrap();
+        assert_load_error(&path, &format!("unknown field in {place:?}"));
+    }
+}
+
+#[test]
+fn loading_a_job_with_a_missing_field_is_an_error() {
+    let dir = TempDir::new();
+    let path = dir.file("missing-field.job");
+    let good = saved_json(&path);
+    let fields = [
+        "gcode", "stock", "machine", "tools", "start", "voxel", "granularity", "analysis",
+        "optimize",
+    ];
+    for field in fields {
+        let mut bad = good.clone();
+        assert!(bad.as_object_mut().unwrap().remove(field).is_some(), "{field} was not saved");
+        std::fs::write(&path, bad.to_string()).unwrap();
+        assert_load_error(&path, field);
+    }
+}
+
+// simulate
+
+/// One slot 4 wide and 1 deep along the whole stock. The cutter starts and ends
+/// 3 mm outside it, so there is nothing worth removing. CRLF, a non-ASCII
+/// comment and no last newline show whether the text was touched.
+const SLOT: &str = "(Nut – Ø4)\r\nG21 G90 G17\r\nT1 M6\r\nM3\r\n\
+    G0 X-3 Y0 Z5\r\nG0 Z-1\r\nG1 X23 F600\r\nG0 Z5\r\nM5";
+/// The line of its G1.
+const SLOT_FEED: u32 = 6;
+
+#[test]
+fn a_slot_removes_the_calculated_volume() {
+    let simulation = simulate(&job(SLOT));
+    // 20 long, 4 wide, 1 deep. No voxel center is on the slot's boundary.
+    assert!((volume(&simulation) - 80.0).abs() < EPS, "{}", volume(&simulation));
+    assert!(simulation.analysis.rapid_cuts.is_empty());
+    for (segment, result) in simulation.segments.iter().zip(&simulation.analysis.results) {
+        if result.volume > 0.0 {
+            assert_eq!((segment.line, result.class), (SLOT_FEED, Class::Cutting));
+        }
+    }
+}
+
+#[test]
+fn results_match_the_segments_one_to_one() {
+    let simulation = simulate(&job(SLOT));
+    assert_eq!(simulation.analysis.results.len(), simulation.segments.len());
+    for (segment, id) in simulation.segments.iter().zip(1..) {
+        assert_eq!(segment.id, id);
+    }
+    // 26 mm in sections of 1 mm.
+    let feeds = simulation.segments.iter().filter(|s| s.line == SLOT_FEED).count();
+    assert_eq!(feeds, 26);
+}
+
+#[test]
+fn simulate_uses_the_text_the_start_and_the_voxel_size_of_the_job() {
+    let job = job(SLOT);
+    let simulation = simulate(&job);
+    let text: String = simulation.program.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, job.gcode);
+    assert_eq!(simulation.program.moves[0].start, job.start);
+    assert_eq!(simulation.grid.size(), 0.5);
+    assert_eq!(simulation.grid.dims(), [40, 20, 10]);
+}
+
+#[test]
+fn simulate_uses_the_air_margin_of_the_job() {
+    // The tip is 0.75 above the stock, 1 above the top voxel centers.
+    let mut job = job("T1 M6\nG0 X-3 Y0 Z5\nG0 Z0.75\nG1 X23 F600\n");
+    let contacts = |simulation: Simulation| {
+        simulation.analysis.results.iter().filter(|r| r.class == Class::Contact).count()
+    };
+    assert_eq!(contacts(simulate(&job)), 0);
+    job.analysis.air_margin = 1.5;
+    assert!(contacts(simulate(&job)) > 0);
+}
+
+#[test]
+fn simulate_uses_the_dialect_of_the_machine() {
+    let mut job = job("G0 X-3 Y0 Z5 A0\nG92.4 A0 S0\n");
+    job.machine = rotary_machine();
+    assert_eq!(job.simulate(&Watch::default()).unwrap_err().line, Some(1));
+    job.machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
+    simulate(&job);
+}
+
+#[test]
+fn zero_workers_count_as_one() {
+    let mut job = job(SLOT);
+    job.analysis.workers = 0;
+    assert!((volume(&simulate(&job)) - 80.0).abs() < EPS);
+}
+
+#[test]
+fn a_gcode_error_keeps_its_line_number() {
+    let job = job("G21 G90\nG0 X1 Y1 Z5\nG81 X2 Y2 Z-1 R1 F100\n");
+    let error = job.simulate(&Watch::default()).unwrap_err();
+    assert_eq!(error.line, Some(2), "{error}");
+}
+
+#[test]
+fn a_feed_move_without_a_cutter_is_an_error_that_names_the_line() {
+    let job = job("T1 M6\nG0 X-3 Y0 Z5\nG1 Z4 F100\nT3 M6\nG0 X-3\nG1 Z3 F100\n");
+    let error = job.simulate(&Watch::default()).unwrap_err();
+    assert_eq!(error.line, Some(5), "{error}");
+}
+
+#[test]
+fn a_g0_needs_no_cutter() {
+    // Before the first M6 the tool is 0, and there is no tool 9.
+    let simulation = simulate(&job("G0 X-3 Y0 Z5\nT9 M6\nG0 Z8\n"));
+    assert!(!simulation.segments.is_empty());
+    assert_eq!(volume(&simulation), 0.0);
+}
+
+#[track_caller]
+fn assert_invalid(what: &str, change: impl Fn(&mut Job)) {
+    let mut job = job(SLOT);
+    change(&mut job);
+    assert!(job.simulate(&Watch::default()).is_err(), "{what}");
+}
+
+#[test]
+fn an_invalid_stock_is_an_error() {
+    assert_invalid("zero size", |j| j.stock = box_stock(0.0, 10.0, 5.0, [0.0, 0.0]));
+    assert_invalid("negative size", |j| j.stock = box_stock(20.0, -1.0, 5.0, [0.0, 0.0]));
+    assert_invalid("zero not a number", |j| j.stock.xy_zero = [f64::NAN, 0.0]);
+}
+
+#[test]
+fn an_invalid_machine_is_an_error() {
+    assert_invalid("no speed", |j| j.machine.max_rate[0] = 0.0);
+    assert_invalid("zero line length", |j| j.machine.dialect.max_line_length = Some(0));
+}
+
+#[test]
+fn an_invalid_tool_is_an_error() {
+    assert_invalid("zero diameter", |j| j.tools.get_mut(&1).unwrap().shape = flat(0.0).shape);
+    assert_invalid("not a number", |j| j.tools.get_mut(&1).unwrap().shape = flat(f64::NAN).shape);
+}
+
+#[test]
+fn an_invalid_voxel_size_is_an_error() {
+    for voxel in [0.0, -0.5, f64::NAN, f64::INFINITY] {
+        assert_invalid(&format!("voxel {voxel}"), |j| j.voxel = voxel);
+    }
+    // 1000 mm3 of these need 4e21 bytes.
+    assert_invalid("too many voxels", |j| j.voxel = 1e-6);
+}
+
+#[test]
+fn an_invalid_granularity_is_an_error() {
+    for granularity in [0.0, -1.0, f64::NAN] {
+        assert_invalid(&format!("granularity {granularity}"), |j| j.granularity = granularity);
+    }
+}
+
+// progress and cancel
+
+#[test]
+fn simulate_reports_progress() {
+    let watch = Watch::default();
+    job(SLOT).simulate(&watch).unwrap();
+    watch.assert_sane();
+}
+
+#[test]
+fn optimize_reports_progress() {
+    let job = job(AIR_IN_A_LINE);
+    let before = simulate(&job);
+    let watch = Watch::default();
+    job.optimize(&before, &watch).unwrap();
+    watch.assert_sane();
+}
+
+#[test]
+fn cancelling_stops_simulate() {
+    assert!(job(SLOT).simulate(&Watch::cancelling()).is_err());
+}
+
+#[test]
+fn cancelling_stops_optimize() {
+    let job = job(AIR_IN_A_LINE);
+    let before = simulate(&job);
+    assert!(job.optimize(&before, &Watch::cancelling()).is_err());
+}
+
+// optimize
+
+#[test]
+fn a_program_with_nothing_to_improve_is_unchanged() {
+    let job = job(SLOT);
+    let (_, optimized) = optimize(&job);
+    assert_eq!(optimized.gcode.as_bytes(), job.gcode.as_bytes());
+    assert!(optimized.plan.edits.is_empty(), "{:?}", optimized.plan);
+    assert_passed(&optimized);
+    assert!(saved_minutes(&optimized).abs() < EPS);
+}
+
+#[test]
+fn invalid_optimize_settings_are_an_error() {
+    let mut job = job(AIR_IN_A_LINE);
+    let before = simulate(&job);
+    job.optimize.plunge_feed = 0.0;
+    assert!(job.optimize(&before, &Watch::default()).is_err());
+}
+
+/// The slot, approached from 15 mm before the stock. The grown cutter first
+/// touches it between X-3 and X-2, and 1 mm of lead-in is given back, so
+/// X-15 to X-4 becomes G0.
+const AIR_IN_A_LINE: &str = "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\n";
+
+#[test]
+fn air_within_one_line_becomes_a_rapid() {
+    let (before, optimized) = optimize(&job(AIR_IN_A_LINE));
+    let edits = &optimized.plan.edits;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert!(matches!(edits[0].replacement, Replacement::Rapid), "{edits:?}");
+    assert_eq!(line_fates(&before.program, &optimized.plan)[3], LineFate::Split);
+    assert_passed(&optimized);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    // 11 mm at 1200 instead of 600 mm/min.
+    let saved = saved_minutes(&optimized);
+    assert!((saved - 11.0 / 1200.0).abs() < 1e-6, "{saved}");
+}
+
+#[test]
+fn the_result_is_the_emitted_plan_and_its_simulation() {
+    let job = job(AIR_IN_A_LINE);
+    let (before, optimized) = optimize(&job);
+    assert_ne!(optimized.gcode, job.gcode);
+    assert_eq!(optimized.gcode, emit(&before.program, &optimized.plan, &job.machine).unwrap());
+
+    let after = &optimized.simulation;
+    let text: String = after.program.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(text, optimized.gcode);
+    assert_eq!(after.grid.dims(), before.grid.dims());
+    assert_eq!(after.analysis.results.len(), after.segments.len());
+    assert!((optimized.report.minutes_before - minutes(&before)).abs() < EPS);
+    assert!((optimized.report.minutes_after - minutes(after)).abs() < EPS);
+}
+
+/// The slot, then three passes 1 mm above the stock.
+const AIR_OVER_LINES: &str = "T1 M6\nG0 X-3 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\nG0 X-3\n\
+    G1 Z1 F300\nG1 X23 F600\nG1 Y3\nG1 X-3\nG0 Z5\n";
+
+#[test]
+fn air_over_several_lines_is_relinked() {
+    let (before, optimized) = optimize(&job(AIR_OVER_LINES));
+    let edits = &optimized.plan.edits;
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert!(matches!(edits[0].replacement, Replacement::Relink { .. }), "{edits:?}");
+    let fates = line_fates(&before.program, &optimized.plan);
+    assert_eq!(fates[6..], [LineFate::Deleted; 5]);
+    assert_passed(&optimized);
+    assert!(optimized.report.minutes_after < optimized.report.minutes_before);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+}
+
+#[test]
+fn optimizing_the_output_again_saves_nothing_more() {
+    for gcode in [AIR_IN_A_LINE, AIR_OVER_LINES] {
+        let first = job(gcode);
+        let (_, optimized) = optimize(&first);
+        let second = Job { gcode: optimized.gcode, ..first };
+        let (_, again) = optimize(&second);
+        assert!(saved_minutes(&again).abs() < 1e-3, "{}", saved_minutes(&again));
+        assert_passed(&again);
+    }
+}
+
+/// A cylinder of diameter 10, zero on its axis. A flat is cut at A0, then the
+/// cutter feeds 3 mm clear of the stock while it turns, and cuts at A180.
+const FOUR_AXIS: &str = "T1 M6\nG0 X5 Y0 Z8 A0\nG1 Z4 F300\nG1 X15 F600\nG0 Z8\n\
+    G1 X5 A90 F600\nG1 X15 A180 F600\nG1 Z4 F300\nG1 X5 F600\nG0 Z8\n";
+
+#[test]
+fn air_on_a_table_rotary_axis_is_removed() {
+    let mut job = job(FOUR_AXIS);
+    let shape = StockShape::Cylinder { length: 20.0, diameter: 10.0 };
+    job.stock = Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] };
+    job.machine = rotary_machine();
+    let (before, optimized) = optimize(&job);
+    assert!(!optimized.plan.edits.is_empty());
+    assert_passed(&optimized);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    // The two turning moves take 1/60 min each. Turning 180 degrees as G0
+    // takes 0.005 min.
+    assert!(saved_minutes(&optimized) > 0.02, "{}", saved_minutes(&optimized));
+}
+
+#[test]
+fn air_is_removed_after_g92() {
+    // As AIR_IN_A_LINE, with X-15 renamed to X0.
+    let job = job("T1 M6\nG0 X-15 Y0 Z5\nG92 X0\nG0 Z-1\nG1 X38 F600\nG0 Z5\n");
+    let (before, optimized) = optimize(&job);
+    assert_eq!(optimized.plan.edits.len(), 1);
+    assert_passed(&optimized);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    // The rapid ends at the true X-4, written with the shift.
+    assert!(optimized.gcode.contains("G0 X11\n"), "{}", optimized.gcode);
+}
+
+#[test]
+fn air_is_removed_from_an_inch_file() {
+    let job = job("G20\nT1 M6\nG0 X-0.6 Y0 Z0.2\nG0 Z-0.04\nG1 X0.9 F24\nG0 Z0.2\n");
+    let (before, optimized) = optimize(&job);
+    // 20 x 4 x 1 mm: 0.04 in is 1.016 mm, two layers of voxels.
+    assert!((volume(&before) - 80.0).abs() < EPS, "{}", volume(&before));
+    assert_eq!(optimized.plan.edits.len(), 1);
+    assert_passed(&optimized);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+    assert!(saved_minutes(&optimized) > 0.0);
+    assert!(optimized.gcode.starts_with("G20\n"), "{}", optimized.gcode);
+}
+
+#[test]
+fn air_is_removed_after_a_tool_change() {
+    let job = job(
+        "T1 M6\nG0 X-3 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\nM5\nT2 M6\nM3\n\
+         G0 X-15 Y0 Z5\nG0 Z-2\nG1 X23 F600\nG0 Z5\n",
+    );
+    let (before, optimized) = optimize(&job);
+    let fates = line_fates(&before.program, &optimized.plan);
+    for (line, fate) in fates.iter().enumerate() {
+        let expected = if line == 10 { LineFate::Split } else { LineFate::Kept };
+        assert_eq!(*fate, expected, "line {line}");
+    }
+    assert_passed(&optimized);
+    assert_eq!(differences(before.grid.as_ref(), optimized.simulation.grid.as_ref()), 0);
+}
+
+// save_gcode
+
+/// What optimize could have returned, made by hand.
+fn optimized(passed: bool) -> Optimized {
+    let gcode = "(Ø)\r\nG0 X1\r\nG0 X2".to_string();
+    let program = parse(&gcode, [0.0; 6] as Axes, &Dialect::default()).unwrap();
+    let grid = create(&box_stock(2.0, 2.0, 2.0, [0.0, 0.0]), 1.0).unwrap();
+    let analysis = Analysis { results: vec![], rapid_cuts: vec![] };
+    let report = Report {
+        passed,
+        surface_differences: 0,
+        surface_voxels: 8,
+        deep_differences: u64::from(!passed),
+        largest_cluster: u64::from(!passed),
+        new_rapid_cuts: vec![],
+        minutes_before: 1.0,
+        minutes_after: 0.5,
+    };
+    let simulation = Simulation { program, segments: vec![], grid, analysis };
+    Optimized { gcode, plan: Plan::default(), simulation, report }
+}
+
+#[test]
+fn save_gcode_writes_exactly_the_optimized_text() {
+    for override_check in [false, true] {
+        let dir = TempDir::new();
+        let path = dir.file("out.nc");
+        let result = optimized(true);
+        save_gcode(&result, &path, override_check).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), result.gcode.as_bytes());
+        assert_eq!(dir.names(), ["out.nc"]);
+    }
+}
+
+#[test]
+fn save_gcode_replaces_a_longer_file() {
+    let dir = TempDir::new();
+    let path = dir.file("out.nc");
+    std::fs::write(&path, "G0 X9\n".repeat(100)).unwrap();
+    let result = optimized(true);
+    save_gcode(&result, &path, false).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), result.gcode.as_bytes());
+}
+
+#[test]
+fn save_gcode_refuses_a_failed_report_and_touches_nothing() {
+    let dir = TempDir::new();
+    let path = dir.file("out.nc");
+    assert!(save_gcode(&optimized(false), &path, false).is_err());
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
+
+    std::fs::write(&path, "old").unwrap();
+    assert!(save_gcode(&optimized(false), &path, false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert_eq!(dir.names(), ["out.nc"]);
+}
+
+#[test]
+fn save_gcode_writes_a_failed_report_when_overridden() {
+    let dir = TempDir::new();
+    let path = dir.file("out.nc");
+    let result = optimized(false);
+    save_gcode(&result, &path, true).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), result.gcode.as_bytes());
+}
+
+#[test]
+fn save_gcode_where_there_is_no_directory_is_an_error_that_names_the_file() {
+    let dir = TempDir::new();
+    let error = save_gcode(&optimized(true), &dir.file("no/such.nc"), false).unwrap_err();
+    assert!(error.message.contains("such.nc"), "{error}");
+}
+
+// the generated files, with the stock and tools of tests/reference/jobs
+
+fn data(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data").join(name);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Box 0..60 x 0..40 x -10..0, T1 flat 6, T2 ball 3.
+fn box_job(name: &str) -> Job {
+    Job {
+        stock: box_stock(60.0, 40.0, 10.0, [0.0, -20.0]),
+        tools: BTreeMap::from([(1, flat(6.0)), (2, ball(3.0))]),
+        start: [0.0, 0.0, 20.0, 0.0, 0.0, 0.0],
+        ..job(&data(name))
+    }
+}
+
+/// Cylinder of diameter 20 from X0 to 40, T1 flat 6, T2 ball 3. A positive
+/// angle turns the stock by the right-hand rule, hence the reversed axis.
+fn cylinder_job(name: &str) -> Job {
+    let shape = StockShape::Cylinder { length: 40.0, diameter: 20.0 };
+    Job {
+        stock: Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] },
+        machine: rotary_machine(),
+        ..box_job(name)
+    }
+}
+
+#[test]
+#[ignore = "long"]
+fn the_file_without_air_is_unchanged() {
+    // Short version: a_program_with_nothing_to_improve_is_unchanged.
+    let job = box_job("gen_3axis_no_air.nc");
+    let (before, optimized) = optimize(&job);
+    // Six passes of 60 x 6 x 2.
+    assert!((volume(&before) - 4320.0).abs() < 1e-6, "{}", volume(&before));
+    assert_eq!(optimized.gcode, job.gcode);
+    assert!(optimized.plan.edits.is_empty(), "{:?}", optimized.plan);
+    assert_passed(&optimized);
+}
+
+#[test]
+#[ignore = "long"]
+fn the_pocket_file_loses_its_air() {
+    // Short versions: air_within_one_line_becomes_a_rapid and
+    // air_over_several_lines_is_relinked.
+    let job = box_job("gen_3axis_pocket_air.nc");
+    let (_, first) = optimize(&job);
+    assert_passed(&first);
+    // Above the stock: 134 mm at 600, twice, is 0.45 min. Beside it: 280 mm
+    // at 600 is 0.47 min.
+    assert!(saved_minutes(&first) > 0.8, "{}", saved_minutes(&first));
+    let (_, again) = optimize(&Job { gcode: first.gcode, ..job });
+    assert_passed(&again);
+    assert!(saved_minutes(&again).abs() < 0.05, "{}", saved_minutes(&again));
+}
+
+#[test]
+#[ignore = "long"]
+fn the_tool_change_file_loses_its_air() {
+    // Short versions: air_on_a_table_rotary_axis_is_removed and
+    // air_is_removed_after_a_tool_change.
+    let (_, optimized) = optimize(&cylinder_job("gen_4axis_air_toolchange.nc"));
+    assert_passed(&optimized);
+    // Two sets of passes above the stock, each over 70 mm at 500.
+    assert!(saved_minutes(&optimized) > 0.25, "{}", saved_minutes(&optimized));
+}
+
+#[test]
+#[ignore = "long"]
+fn the_other_generated_files_optimize_and_pass() {
+    // Short versions: the optimize tests above. A relink may be slower than
+    // what it replaces, so the time is not checked.
+    for job in [
+        box_job("gen_3axis_arcs_helix.nc"),
+        cylinder_job("gen_4axis_indexed.nc"),
+        cylinder_job("gen_4axis_helix_groove.nc"),
+    ] {
+        let (before, optimized) = optimize(&job);
+        assert!(volume(&before) > 0.0);
+        assert_passed(&optimized);
+    }
+}
