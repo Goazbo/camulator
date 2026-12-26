@@ -83,6 +83,11 @@ impl Random {
     }
 }
 
+/// A generator for this seed, never zero; neighbouring seeds give unrelated numbers.
+pub fn seeded(seed: u64) -> Random {
+    Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+}
+
 // stock and voxels
 
 /// Program zero at X0 Y0 and on the top of the stock.

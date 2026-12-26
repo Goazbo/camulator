@@ -1,6 +1,8 @@
 //! Tests for the gcode module, written from clarified_architecture.txt
 //! section 5 and interfaces.txt.
 
+mod common;
+
 use std::f64::consts::PI;
 use std::path::Path;
 
@@ -9,8 +11,8 @@ use camulator::gcode::{
 };
 use camulator::geom::Axes;
 use camulator::machine::Dialect;
+use common::{seeded, Random, ZERO};
 
-const ZERO: Axes = [0.0; 4];
 /// A start position with a different value on every axis.
 const START: Axes = [1.0, 2.0, 3.0, 4.0];
 /// sin 45 degrees = cos 45 degrees
@@ -25,8 +27,12 @@ fn a_warning_is_shown_with_its_line_counted_from_1() {
 
 // ---------------------------------------------------------------- helpers
 
+fn parse_with(text: &str, start: Axes, dialect: &Dialect) -> Program {
+    parse(text, start, dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+}
+
 fn run_from(text: &str, start: Axes) -> Program {
-    parse(text, start, &Dialect::default()).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+    parse_with(text, start, &Dialect::default())
 }
 
 fn run(text: &str) -> Program {
@@ -89,38 +95,35 @@ fn axes(x: f64, y: f64, z: f64) -> Axes {
     [x, y, z, 0.0]
 }
 
+/// The text of all lines, one after the other.
+fn joined(p: &Program) -> String {
+    p.lines.iter().map(|l| l.text.as_str()).collect()
+}
+
+/// A controller that knows a command to drop whole turns.
+fn drop_turns_dialect(command: &str) -> Dialect {
+    Dialect { drop_turns: Some(command.to_string()), ..Dialect::default() }
+}
+
+/// The letters of the axes that are set, in the order XYZA.
+fn letters(flags: [bool; 4]) -> String {
+    "XYZA".chars().zip(flags).filter(|(_, set)| *set).map(|(letter, _)| letter).collect()
+}
+
 // ---------------------------------------------------------------- lines and text
 
-fn assert_round_trip(text: &str) {
-    let p = run(text);
-    let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
-    assert_eq!(joined, text);
-}
-
 #[test]
-fn joining_lf_lines_gives_the_input() {
-    assert_round_trip("G21\nG0 X1 Y2\n\nM30\n");
-}
-
-#[test]
-fn joining_crlf_lines_gives_the_input() {
-    assert_round_trip("G21\r\nG0 X1 Y2\r\n\r\nM30\r\n");
-}
-
-#[test]
-fn joining_mixed_line_endings_gives_the_input() {
-    assert_round_trip("G21\r\nG0 X1\n  g0   y2  \r\n\t\nM5\n");
-}
-
-#[test]
-fn joining_keeps_a_missing_final_newline() {
-    assert_round_trip("G0 X1\nG0 X2");
-    assert_round_trip("G0 X1\r\nG0 X2");
-}
-
-#[test]
-fn joining_keeps_non_ascii_comments() {
-    assert_round_trip("(fräser Ø6 — 刀)\nG0 X1 ; µm ✓\r\n(é)");
+fn joining_the_lines_gives_the_input() {
+    for (name, text) in [
+        ("LF", "G21\nG0 X1 Y2\n\nM30\n"),
+        ("CRLF", "G21\r\nG0 X1 Y2\r\n\r\nM30\r\n"),
+        ("mixed line endings", "G21\r\nG0 X1\n  g0   y2  \r\n\t\nM5\n"),
+        ("no final newline, LF", "G0 X1\nG0 X2"),
+        ("no final newline, CRLF", "G0 X1\r\nG0 X2"),
+        ("non-ASCII comments", "(fräser Ø6 — 刀)\nG0 X1 ; µm ✓\r\n(é)"),
+    ] {
+        assert_eq!(joined(&run(text)), text, "{name}");
+    }
 }
 
 #[test]
@@ -157,9 +160,9 @@ fn every_test_data_file_parses_and_joins_back() {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            let p = parse(&text, ZERO, &Dialect::default()).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
-            assert!(joined == text, "{} changed", path.display());
+            let p = parse(&text, ZERO, &Dialect::default())
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(joined(&p) == text, "{} changed", path.display());
         }
     }
     visit(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data"));
@@ -392,13 +395,18 @@ impl PlaneCase {
 /// Checks center, sweep, at(0), at(0.5), at(1) and path length.
 #[track_caller]
 fn assert_arc(m: &Move, center: [f64; 3], sweep: f64, mid: Axes, end: Axes) {
-    let (_, got_center, got_sweep) = arc(m);
-    assert_close(&got_center, &center);
-    assert_close(&[got_sweep], &[sweep]);
+    assert_center_sweep(m, center, sweep);
     assert_close(&m.end, &end);
     assert_close(&m.at(0.0), &m.start);
     assert_close(&m.at(0.5), &mid);
     assert_close(&m.at(1.0), &end);
+}
+
+#[track_caller]
+fn assert_center_sweep(m: &Move, center: [f64; 3], sweep: f64) {
+    let (_, got_center, got_sweep) = arc(m);
+    assert_close(&got_center, &center);
+    assert_close(&[got_sweep], &[sweep]);
 }
 
 fn xyz(a: Axes) -> [f64; 3] {
@@ -446,10 +454,8 @@ fn g2_turns_three_quarters_clockwise_in_every_plane() {
 fn g18_g2_from_plus_x_to_plus_z_is_a_quarter_turn() {
     // About +Y, Z turns into X, so X -> Z is the negative (G2) direction.
     let p = run_from("G18 F100\nG2 X0 Z10 I-10\n", axes(10.0, 0.0, 0.0));
-    let (plane, center, sweep) = arc(last_move(&p));
-    assert_eq!(plane, Plane::ZX);
-    assert_close(&center, &[0.0, 0.0, 0.0]);
-    assert_close(&[sweep], &[-90.0]);
+    assert_eq!(arc(last_move(&p)).0, Plane::ZX);
+    assert_center_sweep(last_move(&p), [0.0, 0.0, 0.0], -90.0);
     assert_close(&last_move(&p).at(0.5), &axes(10.0 * S, 0.0, 10.0 * S));
 }
 
@@ -522,8 +528,7 @@ fn g91_arc_end_is_relative_and_offsets_stay_from_the_start() {
     let p = run_from("F100\nG91\nG3 X-10 Y10 I-10\n", axes(10.0, 0.0, 0.0));
     let m = last_move(&p);
     assert_close(&m.end, &axes(0.0, 10.0, 0.0));
-    assert_close(&arc(m).1, &[0.0, 0.0, 0.0]);
-    assert_close(&[arc(m).2], &[90.0]);
+    assert_center_sweep(m, [0.0, 0.0, 0.0], 90.0);
 }
 
 #[test]
@@ -532,8 +537,7 @@ fn arc_offsets_and_radius_in_inches_are_converted() {
         let p = run_from(text, axes(25.4, 0.0, 0.0));
         let m = last_move(&p);
         assert_close(&m.end, &axes(0.0, 25.4, 0.0));
-        assert_close(&arc(m).1, &[0.0, 0.0, 0.0]);
-        assert_close(&[arc(m).2], &[90.0]);
+        assert_center_sweep(m, [0.0, 0.0, 0.0], 90.0);
     }
 }
 
@@ -596,8 +600,7 @@ fn a_bare_line_after_an_arc_is_another_arc() {
         axes(10.0, 0.0, 0.0),
     );
     assert_eq!(state(&p).motion, Some(3));
-    assert_close(&arc(last_move(&p)).1, &[0.0, 0.0, 0.0]);
-    assert_close(&[arc(last_move(&p)).2], &[90.0]);
+    assert_center_sweep(last_move(&p), [0.0, 0.0, 0.0], 90.0);
 }
 
 #[test]
@@ -683,7 +686,7 @@ fn assert_contents(lines: &[&str], expected: LineContent) {
 }
 
 #[test]
-fn comments_and_blank_lines_are_passive() {
+fn comments_blank_lines_and_line_numbers_are_passive() {
     assert_contents(
         &[
             "",
@@ -694,6 +697,8 @@ fn comments_and_blank_lines_are_passive() {
             "(a) ; b",
             "(G92 X0 #1 [2])",
             "; G81 #",
+            "N10",
+            "N20 (note)",
         ],
         LineContent::Passive,
     );
@@ -831,20 +836,17 @@ fn tools(text: &str) -> (u32, u32) {
 }
 
 #[test]
-fn t_alone_selects_but_does_not_load() {
-    assert_eq!(tools("T1\n"), (1, 0));
-    assert_eq!(tools("T01 M06\nT2\n"), (2, 1));
-}
-
-#[test]
-fn m6_loads_the_selected_tool() {
-    assert_eq!(tools("T1\nM6\n"), (1, 1));
-}
-
-#[test]
-fn t_and_m6_on_one_line_load_that_tool_in_either_order() {
-    assert_eq!(tools("T1 M6\nM6 T2\n"), (2, 2));
-    assert_eq!(tools("T1 M6\nT2 M6\n"), (2, 2));
+fn t_selects_a_tool_and_m6_loads_the_selected_one() {
+    // (selected, loaded) after the last line.
+    for (name, text, expected) in [
+        ("T alone selects but does not load", "T1\n", (1, 0)),
+        ("a later T leaves the loaded tool", "T01 M06\nT2\n", (2, 1)),
+        ("M6 loads the selected tool", "T1\nM6\n", (1, 1)),
+        ("T and M6 on one line, M6 written first", "T1 M6\nM6 T2\n", (2, 2)),
+        ("T and M6 on one line, T written first", "T1 M6\nT2 M6\n", (2, 2)),
+    ] {
+        assert_eq!(tools(text), expected, "{name}");
+    }
 }
 
 // ---------------------------------------------------------------- unknown position
@@ -940,21 +942,18 @@ fn a_feed_move_works_again_once_the_position_is_known() {
 
 #[test]
 fn a_cutting_move_from_an_unknown_position_is_an_error() {
+    // (name, what follows KNOWN and G28, the line of the error)
     let cases = [
-        "G1 X5 F10",
-        "G1 X5 Y5 Z5 F10", // every axis given, but the start is unknown
-        "G2 X5 Y5 I1 F10",
-        "G3 X5 Y5 R9 F10",
+        ("G1", "G1 X5 F10", 2),
+        ("every axis given, but the start is unknown", "G1 X5 Y5 Z5 F10", 2),
+        ("G2", "G2 X5 Y5 I1 F10", 2),
+        ("G3", "G3 X5 Y5 R9 F10", 2),
+        ("Z is still unknown", "G0 X0 Y0\nG1 X5 F10", 3),
+        ("relative words did not make anything known", "G91\nG0 X5 Y5 Z5\nG90\nG1 X5 F10", 5),
     ];
-    for line in cases {
-        assert_eq!(error_line(&format!("{KNOWN}G28\n{line}\n")), 2, "{line}");
+    for (name, rest, line) in cases {
+        assert_eq!(error_line(&format!("{KNOWN}G28\n{rest}\n")), line, "{name}");
     }
-    // Z is still unknown.
-    let text = format!("{KNOWN}G28\nG0 X0 Y0\nG1 X5 F10\n");
-    assert_eq!(error_line(&text), 3);
-    // Relative words did not make anything known.
-    let text = format!("{KNOWN}G28\nG91\nG0 X5 Y5 Z5\nG90\nG1 X5 F10\n");
-    assert_eq!(error_line(&text), 5);
 }
 
 // ---------------------------------------------------------------- errors
@@ -1051,8 +1050,9 @@ fn an_arc_without_center_or_radius_is_refused() {
 }
 
 #[test]
-fn an_r_arc_without_net_travel_is_refused() {
-    assert_refused(&["G2 R5 F10", "G3 X0 Y0 R5 F10"]);
+fn an_r_arc_without_travel_in_the_plane_is_refused() {
+    // The last one is a helix: it travels, but not in the plane.
+    assert_refused(&["G2 R5 F10", "G3 X0 Y0 R5 F10", "G2 Z5 R5 F10"]);
 }
 
 #[test]
@@ -1113,10 +1113,8 @@ fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
 
 // ---------------------------------------------------------------- settled details
 
-/// A controller that knows a command to drop whole turns.
 fn run_with_drop_turns(command: &str, text: &str) -> Program {
-    let dialect = Dialect { drop_turns: Some(command.to_string()), ..Dialect::default() };
-    parse(text, ZERO, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"))
+    parse_with(text, ZERO, &drop_turns_dialect(command))
 }
 
 #[test]
@@ -1140,7 +1138,7 @@ fn drop_turns_on_an_unknown_axis_leaves_the_shift() {
 
 #[test]
 fn drop_turns_in_any_other_form_is_refused() {
-    let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
+    let dialect = drop_turns_dialect("G92.4 A0 S0");
     for line in ["G92.4", "G92.4 A5 S0", "G92.4 A0", "G92.4 X0 A0 S0", "G92.4 A0 S0 G0 X1"] {
         assert!(parse(&format!("{line}\n"), ZERO, &dialect).is_err(), "{line}");
     }
@@ -1202,9 +1200,8 @@ fn g92_values_are_absolute_in_g91_and_follow_the_units() {
 fn g92_shifts_arcs_as_a_whole() {
     let p = run_from("F100\nG92 X10 Y0\nG3 X0 Y10 I-10\n", axes(110.0, 0.0, 0.0));
     let m = last_move(&p);
-    assert_close(&arc(m).1, &[100.0, 0.0, 0.0]);
+    assert_center_sweep(m, [100.0, 0.0, 0.0], 90.0);
     assert_close(&m.end, &axes(100.0, 10.0, 0.0));
-    assert_close(&[arc(m).2], &[90.0]);
 }
 
 #[test]
@@ -1277,24 +1274,13 @@ fn an_r_too_short_for_the_end_point_is_refused_beyond_the_tolerance() {
     assert_refused(&["G2 X20 R9 F10"]);
     // Half the chord is 10, R is 0.04 short: the center is halfway.
     let p = run("F10\nG2 X20 R9.96\n");
-    assert_close(&arc(last_move(&p)).1, &[10.0, 0.0, 0.0]);
-    assert_close(&[arc(last_move(&p)).2], &[-180.0]);
-}
-
-#[test]
-fn an_r_helix_without_travel_in_the_plane_is_refused() {
-    assert_refused(&["G2 Z5 R5 F10"]);
+    assert_center_sweep(last_move(&p), [10.0, 0.0, 0.0], -180.0);
 }
 
 #[test]
 fn a_helix_center_is_at_the_level_of_the_start() {
     let p = run_from("F10\nG3 X0 Y10 Z9 I-10\n", axes(10.0, 0.0, 5.0));
     assert_close(&arc(last_move(&p)).1, &[0.0, 0.0, 5.0]);
-}
-
-#[test]
-fn a_line_number_alone_is_passive() {
-    assert_contents(&["N10", "N20 (note)"], LineContent::Passive);
 }
 
 #[test]
@@ -1339,9 +1325,7 @@ fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
 
 /// The stated axes of the last move, as letters.
 fn stated(text: &str) -> String {
-    let p = run(text);
-    let flags = last_move(&p).stated;
-    "XYZA".chars().zip(flags).filter(|(_, stated)| *stated).map(|(letter, _)| letter).collect()
+    letters(last_move(&run(text)).stated)
 }
 
 #[test]
@@ -1363,22 +1347,20 @@ fn nothing_is_stated_in_g91() {
 
 #[test]
 fn states_motion_tells_a_line_with_its_own_g_code_from_a_bare_one() {
-    let p = run("G0 X1\nX2\nG1 X3 F10\nX4\nN5 G01 X5\nG90 X6\n");
-    let stated: Vec<bool> = p.moves.iter().map(|m| m.states_motion).collect();
-    assert_eq!(stated, [true, false, true, false, true, false]);
-}
-
-#[test]
-fn a_bare_arc_line_does_not_state_its_motion() {
-    let p = run("F10\nG2 I5\nI5\n");
-    assert!(p.moves[0].states_motion);
-    assert!(!p.moves[1].states_motion);
-}
-
-#[test]
-fn a_g_code_on_an_earlier_mode_line_is_not_the_moves_own() {
-    let p = run("G1 F10\nX5\n");
-    assert!(!p.moves[0].states_motion);
+    // One flag per move.
+    let cases: [(&str, &str, &[bool]); 3] = [
+        (
+            "lines with and without a G code",
+            "G0 X1\nX2\nG1 X3 F10\nX4\nN5 G01 X5\nG90 X6\n",
+            &[true, false, true, false, true, false],
+        ),
+        ("a bare arc line", "F10\nG2 I5\nI5\n", &[true, false]),
+        ("a G code on an earlier mode line is not the move's own", "G1 F10\nX5\n", &[false]),
+    ];
+    for (name, text, expected) in cases {
+        let stated: Vec<bool> = run(text).moves.iter().map(|m| m.states_motion).collect();
+        assert_eq!(stated, expected, "{name}");
+    }
 }
 
 /// (feed, written_feed) after the last line.
@@ -1405,10 +1387,7 @@ fn a_unit_change_leaves_the_written_feed() {
 
 /// The axes that were certain when the last move started, as letters.
 fn certain(text: &str) -> String {
-    let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
-    let p = parse(text, START, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"));
-    let flags = last_move(&p).certain;
-    "XYZA".chars().zip(flags).filter(|(_, certain)| *certain).map(|(letter, _)| letter).collect()
+    letters(last_move(&parse_with(text, START, &drop_turns_dialect("G92.4 A0 S0"))).certain)
 }
 
 #[test]
@@ -1473,18 +1452,6 @@ fn a_restated_position_in_the_other_unit_leaves_a_turn_rotary_only() {
 
 // ---------------------------------------------------------------- random and damaged input
 
-/// xorshift64.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n as u64) as usize
-    }
-}
-
 const PIECES: &[&str] = &[
     "G0", "G1", "G2", "G3", "G4", "G10", "G17", "G18", "G19", "G20", "G21", "G28", "G53", "G80",
     "G90", "G91", "G91.1", "G92", "G92.1", "G92.4", "M2", "M6", "M30", "X", "Y", "Z", "A", "B",
@@ -1523,11 +1490,11 @@ fn random_text(random: &mut Random) -> String {
 
 /// Parsing never panics, and what it accepts it gives back unchanged.
 fn survive_random_input(seeds: std::ops::Range<u64>, texts: usize) {
-    let dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), ..Dialect::default() };
+    let dialect = drop_turns_dialect("G92.4 A0 S0");
     let mut accepted = 0;
     let mut tried = 0;
     for seed in seeds {
-        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut random = seeded(seed);
         for _ in 0..texts {
             let text = random_text(&mut random);
             tried += 1;
@@ -1535,8 +1502,7 @@ fn survive_random_input(seeds: std::ops::Range<u64>, texts: usize) {
             let result = result.unwrap_or_else(|_| panic!("parse panicked on {text:?}"));
             if let Ok(p) = result {
                 accepted += 1;
-                let joined: String = p.lines.iter().map(|l| l.text.as_str()).collect();
-                assert_eq!(joined, text);
+                assert_eq!(joined(&p), text);
                 for m in &p.moves {
                     let _ = (m.at(0.5), m.path_mm());
                 }
@@ -1561,8 +1527,7 @@ fn much_random_and_damaged_input_does_not_panic() {
 
 fn feeds_if(text: &str, rapid_has_own_feed: bool) -> Vec<Option<f64>> {
     let dialect = Dialect { rapid_has_own_feed, ..Dialect::default() };
-    let program = parse(text, ZERO, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"));
-    program.moves.iter().map(|m| m.feed).collect()
+    parse_with(text, ZERO, &dialect).moves.iter().map(|m| m.feed).collect()
 }
 
 #[test]

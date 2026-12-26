@@ -7,6 +7,8 @@
 //! words separated by one space, in the order G, axes, F, and "0.5" not ".5".
 //! A kept line may gain a G2 or G3 in front of its words, and nothing else.
 
+mod common;
+
 use std::path::Path;
 
 use camulator::analysis::{Analysis, Class, SegmentResult};
@@ -14,35 +16,17 @@ use camulator::emit::emit;
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
 use camulator::geom::{Axes, Pose};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
-use camulator::optimize::{plan, Cursor, Edit, OptimizeSettings, Plan, Replacement};
+use camulator::optimize::{plan, Edit, OptimizeSettings, Plan, Replacement};
 use camulator::segment::{Path as Cut, Segment};
-use camulator::stock::{Stock, StockShape, ZZero};
+use camulator::stock::{Stock, StockShape};
+use common::{edit, machine, seeded, surface_stock, table, Random, UP, ZERO};
 
-const ZERO: Axes = [0.0; 4];
 /// Coordinates may be off by the output rounding, also after many relative
 /// moves.
 const NEAR: f64 = 0.003;
 const PLUNGE_FEED: f64 = 150.0;
 
 // ---------------------------------------------------------------- fixtures
-
-fn table() -> RotaryAxis {
-    // A turn counts as the circumference alone, at least that of radius 1.
-    let feed_rule = FeedRule { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
-    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
-}
-
-fn machine() -> Machine {
-    Machine {
-        name: "test".into(),
-        notes: String::new(),
-        rotary: Some(table()),
-        max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
-        rapid_is_straight: true,
-        decimals: 3,
-        dialect: Dialect::default(),
-    }
-}
 
 fn limited(limit: Option<usize>) -> Machine {
     let mut machine = machine();
@@ -56,20 +40,6 @@ fn program_on(text: &str, machine: &Machine) -> Program {
 
 fn program(text: &str) -> Program {
     program_on(text, &machine())
-}
-
-fn edit(from: (u32, f64), to: (u32, f64), replacement: Replacement) -> Edit {
-    Edit {
-        from: Cursor {
-            move_id: from.0,
-            t: from.1,
-        },
-        to: Cursor {
-            move_id: to.0,
-            t: to.1,
-        },
-        replacement,
-    }
 }
 
 fn rapid(from: (u32, f64), to: (u32, f64)) -> Edit {
@@ -617,26 +587,33 @@ fn an_empty_plan_returns_every_test_data_file() {
 
 // ---------------------------------------------------------------- exact text
 
+/// One edit each: (name, input, edit, the whole output).
+#[track_caller]
+fn assert_exact_output(cases: &[(&str, &str, Edit, &str)]) {
+    for (name, text, edit, expected) in cases {
+        assert_eq!(emitted(text, std::slice::from_ref(edit)), *expected, "{name}");
+    }
+}
+
 #[test]
 fn a_rapid_in_the_middle_of_a_line() {
-    let out = emitted("G1 X10 F600\n", &[rapid((0, 0.25), (0, 0.75))]);
-    assert_eq!(out, "G1 X2.5 F600\nG0 X7.5\nG1 X10\n");
-}
-
-#[test]
-fn f_is_not_written_when_it_does_not_change() {
-    let out = emitted("F600\nG1 X10\n", &[rapid((0, 0.25), (0, 0.75))]);
-    assert_eq!(out, "F600\nG1 X2.5\nG0 X7.5\nG1 X10\n");
-}
-
-#[test]
-fn coordinates_are_written_with_the_g92_shift() {
-    // True X goes 10 to 20 and is called 0 to 10.
-    let out = emitted(
-        "G0 X10\nG92 X0\nG1 X10 F600\n",
-        &[rapid((1, 0.25), (1, 0.75))],
-    );
-    assert_eq!(out, "G0 X10\nG92 X0\nG1 X2.5 F600\nG0 X7.5\nG1 X10\n");
+    let half = |m| rapid((m, 0.25), (m, 0.75));
+    assert_exact_output(&[
+        ("F on the line", "G1 X10 F600\n", half(0), "G1 X2.5 F600\nG0 X7.5\nG1 X10\n"),
+        (
+            "F is not written when it does not change",
+            "F600\nG1 X10\n",
+            half(0),
+            "F600\nG1 X2.5\nG0 X7.5\nG1 X10\n",
+        ),
+        (
+            // True X goes 10 to 20 and is called 0 to 10.
+            "coordinates are written with the G92 shift",
+            "G0 X10\nG92 X0\nG1 X10 F600\n",
+            half(1),
+            "G0 X10\nG92 X0\nG1 X2.5 F600\nG0 X7.5\nG1 X10\n",
+        ),
+    ]);
 }
 
 #[test]
@@ -666,30 +643,30 @@ fn new_coordinates_have_up_to_6_decimals_and_f_the_machine_ones() {
 }
 
 #[test]
-fn a_relink_with_the_feed_restored() {
-    let text = "G0 Z5\nG1 Z0 F100\nG1 X20 F600\nG1 X30\n";
-    let out = emitted(text, &[relink_at((2, 0.0), (2, 1.0), 10.0, 1.0)]);
-    assert_eq!(
-        out,
-        "G0 Z5\nG1 Z0 F100\nG0 Z10\nG0 X20\nG0 Z1\nG1 Z0 F150\nF600\nG1 X30\n"
-    );
-}
-
-#[test]
-fn a_relink_that_ends_at_a_g0_restores_motion_and_feed() {
-    // No plunge feed, so F600 of the deleted line must still be set.
-    let text = "G1 X10 F600\nG0 X20\nG1 Z-1\n";
-    let out = emitted(text, &[relink_at((0, 0.0), (1, 1.0), 10.0, 0.0)]);
-    assert_eq!(out, "G0 Z10\nG0 X20\nG0 Z0\nF600\nG1 Z-1\n");
-}
-
-#[test]
-fn a_restored_feed_is_never_on_a_g0_line() {
-    // Some controllers would take it for the speed of G0. The G0 comes after,
-    // because on those a line with only an F also means G1.
-    let text = "G0 X5\nG1 X10 F600\nG0 X20\nX30\nG1 Z-1\n";
-    let out = emitted(text, &[relink_at((1, 0.0), (2, 1.0), 10.0, 0.0)]);
-    assert_eq!(out, "G0 X5\nG0 Z10\nG0 X20\nG0 Z0\nF600\nG0\nX30\nG1 Z-1\n");
+fn a_relink_restores_the_feed_and_motion_that_later_lines_need() {
+    assert_exact_output(&[
+        (
+            "the feed is restored",
+            "G0 Z5\nG1 Z0 F100\nG1 X20 F600\nG1 X30\n",
+            relink_at((2, 0.0), (2, 1.0), 10.0, 1.0),
+            "G0 Z5\nG1 Z0 F100\nG0 Z10\nG0 X20\nG0 Z1\nG1 Z0 F150\nF600\nG1 X30\n",
+        ),
+        (
+            // No plunge feed, so F600 of the deleted line must still be set.
+            "a relink that ends at a G0 restores motion and feed",
+            "G1 X10 F600\nG0 X20\nG1 Z-1\n",
+            relink_at((0, 0.0), (1, 1.0), 10.0, 0.0),
+            "G0 Z10\nG0 X20\nG0 Z0\nF600\nG1 Z-1\n",
+        ),
+        (
+            // Some controllers would take it for the speed of G0. The G0 comes
+            // after, because on those a line with only an F also means G1.
+            "a restored feed is never on a G0 line",
+            "G0 X5\nG1 X10 F600\nG0 X20\nX30\nG1 Z-1\n",
+            relink_at((1, 0.0), (2, 1.0), 10.0, 0.0),
+            "G0 X5\nG0 Z10\nG0 X20\nG0 Z0\nF600\nG0\nX30\nG1 Z-1\n",
+        ),
+    ]);
 }
 
 #[test]
@@ -1106,23 +1083,15 @@ fn without_a_limit_long_lines_are_fine() {
 
 #[test]
 fn a_line_that_cannot_be_made_short_enough_is_an_error() {
-    let machine = limited(Some(12));
-    let program = program_on(LONG, &machine);
-    let plan = Plan {
-        edits: vec![rapid((1, 0.0), (1, 1.0))],
-    };
-    let error = emit(&program, &plan, &machine).expect_err("a line over the limit");
-    assert!(!error.message.is_empty());
+    assert_refused_on(LONG, vec![rapid((1, 0.0), (1, 1.0))], &limited(Some(12)));
 }
 
 #[test]
 fn short_new_lines_pass_a_small_limit() {
-    let mut machine = machine();
-    machine.dialect.max_line_length = Some(12);
     check_on(
         "G1 X10 F600\nG1 X20\n",
         &[rapid((0, 0.25), (0, 0.75))],
-        &machine,
+        &limited(Some(12)),
     );
 }
 
@@ -1226,13 +1195,6 @@ fn the_first_new_line_of_a_split_line_carries_the_stated_axes() {
 }
 
 #[test]
-fn a_stated_z_at_clear_z_is_still_written() {
-    let text = "G0 X5 Y7 Z10\nG1 X25 Y7 Z10 F600\n";
-    let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 10.0)]);
-    assert_eq!(out, "G0 X5 Y7 Z10\nG0 Z10\nG0 X25 Y7\nG1 F600\n");
-}
-
-#[test]
 fn stated_rotary_axes_go_on_the_travel_line() {
     let text = "G0 A30\nG1 X10 A30 F600\n";
     let out = emitted(text, &[relink_at((1, 0.0), (1, 1.0), 10.0, 1.0)]);
@@ -1240,17 +1202,27 @@ fn stated_rotary_axes_go_on_the_travel_line() {
 }
 
 #[test]
-fn a_rapid_writes_the_stated_axes_too() {
-    let text = "G0 X0 Y0\nG1 X10 Y0 F600\n";
-    let out = emitted(text, &[rapid((1, 0.0), (1, 1.0))]);
-    assert_eq!(out, "G0 X0 Y0\nG0 X10 Y0\nG1 F600\n");
-}
-
-#[test]
-fn stated_axes_are_written_with_the_g92_shift() {
-    let text = "G0 Y5\nG92 Y1\nG1 X10 Y1 F600\n";
-    let out = emitted(text, &[rapid((1, 0.0), (1, 1.0))]);
-    assert_eq!(out, "G0 Y5\nG92 Y1\nG0 X10 Y1\nG1 F600\n");
+fn a_stated_axis_is_written_even_where_nothing_moves_it() {
+    assert_exact_output(&[
+        (
+            "a stated Z at clear_z is still written",
+            "G0 X5 Y7 Z10\nG1 X25 Y7 Z10 F600\n",
+            relink_at((1, 0.0), (1, 1.0), 10.0, 10.0),
+            "G0 X5 Y7 Z10\nG0 Z10\nG0 X25 Y7\nG1 F600\n",
+        ),
+        (
+            "a rapid writes the stated axes too",
+            "G0 X0 Y0\nG1 X10 Y0 F600\n",
+            rapid((1, 0.0), (1, 1.0)),
+            "G0 X0 Y0\nG0 X10 Y0\nG1 F600\n",
+        ),
+        (
+            "stated axes are written with the G92 shift",
+            "G0 Y5\nG92 Y1\nG1 X10 Y1 F600\n",
+            rapid((1, 0.0), (1, 1.0)),
+            "G0 Y5\nG92 Y1\nG0 X10 Y1\nG1 F600\n",
+        ),
+    ]);
 }
 
 #[test]
@@ -1346,17 +1318,12 @@ fn a_move_line_with_another_command_gets_the_code_too() {
 fn an_inserted_code_respects_the_line_length() {
     let text = "G2 X10 I5 F600\nX20.000 I5.000\n";
     let edits = [relink_at((0, 0.0), (0, 1.0), 10.0, 1.0)];
-    let limit = |max| {
-        let mut machine = machine();
-        machine.dialect.max_line_length = Some(max);
-        machine
-    };
     // 14 characters, 17 with "G2 ", 16 with "G2".
-    let out = check_on(text, &edits, &limit(17));
+    let out = check_on(text, &edits, &limited(Some(17)));
     assert!(out.ends_with("\nG2 X20.000 I5.000\n"), "{out}");
-    let out = check_on(text, &edits, &limit(16));
+    let out = check_on(text, &edits, &limited(Some(16)));
     assert!(out.ends_with("\nG2X20.000 I5.000\n"), "{out}");
-    assert_refused_on(text, edits.to_vec(), &limit(15));
+    assert_refused_on(text, edits.to_vec(), &limited(Some(15)));
 }
 
 // ---------------------------------------------------------------- speed of split pieces
@@ -1551,26 +1518,25 @@ fn g0_in_place_over_several_lines_restores_the_modes_once() {
         rapid((1, 0.0), (1, 1.0)),
         rapid((2, 0.0), (2, 1.0)),
     ];
-    let out = |text: &str| check_on(text, &edits, &crooked());
-    assert_eq!(
-        out("G1 X10 F600\nG1 Y1\nG1 X0\nY2\n"),
-        "G0 X10\nG0 Y1\nG0 X0\nG1 F600\nY2\n"
-    );
-    // The next line has its own G1.
-    assert_eq!(
-        out("G1 X10 F600\nG1 Y1\nG1 X0\nG1 Y2\n"),
-        "G0 X10\nG0 Y1\nG0 X0\nF600\nG1 Y2\n"
-    );
-    let text = "F600\nG1 X10\nG1 Y1\nG1 X0\nG1 Y2\n";
-    let edits = [
-        rapid((0, 0.0), (0, 1.0)),
-        rapid((1, 0.0), (1, 1.0)),
-        rapid((2, 0.0), (2, 1.0)),
-    ];
-    assert_eq!(
-        check_on(text, &edits, &crooked()),
-        "F600\nG0 X10\nG0 Y1\nG0 X0\nG1 Y2\n"
-    );
+    for (name, text, expected) in [
+        (
+            "a bare line follows",
+            "G1 X10 F600\nG1 Y1\nG1 X0\nY2\n",
+            "G0 X10\nG0 Y1\nG0 X0\nG1 F600\nY2\n",
+        ),
+        (
+            "the next line has its own G1",
+            "G1 X10 F600\nG1 Y1\nG1 X0\nG1 Y2\n",
+            "G0 X10\nG0 Y1\nG0 X0\nF600\nG1 Y2\n",
+        ),
+        (
+            "the F is on a line of its own, so nothing needs restoring",
+            "F600\nG1 X10\nG1 Y1\nG1 X0\nG1 Y2\n",
+            "F600\nG0 X10\nG0 Y1\nG0 X0\nG1 Y2\n",
+        ),
+    ] {
+        assert_eq!(check_on(text, &edits, &crooked()), expected, "{name}");
+    }
 }
 
 #[test]
@@ -1594,26 +1560,6 @@ fn g0_in_place_of_parts_of_consecutive_moves_keeps_the_rest() {
 }
 
 // ---------------------------------------------------------------- random programs
-
-/// xorshift64.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
-
-    fn chance(&mut self, one_in: u64) -> bool {
-        self.below(one_in) == 0
-    }
-
-    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
-        items[self.below(items.len() as u64) as usize]
-    }
-}
 
 fn number(value: f64) -> String {
     format!("{value:.6}")
@@ -1683,7 +1629,7 @@ fn random_line(random: &mut Random, state: &ControllerState) -> String {
             if state.motion != Some(mode) || random.chance(2) {
                 line = format!("G{mode} ");
             }
-            let first = random.below(3) as usize;
+            let first = random.below(3);
             for axis in 0..4 {
                 if axis == first || random.chance(3) {
                     let step = small * (random.below(9) as f64 - 4.0);
@@ -1782,7 +1728,7 @@ fn random_plan(random: &mut Random, program: &Program, machine: &Machine) -> Vec
 fn random_round_trips(seeds: std::ops::Range<u64>, programs: usize, machine: &Machine) {
     let (mut edits_made, mut tried) = (0, 0);
     for seed in seeds {
-        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut random = seeded(seed);
         for _ in 0..programs {
             let text = random_program(&mut random, machine);
             let edits = random_plan(&mut random, &program_on(&text, machine), machine);
@@ -1876,7 +1822,7 @@ fn random_plans_on(files: &[(String, String)], rounds: u64) {
             continue;
         }
         for round in 0..rounds {
-            let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let mut random = seeded(round);
             let edits = random_plan(&mut random, &program, &machine);
             let checked = std::panic::catch_unwind(|| check_on(text, &edits, &machine));
             assert!(checked.is_ok(), "{name}, round {round}");
@@ -1900,7 +1846,7 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
             let rapid = m.motion == Motion::Rapid;
             let pose = Pose {
                 tip: [0.0; 3],
-                axis: [0.0, 0.0, 1.0],
+                axis: UP,
             };
             let (t0, t1) = (i as f64 / count as f64, (i + 1) as f64 / count as f64);
             segments.push(Segment {
@@ -1935,14 +1881,14 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
         results,
         rapid_cuts: Vec::new(),
     };
+    let shape = StockShape::Box {
+        x: 100.0,
+        y: 40.0,
+        z: 10.0,
+    };
     let stock = Stock {
-        shape: StockShape::Box {
-            x: 100.0,
-            y: 40.0,
-            z: 10.0,
-        },
-        z_zero: ZZero::Surface,
         xy_zero: [0.0, 20.0],
+        ..surface_stock(shape)
     };
     let settings = OptimizeSettings {
         min_air_run: random.pick(&[0.0, 2.0, 5.0]),
@@ -1969,7 +1915,7 @@ fn planned_edits_on(files: &[(String, String)], rounds: u64) {
                 continue;
             }
             for round in 0..rounds {
-                let mut random = Random(round.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+                let mut random = seeded(round);
                 let edits = planned_on(&mut random, &program, &machine);
                 made += edits.len();
                 let checked = std::panic::catch_unwind(|| check_on(text, &edits, &machine));
@@ -2038,7 +1984,7 @@ fn elsewhere_program(random: &mut Random) -> String {
 fn planned_edits_from_elsewhere(seeds: std::ops::Range<u64>, programs: usize) {
     let mut made = 0;
     for seed in seeds {
-        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut random = seeded(seed);
         for _ in 0..programs {
             let text = elsewhere_program(&mut random);
             let edits = planned_on(&mut random, &program(&text), &machine());
