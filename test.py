@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the tests. Standard library only.
 
-    ./test.py               short tests of every module; lists long tests due
+    ./test.py               short tests of every module and the cli; lists long tests due
     ./test.py --long        the same, then the long tests that are due
     ./test.py --long cut    only these modules, long tests even if not due
     ./test.py --all         every long test, due or not
@@ -157,6 +157,8 @@ def main():
         if not run("cargo", "test", "--offline", "-q", "-p", "camulator", "--no-fail-fast", *only):
             print("\nShort tests failed; long tests were not run.")
             return 1
+    if not args.modules and not run("cargo", "test", "--offline", "-q", "-p", "camulator-cli"):
+        return 1
 
     targets = [t for t in long_targets() if not args.modules or t in args.modules]
     due = targets if args.all or (args.long and args.modules) else [t for t in targets if is_due(t)]

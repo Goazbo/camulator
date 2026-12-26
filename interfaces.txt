@@ -592,7 +592,35 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr>;
 
 
 --- cli ---
+Uses: job, analysis, sim, server.
 
-  camulator analyze  JOB [--histogram]
-  camulator optimize JOB -o OUT [--override]
+  camulator analyze  JOB [--gcode FILE] [--histogram]
+  camulator optimize JOB [--gcode FILE] -o OUT [--override]
   camulator serve    [--address ADDR]
+  camulator --help
+
+JOB is a saved job file. --gcode uses the text of FILE (UTF-8) instead of the one
+in the job, so that one job serves as the settings for many programs. ADDR is an
+IP address and port. Options may come before or after JOB.
+
+Results go to stdout; warnings, errors and progress to stderr. Progress is shown
+only when stderr is a terminal. Exit codes:
+  0  done
+  1  "error: message", with the line counted from 1 when there is one
+  2  wrong usage, with the usage on stderr
+
+The wording is free, but each value has its own line, with its key word, and
+stands directly before its unit: "total 0.35 min". Minutes have two decimals.
+
+analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
+           The lines whose G0 cuts material, if any. --histogram: 10 rows
+           "FROM to TO mm3/min: MINUTES min", none without cutting.
+optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
+           there is nothing to improve; OUT is then the input, byte for byte.
+           A reminder that chuck and clamps are not checked. Original G0 moves
+           that cut are warnings.
+
+OUT may not be the job or the --gcode file. After an error OUT is as before.
+When the verification fails nothing is written and the report is the error; with
+--override OUT is written and the report is a warning. This cannot be caused from
+outside, so what follows Job::optimize is a function of its own with a unit test.
