@@ -1,13 +1,38 @@
-//! HTTP API, also serves the web UI files.
+//! HTTP API, also serves the web UI files. See interfaces.txt for the API.
 //!
-//! One job in memory. JSON unless noted. Errors: {"message", "line"}.
-//! Only one simulate or optimize runs at a time; a second gets 409.
-//! Changing the job discards its results.
+//! One job in memory. Every connection has a thread of its own and carries one
+//! request. A simulate or optimize runs on another thread. All of them share a
+//! state whose lock is only held to look or to swap, never while simulating,
+//! meshing or writing to a socket; results are in an Arc for that.
 
-// Remove once the bodies are implemented.
-#![allow(unused_variables)]
+mod http;
+mod routes;
 
-use camulator::geom::Result;
+use std::any::Any;
+use std::io::Write;
+use std::net::{TcpListener, TcpStream};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use camulator::analysis::Settings;
+use camulator::geom::{Error, Result};
+use camulator::job::{Job, Optimized, Simulation};
+use camulator::machine::{Dialect, Machine};
+use camulator::optimize::OptimizeSettings;
+use camulator::sim::Progress;
+use camulator::stock::{Stock, StockShape, ZZero};
+use serde_json::{json, Value};
+
+/// Events a client may be behind before it is dropped.
+const BACKLOG: usize = 256;
+/// Between progress events.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// Of silence before a comment, which shows whether the client is still there.
+const COMMENT_AFTER: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServerConfig {
@@ -17,5 +42,294 @@ pub struct ServerConfig {
 
 /// Returns the real address, so port 0 picks a free one.
 pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
-    todo!()
+    let ServerConfig { address, data_dir } = config;
+    let fail = |what: String, cause: std::io::Error| Error {
+        message: format!("cannot {what}: {cause}"),
+        line: None,
+    };
+    std::fs::create_dir_all(&data_dir)
+        .map_err(|e| fail(format!("create {}", data_dir.display()), e))?;
+    let listener =
+        TcpListener::bind(address).map_err(|e| fail(format!("listen on {address}"), e))?;
+    let address = listener.local_addr().map_err(|e| fail("find the port".to_string(), e))?;
+
+    let machines = data_dir.join("machines");
+    if !machines.exists() {
+        std::fs::create_dir_all(&machines)
+            .map_err(|e| fail(format!("create {}", machines.display()), e))?;
+        generic_machine().save(&machines.join("generic-3-axis.json"))?;
+    }
+    let state = State::new(first_job(&machines));
+    let server = Arc::new(Server { data_dir, state: Mutex::new(state) });
+
+    std::thread::Builder::new()
+        .spawn(move || accept(&listener, &server))
+        .map_err(|e| fail("start a thread".to_string(), e))?;
+    Ok(address)
+}
+
+fn accept(listener: &TcpListener, server: &Arc<Server>) {
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else {
+            // Out of file handles, for one. Do not spin on it.
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let server = Arc::clone(server);
+        // Without a thread the connection is just closed.
+        let _ = std::thread::Builder::new().spawn(move || routes::serve(&server, stream));
+    }
+}
+
+fn generic_machine() -> Machine {
+    Machine {
+        name: "Generic 3 axis".to_string(),
+        notes: "Made up defaults. Copy this file and enter the numbers of your machine.".to_string(),
+        rotary: None,
+        max_rate: [1000.0, 1000.0, 600.0, 3600.0],
+        rapid_is_straight: false,
+        decimals: 3,
+        dialect: Dialect::default(),
+    }
+}
+
+/// Uses the first profile, by file name, that can be read.
+fn first_job(machines: &Path) -> Job {
+    let profile = routes::machine_files(machines)
+        .unwrap_or_default()
+        .iter()
+        .find_map(|(_, path)| Machine::load(path).ok());
+    Job {
+        gcode: String::new(),
+        stock: Stock {
+            shape: StockShape::Box { x: 100.0, y: 60.0, z: 10.0 },
+            z_zero: ZZero::Surface,
+            xy_zero: [0.0, 0.0],
+        },
+        machine: profile.unwrap_or_else(generic_machine),
+        tools: Default::default(),
+        start: [0.0, 0.0, 10.0, 0.0],
+        voxel: 0.5,
+        granularity: 1.0,
+        analysis: Settings {
+            air_margin: 0.5,
+            workers: std::thread::available_parallelism().map_or(1, usize::from),
+        },
+        optimize: OptimizeSettings {
+            min_air_run: 5.0,
+            lead_in: 1.0,
+            clearance: 2.0,
+            plunge_gap: 1.0,
+            plunge_feed: 300.0,
+        },
+    }
+}
+
+struct Server {
+    data_dir: std::path::PathBuf,
+    state: Mutex<State>,
+}
+
+struct State {
+    job: Arc<Job>,
+    running: Option<Task>,
+    /// Of the run that is going.
+    cancel: Arc<AtomicBool>,
+    simulation: Option<Arc<Simulation>>,
+    /// Never there without the simulation it was made from.
+    optimized: Option<Arc<Optimized>>,
+    /// One channel for each event stream.
+    clients: Vec<SyncSender<Arc<str>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Task {
+    Simulate,
+    Optimize,
+}
+
+impl Task {
+    fn name(self) -> &'static str {
+        match self {
+            Task::Simulate => "simulate",
+            Task::Optimize => "optimize",
+        }
+    }
+}
+
+fn event(name: &str, data: &Value) -> Arc<str> {
+    format!("event: {name}\ndata: {data}\n\n").into()
+}
+
+impl State {
+    fn new(job: Job) -> State {
+        State {
+            job: Arc::new(job),
+            running: None,
+            cancel: Arc::default(),
+            simulation: None,
+            optimized: None,
+            clients: Vec::new(),
+        }
+    }
+
+    fn snapshot(&self) -> Arc<str> {
+        let data = json!({
+            "running": self.running.map(Task::name),
+            "simulated": self.simulation.is_some(),
+            "optimized": self.optimized.is_some(),
+        });
+        event("state", &data)
+    }
+
+    /// Never blocks: a client that is too far behind, or gone, is dropped.
+    fn broadcast(&mut self, message: Arc<str>) {
+        self.clients.retain(|client| client.try_send(Arc::clone(&message)).is_ok());
+    }
+}
+
+impl Server {
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Nothing that could panic half way is done with the lock held.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A new event client, which starts with the current state.
+    fn subscribe(&self) -> Receiver<Arc<str>> {
+        let (sender, receiver) = sync_channel(BACKLOG);
+        let mut state = self.state();
+        // There is room in a new channel.
+        let _ = sender.try_send(state.snapshot());
+        state.clients.push(sender);
+        receiver
+    }
+}
+
+/// Sends the events of one client until it leaves or is dropped.
+fn stream_events(stream: &mut TcpStream, events: &Receiver<Arc<str>>) -> std::io::Result<()> {
+    stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+    stream.write_all(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+          Cache-Control: no-cache\r\nConnection: close\r\n\r\n",
+    )?;
+    loop {
+        match events.recv_timeout(COMMENT_AFTER) {
+            Ok(message) => stream.write_all(message.as_bytes())?,
+            Err(RecvTimeoutError::Timeout) => stream.write_all(b":\n\n")?,
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
+
+struct Reporter {
+    server: Arc<Server>,
+    task: Task,
+    cancel: Arc<AtomicBool>,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Progress for Reporter {
+    fn report(&self, done: usize, total: usize) {
+        {
+            let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+            if done < total && last.is_some_and(|sent| sent.elapsed() < PROGRESS_EVERY) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let data = json!({"task": self.task.name(), "done": done, "total": total});
+        self.server.state().broadcast(event("progress", &data));
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+}
+
+enum Outcome {
+    Simulated(Simulation),
+    Optimized(Box<Optimized>),
+}
+
+/// Marks a run as going. The caller holds the lock and has checked that no
+/// other run is.
+fn begin(server: &Arc<Server>, state: &mut State, task: Task) -> Reporter {
+    state.running = Some(task);
+    state.cancel = Arc::default();
+    Reporter {
+        server: Arc::clone(server),
+        task,
+        cancel: Arc::clone(&state.cancel),
+        last: Mutex::new(None),
+    }
+}
+
+/// Does the work of a run and ends it, however it goes: the server is free and
+/// the results are there when "done" or "failed" is sent.
+fn run(reporter: &Reporter, work: impl FnOnce(&Reporter) -> Result<Outcome>) {
+    let result = catch_unwind(AssertUnwindSafe(|| work(reporter)));
+    let result = result.unwrap_or_else(|panic| {
+        let message = format!("internal error: {}", panic_message(panic.as_ref()));
+        Err(Error { message, line: None })
+    });
+    let mut state = reporter.server.state();
+    state.running = None;
+    // A cancel that came too late to stop the work still counts.
+    let result = match result {
+        Ok(_) if reporter.cancelled() => {
+            Err(Error { message: "cancelled".to_string(), line: None })
+        }
+        result => result,
+    };
+    let task = reporter.task.name();
+    let message = match result {
+        Ok(outcome) => {
+            match outcome {
+                Outcome::Simulated(simulation) => state.simulation = Some(Arc::new(simulation)),
+                Outcome::Optimized(optimized) => state.optimized = Some(Arc::from(optimized)),
+            }
+            event("done", &json!({ "task": task }))
+        }
+        Err(e) => event("failed", &json!({"task": task, "message": e.message, "line": e.line})),
+    };
+    state.broadcast(message);
+}
+
+fn panic_message(panic: &(dyn Any + Send)) -> &str {
+    let text = panic.downcast_ref::<&str>().copied();
+    text.or_else(|| panic.downcast_ref::<String>().map(String::as_str)).unwrap_or("panic")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server() -> Server {
+        let state = State::new(first_job(Path::new("")));
+        Server { data_dir: Default::default(), state: Mutex::new(state) }
+    }
+
+    // Nothing sent over HTTP can make a run panic.
+    #[test]
+    fn a_panic_in_a_run_ends_it_as_failed() {
+        let server = Arc::new(server());
+        let events = server.subscribe();
+        let reporter = begin(&server, &mut server.state(), Task::Simulate);
+        run(&reporter, |_| panic!("boom {}", 1));
+        assert!(server.state().running.is_none());
+        assert!(events.recv().unwrap().starts_with("event: state\n"));
+        let failed = events.recv().unwrap();
+        assert!(failed.starts_with("event: failed\n"), "{failed}");
+        assert!(failed.contains("internal error: boom 1"), "{failed}");
+    }
+
+    #[test]
+    fn a_client_that_is_too_far_behind_is_dropped() {
+        let server = server();
+        let _events = server.subscribe();
+        for _ in 0..BACKLOG {
+            server.state().broadcast("x".into());
+        }
+        assert!(server.state().clients.is_empty());
+    }
 }

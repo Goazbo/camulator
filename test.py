@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the tests. Standard library only.
 
-    ./test.py               short tests of every module and the cli; lists long tests due
+    ./test.py               short tests of every module, the cli and the server;
+                            lists long tests due
     ./test.py --long        the same, then the long tests that are due
     ./test.py --long cut    only these modules, long tests even if not due
     ./test.py --all         every long test, due or not
@@ -12,6 +13,7 @@ it or its test uses, the test itself, the test data, or the build settings.
 "reference" is the external simulators against tests/reference; it needs
 tests/reference/setup.sh target/reference/prefix once. "e2e" optimizes the test
 programs and has the external simulators compare the stock before and after.
+"server" is not a module of the library, but is named like one.
 """
 import argparse
 import hashlib
@@ -56,6 +58,10 @@ def inputs(target):
     if target == "e2e":
         sources = [p for p in (ROOT / "crates").rglob("src/*.rs")]
         return inputs("reference") + sources + list((ROOT / "machines").glob("*.json"))
+    if target == "server":
+        sources = [p for p in (ROOT / "crates").rglob("*.rs") if "target" not in p.parts]
+        builds = [ROOT / "Cargo.toml", ROOT / "Cargo.lock", *(ROOT / "crates").glob("*/Cargo.toml")]
+        return sources + builds + [p for p in (ROOT / "web").iterdir() if p.is_file()]
     test = CRATE / f"tests/{target}.rs"
     files = [CRATE / f"src/{m}.rs" for m in used_modules(target)]
     files += [test, CRATE / "src/lib.rs", CRATE / "Cargo.toml", ROOT / "Cargo.toml",
@@ -83,7 +89,7 @@ def is_due(target):
 
 def long_targets():
     tests = {m: CRATE / f"tests/{m}.rs" for m in MODULES}
-    return [m for m, p in tests.items() if p.exists() and LONG in p.read_text()] + EXTERNAL
+    return [m for m, p in tests.items() if p.exists() and LONG in p.read_text()] + ["server"] + EXTERNAL
 
 
 def limit_memory():
@@ -144,7 +150,8 @@ def run_long(target):
         ok = run_external(target, prefix)
     else:
         # Only the long ones: the short ones have just run.
-        ok = run("cargo", "test", "--offline", "-q", "--profile", "long", "-p", "camulator",
+        package = "camulator-server" if target == "server" else "camulator"
+        ok = run("cargo", "test", "--offline", "-q", "--profile", "long", "-p", package,
                  "--test", target, "--", "--ignored")
     print(f"{target}: {'passed' if ok else 'FAILED'} in {time.time() - start:.0f} s")
     # Something edited during the run has not been tested.
@@ -161,7 +168,7 @@ def main():
     parser.add_argument("--long", action="store_true")
     parser.add_argument("--all", action="store_true")
     args = parser.parse_args()
-    unknown = set(args.modules) - set(MODULES) - set(EXTERNAL)
+    unknown = set(args.modules) - set(MODULES) - {"server"} - set(EXTERNAL)
     if unknown:
         parser.error(f"unknown module: {' '.join(sorted(unknown))}")
 
@@ -171,8 +178,10 @@ def main():
         if not run("cargo", "test", "--offline", "-q", "-p", "camulator", "--no-fail-fast", *only):
             print("\nShort tests failed; long tests were not run.")
             return 1
-    if not args.modules and not run("cargo", "test", "--offline", "-q", "-p", "camulator-cli"):
-        return 1
+    for program in args.modules or ["cli", "server"]:
+        if program in ("cli", "server"):
+            if not run("cargo", "test", "--offline", "-q", "-p", f"camulator-{program}"):
+                return 1
 
     targets = [t for t in long_targets() if not args.modules or t in args.modules]
     due = targets if args.all or (args.long and args.modules) else [t for t in targets if is_due(t)]

@@ -61,7 +61,7 @@ Programs built on the library:
 
   cli       command line front end
   server    HTTP API, also serves the web UI files
-  web       TypeScript + three.js UI
+  web       the UI: plain JavaScript and WebGL, no build step
   desktop   webview window running the same server in the same process
 
 Data flow:

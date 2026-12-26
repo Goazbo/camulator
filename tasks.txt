@@ -120,10 +120,10 @@ PHASE 3 - FIRST USABLE VERSION
 PHASE 4 - WEB UI
 needs 2.14, 2.15
 
-[ ] 4.1  server: API, events, serving the UI files.
+[x] 4.1  server: API, events, serving the UI files.
 [ ] 4.2  web: setup screen with memory estimate.
 [ ] 4.3  web: tool library and tool number mapping.
-[ ] 4.4  web: 3D view, toolpath colors, playback slider.
+[ ] 4.4  web: 3D view, stock colored by load, playback slider.
 [ ] 4.5  web: load histogram, linked to gcode lines and the 3D view.
 [ ] 4.6  web: optimize, before/after, report, save with override, and the
          warning that chuck and clamps are not checked.
@@ -142,6 +142,7 @@ LATER
 [ ] G93
 [ ] Skip relinks that are not faster
 [ ] Lower the feed at high load
+[ ] Toolpath in the 3D view
 [ ] Sparse voxel storage
 [ ] Optimizing inch files
 [ ] Tilting heads, B and C axes
