@@ -64,7 +64,7 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
          within a voxel of the exact path.
 [x] 2.7  voxel: dense grid, memory estimate, clean failure.
          check: threads cutting the same voxels leave the smallest id.
-[ ] 2.8  cut. needs 2.2, 2.6, 2.7
+[x] 2.8  cut. needs 2.2, 2.6, 2.7
          check: slot, plunge and A-rotation volumes match the calculated
          ones within voxel error, for every cutter.
 [ ] 2.9  sim: worker pool, progress, cancel. needs 2.8
