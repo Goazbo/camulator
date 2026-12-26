@@ -111,18 +111,14 @@ struct Splitter<'a> {
 impl Splitter<'_> {
     /// Number of sections, 0 for a move that goes nowhere.
     fn count(&self, mv: &Move) -> Result<u32> {
-        let angle = turned(mv);
-        let sweep = match mv.motion {
-            Motion::Arc { sweep, .. } => sweep.abs(),
-            Motion::Rapid | Motion::Linear => 0.0,
-        };
-        if angle == 0.0 && !matches!(mv.motion, Motion::Arc { .. }) {
+        if is_straight(mv) {
             return self.sections(mv, mv.path_mm());
         }
 
         // The tip may move unevenly along t, so the sections are measured, and
         // made more until the longest one fits.
-        let turn = angle + sweep;
+        let angle = turned(mv);
+        let turn = angle + swept(mv);
         let surface = self.radius * angle.to_radians();
         let tip = travel(self, mv, 0.0, 1.0, pieces(turn));
         let mut count = self.sections(mv, tip.max(surface))?;
@@ -157,70 +153,99 @@ impl Splitter<'_> {
     }
 
     fn split_move(&self, mv: &Move, count: u32, segments: &mut Vec<Segment>) {
+        if is_straight(mv) {
+            self.push(mv, count, self.straight(mv, count), segments);
+        } else {
+            self.push(mv, count, self.curved(mv, count), segments);
+        }
+    }
+
+    /// Path, length and minutes of each section of a move along a line without
+    /// rotation. The tip moves evenly between the two ends.
+    fn straight(&self, mv: &Move, count: u32) -> impl Iterator<Item = (Path, f64, f64)> {
+        let n = f64::from(count);
+        let path_mm = mv.path_mm();
+        let minutes = self.machine.duration(&mv.start, &mv.end, path_mm, mv.feed) / n;
+        let (first, last) = (self.pose(&mv.start), self.pose(&mv.end));
+        let mut from = first;
+        (0..count).map(move |k| {
+            let t1 = f64::from(k + 1) / n;
+            let to = if k + 1 == count {
+                last
+            } else {
+                Pose { tip: blend([first.tip, last.tip], [1.0 - t1, t1]), axis: first.axis }
+            };
+            let path = Path::Straight { start: from, end: to };
+            from = to;
+            (path, path_mm / n, minutes)
+        })
+    }
+
+    /// The same for a move that turns A or follows an arc.
+    fn curved<'a>(
+        &'a self,
+        mv: &'a Move,
+        count: u32,
+    ) -> impl Iterator<Item = (Path, f64, f64)> + 'a {
         let n = f64::from(count);
         let angle = turned(mv);
-        let arc = match mv.motion {
-            Motion::Arc { sweep, .. } => Some(sweep.abs()),
-            Motion::Rapid | Motion::Linear => None,
-        };
-        let straight = angle == 0.0 && arc.is_none();
-        let path_mm = mv.path_mm();
-        let share = self.machine.duration(&mv.start, &mv.end, path_mm, mv.feed) / n;
+        let arc = matches!(mv.motion, Motion::Arc { .. });
+        let share = self.machine.duration(&mv.start, &mv.end, mv.path_mm(), mv.feed) / n;
         let surface = self.radius * angle.to_radians() / n;
-        let section_turn = (angle + arc.unwrap_or(0.0)) / n;
-
-        let first = self.pose(&mv.start);
-        // Without rotation the tip moves evenly between these two.
-        let last = if straight { self.pose(&mv.end) } else { first };
-        let known = comes_from_known_place(mv);
-        let mut from = first;
-        for k in 0..count {
+        let pieces = pieces((angle + swept(mv)) / n);
+        let mut from = self.pose(&mv.start);
+        (0..count).map(move |k| {
             let (t0, t1) = (f64::from(k) / n, f64::from(k + 1) / n);
-            let mut minutes = share;
-            let (to, path, length) = if straight {
-                let to = if k + 1 == count {
-                    last
-                } else {
-                    Pose { tip: blend([first.tip, last.tip], [1.0 - t1, t1]), axis: first.axis }
-                };
-                (to, Path::Straight { start: from, end: to }, path_mm / n)
+            let quarter = |j: u32| (f64::from(k) * 4.0 + f64::from(j)) / (n * 4.0);
+            let axes = [
+                axes_at(mv, t0),
+                axes_at(mv, quarter(1)),
+                axes_at(mv, quarter(2)),
+                axes_at(mv, quarter(3)),
+                axes_at(mv, t1),
+            ];
+            let poses = [
+                from,
+                self.pose(&axes[1]),
+                self.pose(&axes[2]),
+                self.pose(&axes[3]),
+                self.pose(&axes[4]),
+            ];
+            from = poses[4];
+            let tip = if pieces == 1 {
+                curve_length(poses.map(|p| p.tip))
             } else {
-                let quarter = |j: u32| (f64::from(k) * 4.0 + f64::from(j)) / (n * 4.0);
-                let axes = [
-                    axes_at(mv, t0),
-                    axes_at(mv, quarter(1)),
-                    axes_at(mv, quarter(2)),
-                    axes_at(mv, quarter(3)),
-                    axes_at(mv, t1),
-                ];
-                let poses = [
-                    from,
-                    self.pose(&axes[1]),
-                    self.pose(&axes[2]),
-                    self.pose(&axes[3]),
-                    self.pose(&axes[4]),
-                ];
-                let pieces = pieces(section_turn);
-                let tip = if pieces == 1 {
-                    curve_length(poses.map(|p| p.tip))
-                } else {
-                    travel(self, mv, t0, t1, pieces)
-                };
-                // Only an arc moves an axis unevenly, so only there can a
-                // section need longer than its share.
-                if arc.is_some() {
-                    let mut moved = [0.0; 4];
-                    for pair in axes.windows(2) {
-                        for i in 0..4 {
-                            moved[i] += (pair[1][i] - pair[0][i]).abs();
-                        }
-                    }
-                    // The time at the axis limits for these distances.
-                    let limit = self.machine.duration(&[0.0; 4], &moved, 0.0, None);
-                    minutes = minutes.max(limit);
-                }
-                (poses[4], Path::Curved(poses), tip.max(surface))
+                travel(self, mv, t0, t1, pieces)
             };
+            let mut minutes = share;
+            // Only an arc moves an axis unevenly, so only there can a section
+            // need longer than its share.
+            if arc {
+                let mut moved = [0.0; 4];
+                for pair in axes.windows(2) {
+                    for i in 0..4 {
+                        moved[i] += (pair[1][i] - pair[0][i]).abs();
+                    }
+                }
+                // The time at the axis limits for these distances.
+                let limit = self.machine.duration(&[0.0; 4], &moved, 0.0, None);
+                minutes = minutes.max(limit);
+            }
+            (Path::Curved(poses), tip.max(surface), minutes)
+        })
+    }
+
+    /// The segments of a move, from the path, length and minutes of each.
+    fn push(
+        &self,
+        mv: &Move,
+        count: u32,
+        sections: impl Iterator<Item = (Path, f64, f64)>,
+        segments: &mut Vec<Segment>,
+    ) {
+        let n = f64::from(count);
+        let known = comes_from_known_place(mv);
+        for (k, (path, length, minutes)) in (0..count).zip(sections) {
             let path = if known {
                 path
             } else if k + 1 == count && (0..3).all(|i| mv.certain[i] || mv.stated[i]) {
@@ -234,15 +259,14 @@ impl Splitter<'_> {
                 id: segments.len() as SegmentId + 1,
                 move_id: mv.id,
                 line: mv.line,
-                t0,
-                t1,
+                t0: f64::from(k) / n,
+                t1: f64::from(k + 1) / n,
                 path,
                 rapid: mv.motion == Motion::Rapid,
                 tool: mv.tool,
                 length,
                 minutes,
             });
-            from = to;
         }
     }
 }
@@ -257,6 +281,19 @@ fn comes_from_known_place(mv: &Move) -> bool {
 /// Degrees of A.
 fn turned(mv: &Move) -> f64 {
     (mv.end[3] - mv.start[3]).abs()
+}
+
+/// Degrees of the arc, 0 for any other move.
+fn swept(mv: &Move) -> f64 {
+    match mv.motion {
+        Motion::Arc { sweep, .. } => sweep.abs(),
+        Motion::Rapid | Motion::Linear => 0.0,
+    }
+}
+
+/// Along a line, without rotation: the path of each section is straight.
+fn is_straight(mv: &Move) -> bool {
+    turned(mv) == 0.0 && !matches!(mv.motion, Motion::Arc { .. })
 }
 
 /// Like Move::at, but exact at both ends.
