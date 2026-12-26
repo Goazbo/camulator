@@ -85,7 +85,7 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
 [x] 2.13 verify. needs 2.10
          check: detects a missing cut, a missing pass one voxel deep, and a
          rapid through material; accepts rounding differences.
-[ ] 2.14 job: settings file, pipeline, save with override. needs all above
+[x] 2.14 job: settings file, pipeline, save with override. needs all above
 [x] 2.15 mesh. needs 2.7
 
 

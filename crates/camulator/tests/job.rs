@@ -849,8 +849,9 @@ fn the_tool_change_file_loses_its_air() {
     // air_is_removed_after_a_tool_change.
     let (_, optimized) = optimize(&cylinder_job("gen_4axis_air_toolchange.nc"));
     assert_passed(&optimized);
-    // Two sets of passes above the stock, each over 70 mm at 500.
-    assert!(saved_minutes(&optimized) > 0.25, "{}", saved_minutes(&optimized));
+    // 72 mm at 500 above the stock, and the air while turning. The passes above
+    // the stock after M6 stay: the file does not state Z between the two.
+    assert!(saved_minutes(&optimized) > 0.15, "{}", saved_minutes(&optimized));
 }
 
 #[test]

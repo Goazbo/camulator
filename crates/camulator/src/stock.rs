@@ -7,6 +7,7 @@ use crate::geom::{Aabb, Error, Result, Vec3};
 /// Stock frame: X along the length from 0. For both shapes, Y=0 Z=0 is the
 /// center of the cross-section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum StockShape {
     Box { x: f64, y: f64, z: f64 },
     /// Axis along X.
@@ -20,6 +21,7 @@ pub enum ZZero {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stock {
     pub shape: StockShape,
     pub z_zero: ZZero,

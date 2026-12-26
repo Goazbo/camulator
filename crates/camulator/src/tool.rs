@@ -10,6 +10,7 @@ use crate::geom::{Error, Result};
 
 /// Angles are the full included angle, in degrees.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum CutterShape {
     Flat { diameter: f64 },
     Ball { diameter: f64 },
@@ -18,6 +19,7 @@ pub enum CutterShape {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Tool {
     pub id: String,
     pub name: String,
@@ -25,6 +27,7 @@ pub struct Tool {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolLibrary {
     pub tools: Vec<Tool>,
 }

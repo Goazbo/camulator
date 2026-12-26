@@ -11,7 +11,7 @@ rust-version = "1.75"
 camulator = { path = "crates/camulator" }
 camulator-server = { path = "crates/server" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 # For the long tests: fast, but still checking for overflow.
 [profile.long]

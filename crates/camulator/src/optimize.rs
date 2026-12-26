@@ -12,6 +12,7 @@ use crate::segment::Segment;
 use crate::stock::Stock;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OptimizeSettings {
     pub min_air_run: f64,
     pub lead_in: f64,
