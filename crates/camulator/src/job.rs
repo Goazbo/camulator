@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Settings};
 use crate::emit::emit;
-use crate::files::replace_file;
+use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::Program;
 use crate::geom::{Axes, Error, Result};
 use crate::machine::Machine;
@@ -60,13 +60,11 @@ impl Job {
     /// Unknown fields are errors. Values are not otherwise checked, so that a
     /// half-finished job can be saved and loaded.
     pub fn load(path: &Path) -> Result<Job> {
-        let cannot_read = |e: &dyn std::fmt::Display| file_error("read job file", path, e);
-        let text = std::fs::read_to_string(path).map_err(|e| cannot_read(&e))?;
-        serde_json::from_str(&text).map_err(|e| cannot_read(&e))
+        read_json("job file", path)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
-        let cannot_save = |e: &dyn std::fmt::Display| file_error("save job file", path, e);
+        let cannot_save = |e: &dyn std::fmt::Display| file_error("save", "job file", path, e);
         let text = serde_json::to_string_pretty(self).map_err(|e| cannot_save(&e))?;
         // JSON has no NaN or infinity and they are written as null, so the text
         // is read back before it replaces anything.
@@ -138,13 +136,9 @@ impl Job {
 
 /// Refuses when the report failed, unless `override_check` is set.
 pub fn save_gcode(optimized: &Optimized, path: &Path, override_check: bool) -> Result<()> {
-    let cannot_save = |e: &dyn std::fmt::Display| file_error("save gcode file", path, e);
+    let cannot_save = |e: &dyn std::fmt::Display| file_error("save", "gcode file", path, e);
     if !(optimized.report.passed || override_check) {
         return Err(cannot_save(&"the optimized program failed verification"));
     }
     replace_file(path, optimized.gcode.as_bytes()).map_err(|e| cannot_save(&e))
-}
-
-fn file_error(action: &str, path: &Path, cause: &dyn std::fmt::Display) -> Error {
-    Error::new(format!("cannot {action} {}: {cause}", path.display()))
 }

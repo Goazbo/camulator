@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::files::replace_file;
+use crate::files::{file_error, read_json, write_json};
 use crate::geom::{Axes, Error, Pose, Result};
 use crate::stock::Stock;
 
@@ -63,18 +63,15 @@ pub struct Machine {
 impl Machine {
     /// Validates. Unknown fields are errors, to catch typing mistakes.
     pub fn load(path: &Path) -> Result<Machine> {
-        let text = std::fs::read_to_string(path).map_err(|e| file_error("read", path, e))?;
-        let machine: Machine =
-            serde_json::from_str(&text).map_err(|e| file_error("read", path, e))?;
-        machine.validate().map_err(|e| file_error("read", path, e.message))?;
+        let machine: Machine = read_json("machine file", path)?;
+        machine.validate().map_err(|e| file_error("read", "machine file", path, e.message))?;
         Ok(machine)
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
         // An invalid machine could not be loaded again.
         self.validate()?;
-        let text = serde_json::to_string_pretty(self).map_err(|e| file_error("save", path, e))?;
-        replace_file(path, text.as_bytes()).map_err(|e| file_error("save", path, e))
+        write_json("machine file", path, self)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -193,9 +190,4 @@ impl FeedRule {
         }
         Ok(())
     }
-}
-
-fn file_error(action: &str, path: &Path, cause: impl std::fmt::Display) -> Error {
-    let message = format!("cannot {action} machine file {}: {cause}", path.display());
-    Error::new(message)
 }

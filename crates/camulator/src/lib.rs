@@ -5,9 +5,8 @@
 //!
 //! A module may only use modules above it in this list.
 
-mod files;
-
 pub mod geom;
+mod files;
 pub mod tool;
 pub mod stock;
 pub mod machine;

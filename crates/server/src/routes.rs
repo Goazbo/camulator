@@ -1,6 +1,5 @@
 //! What each path and method does.
 
-use std::collections::BTreeSet;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -175,15 +174,12 @@ fn put_tools(server: &Server, body: &[u8]) -> Answer {
     let refused = |message: String| Failure::new(400, message);
     let library: ToolLibrary =
         serde_json::from_slice(body).map_err(|e| refused(format!("not a tool list: {e}")))?;
-    let mut ids = BTreeSet::new();
-    for tool in &library.tools {
-        if tool.id.is_empty() || !ids.insert(&tool.id) {
-            return Err(refused(format!("tool id \"{}\" is empty or used twice", tool.id)));
-        }
-        tool.shape
-            .validate()
-            .map_err(|e| refused(format!("tool \"{}\": {}", tool.id, e.message)))?;
+    // The library takes an empty id, a client may not send one.
+    if library.tools.iter().any(|tool| tool.id.is_empty()) {
+        return Err(refused("a tool has an empty id".to_string()));
     }
+    // Here, because an error from save is answered with 500.
+    library.validate().map_err(bad_input)?;
     // Writes a temporary file and renames it over the old one.
     library.save(&server.data_dir.join("tools.json")).map_err(bad_file)?;
     Ok(Response::empty(204))

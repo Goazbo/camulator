@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::files::replace_file;
+use crate::files::{read_json, write_json};
 use crate::geom::{Error, Result};
 
 /// Angles are the full included angle, in degrees.
@@ -135,22 +135,20 @@ impl CutterShape {
 
 impl ToolLibrary {
     /// Duplicate ids and invalid shapes are errors.
-    pub fn load(path: &std::path::Path) -> Result<ToolLibrary> {
-        let text = std::fs::read_to_string(path).map_err(|e| file_error("read", path, e))?;
-        let library: ToolLibrary =
-            serde_json::from_str(&text).map_err(|e| file_error("read", path, e))?;
+    pub fn load(path: &Path) -> Result<ToolLibrary> {
+        let library: ToolLibrary = read_json("tool library", path)?;
         library.validate()?;
         Ok(library)
     }
 
-    pub fn save(&self, path: &std::path::Path) -> Result<()> {
+    pub fn save(&self, path: &Path) -> Result<()> {
         // An invalid library could not be loaded again.
         self.validate()?;
-        let text = serde_json::to_string_pretty(self).map_err(|e| file_error("save", path, e))?;
-        replace_file(path, text.as_bytes()).map_err(|e| file_error("save", path, e))
+        write_json("tool library", path, self)
     }
 
-    fn validate(&self) -> Result<()> {
+    /// Duplicate ids and invalid shapes are errors.
+    pub fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
         for tool in &self.tools {
             if !ids.insert(tool.id.as_str()) {
@@ -162,11 +160,6 @@ impl ToolLibrary {
         }
         Ok(())
     }
-}
-
-fn file_error(action: &str, path: &Path, cause: impl std::fmt::Display) -> Error {
-    let message = format!("cannot {action} tool library {}: {cause}", path.display());
-    Error::new(message)
 }
 
 fn positive(what: &str, value: f64) -> Result<()> {
