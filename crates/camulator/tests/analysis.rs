@@ -1,4 +1,8 @@
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::thread::ThreadId;
+use std::time::Duration;
 
 use camulator::analysis::{
     analyze, histogram, lines_in_range, Analysis, Bin, Class, SegmentResult, Settings,
@@ -604,4 +608,180 @@ fn every_line_in_a_histogram_bin_can_be_listed() {
     let lines: BTreeSet<LineId> =
         lines_in_range(&a, &s, upper.from, upper.to).into_iter().map(|(line, _)| line).collect();
     assert_eq!(lines, BTreeSet::from([1, 3]));
+}
+
+// workers: reports, cancel, panics
+
+/// Records the reports as they arrive. Every other one is slow to arrive, and
+/// each check for cancelling takes `pause`.
+struct SlowReceiver {
+    pause: Duration,
+    calls: AtomicUsize,
+    seen: Mutex<Vec<(usize, usize)>>,
+}
+
+impl SlowReceiver {
+    fn new(pause: Duration) -> Self {
+        SlowReceiver { pause, calls: AtomicUsize::new(0), seen: Mutex::default() }
+    }
+}
+
+impl Progress for SlowReceiver {
+    fn report(&self, done: usize, total: usize) {
+        if self.calls.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        self.seen.lock().unwrap().push((done, total));
+    }
+
+    fn cancelled(&self) -> bool {
+        std::thread::sleep(self.pause);
+        false
+    }
+}
+
+/// Says "cancelled" from the call after the first `allowed` ones, and records.
+struct Limited {
+    allowed: usize,
+    calls: AtomicUsize,
+    seen: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Limited {
+    fn new(allowed: usize) -> Self {
+        Limited { allowed, calls: AtomicUsize::new(0), seen: Mutex::default() }
+    }
+}
+
+impl Progress for Limited {
+    fn report(&self, done: usize, total: usize) {
+        self.seen.lock().unwrap().push((done, total));
+    }
+
+    fn cancelled(&self) -> bool {
+        self.calls.fetch_add(1, Ordering::SeqCst) >= self.allowed
+    }
+}
+
+/// Panics on any thread but the one that started the run, which is held back
+/// so that the others get work.
+struct PanicOnWorker {
+    caller: ThreadId,
+    in_report: bool,
+}
+
+impl Progress for PanicOnWorker {
+    fn report(&self, _done: usize, _total: usize) {
+        if self.in_report && std::thread::current().id() != self.caller {
+            panic!("boom in report");
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        let caller = std::thread::current().id() == self.caller;
+        if !self.in_report && !caller {
+            panic!("boom in cancelled");
+        }
+        std::thread::sleep(Duration::from_millis(if caller { 20 } else { 1 }));
+        false
+    }
+}
+
+/// The message of the panic that comes out of `run`. Fails when it hangs.
+#[track_caller]
+fn panic_of(in_report: bool, run: fn(&dyn Progress)) -> String {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let progress = PanicOnWorker { caller: std::thread::current().id(), in_report };
+        let result = std::panic::catch_unwind(|| run(&progress));
+        let message = result.err().and_then(|e| e.downcast_ref::<&str>().map(|m| m.to_string()));
+        send.send(message.unwrap_or_else(|| "no panic with a message".to_string())).unwrap();
+    });
+    receive.recv_timeout(Duration::from_secs(5)).expect("the run hangs")
+}
+
+/// `count` feed segments that each own a voxel, so none needs cut::touches.
+fn owners(count: u32) -> (Box<dyn VoxelGrid>, Vec<Segment>) {
+    let g = block();
+    for id in 1..=count {
+        cut_some(g.as_ref(), id, 1);
+    }
+    (g, (1..=count).map(some_feed).collect())
+}
+
+fn analyze_with(
+    g: &dyn VoxelGrid,
+    segments: &[Segment],
+    workers: usize,
+    progress: &dyn Progress,
+) -> camulator::geom::Result<Analysis> {
+    let settings = Settings { air_margin: VOXEL, workers };
+    analyze(g, segments, &tools(), &settings, progress)
+}
+
+#[test]
+fn done_never_goes_down_with_many_workers() {
+    let (g, segments) = owners(800);
+    let progress = SlowReceiver::new(Duration::from_micros(300));
+    analyze_with(g.as_ref(), &segments, 4, &progress).unwrap();
+    let seen = progress.seen.into_inner().unwrap();
+    assert!(seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
+}
+
+#[test]
+fn the_total_is_reported_exactly_once_and_last() {
+    let (g, segments) = owners(640);
+    for workers in [1, 8] {
+        let progress = Limited::new(usize::MAX);
+        analyze_with(g.as_ref(), &segments, workers, &progress).unwrap();
+        let seen = progress.seen.into_inner().unwrap();
+        assert_eq!(seen.iter().filter(|&&r| r == (640, 640)).count(), 1);
+        assert_eq!(seen.last(), Some(&(640, 640)));
+    }
+}
+
+#[test]
+fn an_analysis_cancelled_at_the_last_moment_never_reports_the_total() {
+    let (g, segments) = owners(640);
+    for workers in [1, 8] {
+        let counted = Limited::new(usize::MAX);
+        analyze_with(g.as_ref(), &segments, workers, &counted).unwrap();
+        // Only the last check for cancelling says so.
+        let progress = Limited::new(counted.calls.into_inner() - 1);
+        assert!(analyze_with(g.as_ref(), &segments, workers, &progress).is_err());
+        assert!(!progress.seen.into_inner().unwrap().contains(&(640, 640)));
+    }
+}
+
+#[test]
+fn of_several_unmapped_tools_the_earliest_in_the_program_is_named() {
+    let g = block();
+    let mut segments: Vec<_> = (1..=20).map(some_feed).collect();
+    segments[5] = Segment { tool: 9, ..some_rapid(6) };
+    segments[8].tool = 9;
+    segments[15].tool = 8;
+    let error = analyze_with(g.as_ref(), &segments, 4, &Quiet).expect_err("two tools are unmapped");
+    assert_eq!(error.line, Some(segments[8].line));
+}
+
+/// A grid of 8 voxels in a row, so that few checks come before the segments.
+fn run_with(progress: &dyn Progress) {
+    let g = grid(StockShape::Box { x: 4.0, y: 0.5, z: 0.5 });
+    for id in 1..=8 {
+        cut_some(g.as_ref(), id, 1);
+    }
+    // 64 segments, of which the first 8 own a voxel; rapids need no touches.
+    let segments: Vec<_> =
+        (1..=64).map(|id| if id <= 8 { some_feed(id) } else { some_rapid(id) }).collect();
+    let _ = analyze_with(g.as_ref(), &segments, 4, progress);
+}
+
+#[test]
+fn a_panic_in_report_on_a_worker_reaches_the_caller() {
+    assert_eq!(panic_of(true, run_with), "boom in report");
+}
+
+#[test]
+fn a_panic_in_cancelled_on_a_worker_reaches_the_caller() {
+    assert_eq!(panic_of(false, run_with), "boom in cancelled");
 }

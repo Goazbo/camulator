@@ -2,14 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 use crate::cut::touches;
-use crate::geom::{Error, LineId, Result, SegmentId};
+use crate::geom::{LineId, Result, SegmentId};
 use crate::segment::Segment;
-use crate::sim::{Progress, ToolMap};
+use crate::sim::{check_tools, for_each, in_parallel, Progress, Stop, ToolMap};
 use crate::voxel::VoxelGrid;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +28,7 @@ pub struct SegmentResult {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Settings {
     pub air_margin: f64,
     pub workers: usize,
@@ -49,9 +49,6 @@ pub struct Bin {
     pub minutes: f64,
 }
 
-/// Segments a worker takes at a time.
-const BATCH: usize = 32;
-
 pub fn analyze(
     grid: &dyn VoxelGrid,
     segments: &[Segment],
@@ -59,16 +56,11 @@ pub fn analyze(
     settings: &Settings,
     progress: &dyn Progress,
 ) -> Result<Analysis> {
-    if let Some(segment) = segments.iter().find(|s| !s.rapid && !tools.contains_key(&s.tool)) {
-        return Err(Error {
-            message: format!("no cutter is set for tool {}", segment.tool),
-            line: Some(segment.line),
-        });
-    }
+    check_tools(segments, tools)?;
     let workers = settings.workers.max(1);
-    let cancel = Cancel { progress, seen: AtomicBool::new(false) };
-    let owned = owned_voxels(grid, segments.len(), workers, &cancel);
-    cancel.check()?;
+    let stop = Stop::new(progress);
+    let owned = owned_voxels(grid, segments.len(), workers, &stop);
+    stop.check()?;
 
     let voxel_volume = grid.size().powi(3);
     let mut results = Vec::with_capacity(segments.len());
@@ -85,31 +77,21 @@ pub fn analyze(
         results.push(SegmentResult { class, volume, load });
     }
 
-    let total = segments.len();
-    let done = AtomicUsize::new(0);
-    let batches = total / BATCH + 1;
-    let jobs = Mutex::new(segments.chunks(BATCH).zip(results.chunks_mut(BATCH)));
-    in_parallel(workers.min(batches), || loop {
-        // Its own statement, so that the lock is not held while working.
-        let job = jobs.lock().expect("no worker panics with the lock").next();
-        let Some((segments, results)) = job else { return };
-        for (segment, result) in segments.iter().zip(results.iter_mut()) {
-            if cancel.requested() {
-                return;
-            }
-            if result.class == Class::Air && !segment.rapid {
-                let cutter = &tools[&segment.tool];
-                if touches(grid, segment, cutter, settings.air_margin) {
-                    result.class = Class::Contact;
-                }
+    let contact: Vec<AtomicBool> = segments.iter().map(|_| AtomicBool::new(false)).collect();
+    for_each(segments.len(), workers, &stop, |i| {
+        let segment = &segments[i];
+        if results[i].class == Class::Air && !segment.rapid {
+            let cutter = &tools[&segment.tool];
+            if touches(grid, segment, cutter, settings.air_margin) {
+                contact[i].store(true, Ordering::Relaxed);
             }
         }
-        let before = done.fetch_add(segments.len(), Ordering::Relaxed);
-        progress.report(before + segments.len(), total);
-    });
-    cancel.check()?;
-    // Workers may report out of order.
-    progress.report(total, total);
+    })?;
+    for (result, contact) in results.iter_mut().zip(contact) {
+        if contact.into_inner() {
+            result.class = Class::Contact;
+        }
+    }
     Ok(Analysis { results, rapid_cuts })
 }
 
@@ -159,43 +141,9 @@ fn cutting_feeds<'a>(
         .map(|(result, segment)| (result.load, segment))
 }
 
-/// Remembers that cancelling was asked for, so that all workers stop.
-struct Cancel<'a> {
-    progress: &'a dyn Progress,
-    seen: AtomicBool,
-}
-
-impl Cancel<'_> {
-    fn requested(&self) -> bool {
-        let requested = self.seen.load(Ordering::Relaxed) || self.progress.cancelled();
-        if requested {
-            self.seen.store(true, Ordering::Relaxed);
-        }
-        requested
-    }
-
-    fn check(&self) -> Result<()> {
-        if self.requested() {
-            Err(Error { message: "cancelled".to_string(), line: None })
-        } else {
-            Ok(())
-        }
-    }
-}
-
-/// Run `work` on this many threads, one of them the calling one.
-fn in_parallel(workers: usize, work: impl Fn() + Sync) {
-    std::thread::scope(|scope| {
-        for _ in 1..workers {
-            scope.spawn(&work);
-        }
-        work();
-    });
-}
-
 /// How many voxels each of the `count` segments was the first to cut, in one
 /// pass over the grid. Incomplete when cancelled.
-fn owned_voxels(grid: &dyn VoxelGrid, count: usize, workers: usize, cancel: &Cancel) -> Vec<u64> {
+fn owned_voxels(grid: &dyn VoxelGrid, count: usize, workers: usize, stop: &Stop) -> Vec<u64> {
     let [nx, ny, nz] = grid.dims();
     // Indexed by id - 1.
     let owned: Vec<AtomicU64> = (0..count).map(|_| AtomicU64::new(0)).collect();
@@ -206,13 +154,13 @@ fn owned_voxels(grid: &dyn VoxelGrid, count: usize, workers: usize, cancel: &Can
         }
     };
     let next_slice = AtomicUsize::new(0);
-    in_parallel(workers.min(nx), || loop {
+    in_parallel(workers.min(nx), stop, || loop {
         let x = next_slice.fetch_add(1, Ordering::Relaxed);
         if x >= nx {
             return;
         }
         for y in 0..ny {
-            if cancel.requested() {
+            if stop.requested() {
                 return;
             }
             // Neighbors mostly share an owner: add once per run of them.

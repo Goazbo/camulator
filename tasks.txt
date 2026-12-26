@@ -67,9 +67,9 @@ All need 1.4. Each is two steps: failing tests, then the implementation.
 [x] 2.8  cut. needs 2.2, 2.6, 2.7
          check: slot, plunge and A-rotation volumes match the calculated
          ones within voxel error, for every cutter.
-[ ] 2.9  sim: worker pool, progress, cancel. needs 2.8
+[x] 2.9  sim: worker pool, progress, cancel. needs 2.8
          check: 1 worker and many workers give identical grids.
-[ ] 2.10 analysis. needs 2.9
+[x] 2.10 analysis. needs 2.9
          check: a repeated pass in open air is Air, one beside a wall is
          Contact, and Air with margin 0; a finishing cut thinner than a voxel
          is not Air; volumes add up to the material removed.
