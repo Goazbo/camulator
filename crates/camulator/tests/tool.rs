@@ -28,6 +28,10 @@ fn tapered() -> CutterShape {
     CutterShape::TaperedBall { angle: 60.0, tip_radius: 1.0, diameter: 6.0 }
 }
 
+fn every_shape() -> [CutterShape; 5] {
+    [flat(), ball(), pointed_v(), blunt_v(), tapered()]
+}
+
 #[track_caller]
 fn assert_radius(shape: &CutterShape, height: f64, expected: f64) {
     let got = shape.radius_at(height).expect("a radius at this height");
@@ -38,7 +42,7 @@ fn assert_radius(shape: &CutterShape, height: f64, expected: f64) {
 
 #[test]
 fn every_shape_has_no_radius_below_the_tip() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert_eq!(shape.radius_at(-0.001), None, "{shape:?}");
     }
 }
@@ -140,7 +144,7 @@ fn tapered_ball_radius_stops_growing_at_the_diameter() {
 
 #[test]
 fn max_radius_is_half_the_diameter_for_every_shape() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert!((shape.max_radius() - 3.0).abs() < EPS, "{shape:?}");
     }
 }
@@ -157,7 +161,7 @@ fn flat_contains_its_axis_tip_and_side() {
 
 #[test]
 fn nothing_below_the_tip_is_contained_without_margin() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert!(!shape.contains(0.0, -0.001, 0.0), "{shape:?}");
     }
 }
@@ -180,7 +184,7 @@ fn contains_follows_the_radius_of_each_curved_shape() {
 
 #[test]
 fn every_shape_extends_upward_without_end() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert!(shape.contains(2.999, 1e9, 0.0), "{shape:?}");
         assert!(!shape.contains(3.001, 1e9, 0.0), "{shape:?}");
     }
@@ -190,7 +194,7 @@ fn every_shape_extends_upward_without_end() {
 
 #[test]
 fn margin_reaches_below_the_tip_of_every_shape() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert!(shape.contains(0.0, -0.4, 0.5), "{shape:?}");
         assert!(!shape.contains(0.0, -0.6, 0.5), "{shape:?}");
     }
@@ -198,70 +202,43 @@ fn margin_reaches_below_the_tip_of_every_shape() {
 
 #[test]
 fn margin_widens_the_side_of_every_shape() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert!(shape.contains(3.4, 100.0, 0.5), "{shape:?}");
         assert!(!shape.contains(3.6, 100.0, 0.5), "{shape:?}");
     }
 }
 
 #[test]
-fn margin_rounds_the_bottom_corner_of_a_flat_cutter() {
-    // Distance from the corner (3, 0): 0.3 sqrt 2 = 0.424, 0.4 sqrt 2 = 0.566.
-    assert!(flat().contains(3.3, -0.3, 0.5));
-    assert!(!flat().contains(3.4, -0.4, 0.5));
-}
-
-#[test]
-fn margin_is_measured_from_the_ball_surface() {
-    // Distance from the sphere center (0, 3) minus 3:
-    // sqrt(0.81 + 10.89) - 3 = 0.42, sqrt(1.44 + 11.56) - 3 = 0.61
-    assert!(ball().contains(0.9, -0.3, 0.5));
-    assert!(!ball().contains(1.2, -0.4, 0.5));
-}
-
-#[test]
-fn margin_is_measured_square_to_the_v_flank() {
-    // Flank radial = height; distance = (radial - height) / sqrt 2.
-    // 0.6 / sqrt 2 = 0.424, 0.8 / sqrt 2 = 0.566
-    assert!(pointed_v().contains(1.6, 1.0, 0.5));
-    assert!(!pointed_v().contains(1.8, 1.0, 0.5));
-}
-
-#[test]
-fn margin_rounds_the_point_of_a_v_cutter() {
-    // Nearest point is the apex: 0.424 and 0.566 away.
-    assert!(pointed_v().contains(0.3, -0.3, 0.5));
-    assert!(!pointed_v().contains(0.4, -0.4, 0.5));
-}
-
-#[test]
-fn margin_rounds_the_bottom_corner_of_a_blunt_v() {
-    // Distance from the corner (1, 0): 0.424 and 0.566.
-    assert!(blunt_v().contains(1.3, -0.3, 0.5));
-    assert!(!blunt_v().contains(1.4, -0.4, 0.5));
-}
-
-#[test]
-fn margin_is_measured_square_to_the_tapered_flank() {
-    // From the flank point (sqrt 3, 2), along the normal (cos 30, -sin 30).
-    let point = |d: f64| (3.0_f64.sqrt() * (1.0 + d / 2.0), 2.0 - d / 2.0);
-    let (radial, height) = point(0.45);
-    assert!(tapered().contains(radial, height, 0.5));
-    let (radial, height) = point(0.55);
-    assert!(!tapered().contains(radial, height, 0.5));
-}
-
-#[test]
-fn margin_is_measured_from_the_tapered_tip_sphere() {
-    // 45 degrees down from the sphere center (0, 1), at 1 + d from it.
-    let point = |d: f64| {
+fn margin_is_the_true_distance_to_the_surface() {
+    // Points (radial, height) off the tapered flank: from the flank point (sqrt 3, 2),
+    // d along the normal (cos 30, -sin 30).
+    let flank = |d: f64| (3.0_f64.sqrt() * (1.0 + d / 2.0), 2.0 - d / 2.0);
+    // 45 degrees down from the tip sphere center (0, 1), at 1 + d from it.
+    let sphere = |d: f64| {
         let side = (1.0 + d) / 2.0_f64.sqrt();
         (side, 1.0 - side)
     };
-    let (radial, height) = point(0.4);
-    assert!(tapered().contains(radial, height, 0.5));
-    let (radial, height) = point(0.6);
-    assert!(!tapered().contains(radial, height, 0.5));
+    // (name, shape, point within 0.5 of the solid, point farther than 0.5)
+    let cases = [
+        // Distance from the corner (3, 0): 0.3 sqrt 2 = 0.424, 0.4 sqrt 2 = 0.566.
+        ("bottom corner of a flat cutter is round", flat(), (3.3, -0.3), (3.4, -0.4)),
+        // Distance from the sphere center (0, 3) minus 3:
+        // sqrt(0.81 + 10.89) - 3 = 0.42, sqrt(1.44 + 11.56) - 3 = 0.61
+        ("from the ball surface", ball(), (0.9, -0.3), (1.2, -0.4)),
+        // Flank radial = height; distance = (radial - height) / sqrt 2.
+        // 0.6 / sqrt 2 = 0.424, 0.8 / sqrt 2 = 0.566
+        ("square to the V flank", pointed_v(), (1.6, 1.0), (1.8, 1.0)),
+        // Nearest point is the apex: 0.424 and 0.566 away.
+        ("point of a V cutter is round", pointed_v(), (0.3, -0.3), (0.4, -0.4)),
+        // Distance from the corner (1, 0): 0.424 and 0.566.
+        ("bottom corner of a blunt V is round", blunt_v(), (1.3, -0.3), (1.4, -0.4)),
+        ("square to the tapered flank", tapered(), flank(0.45), flank(0.55)),
+        ("from the tapered tip sphere", tapered(), sphere(0.4), sphere(0.6)),
+    ];
+    for (name, shape, near, far) in cases {
+        assert!(shape.contains(near.0, near.1, 0.5), "{name}: {near:?} not contained");
+        assert!(!shape.contains(far.0, far.1, 0.5), "{name}: {far:?} contained");
+    }
 }
 
 // validate
@@ -273,29 +250,19 @@ fn assert_invalid(shape: CutterShape) {
 
 #[test]
 fn validate_accepts_one_of_each_shape() {
-    for shape in [flat(), ball(), pointed_v(), blunt_v(), tapered()] {
+    for shape in every_shape() {
         assert!(shape.validate().is_ok(), "rejected {shape:?}");
     }
 }
 
 #[test]
-fn validate_rejects_a_bad_flat_diameter() {
-    for diameter in BAD_SIZES {
-        assert_invalid(CutterShape::Flat { diameter });
-    }
-}
-
-#[test]
-fn validate_rejects_a_bad_ball_diameter() {
-    for diameter in BAD_SIZES {
-        assert_invalid(CutterShape::Ball { diameter });
-    }
-}
-
-#[test]
-fn validate_rejects_a_bad_v_diameter() {
-    for diameter in BAD_SIZES {
-        assert_invalid(CutterShape::V { angle: 90.0, tip_diameter: 0.0, diameter });
+fn validate_rejects_a_bad_size() {
+    for bad in BAD_SIZES {
+        assert_invalid(CutterShape::Flat { diameter: bad });
+        assert_invalid(CutterShape::Ball { diameter: bad });
+        assert_invalid(CutterShape::V { angle: 90.0, tip_diameter: 0.0, diameter: bad });
+        assert_invalid(CutterShape::TaperedBall { angle: 60.0, tip_radius: 1.0, diameter: bad });
+        assert_invalid(CutterShape::TaperedBall { angle: 60.0, tip_radius: bad, diameter: 6.0 });
     }
 }
 
@@ -308,40 +275,16 @@ fn validate_rejects_a_bad_v_tip_diameter() {
 }
 
 #[test]
-fn validate_rejects_a_v_tip_wider_than_the_cutter() {
+fn validate_rejects_a_tip_wider_than_the_cutter() {
     assert_invalid(CutterShape::V { angle: 90.0, tip_diameter: 6.5, diameter: 6.0 });
-}
-
-#[test]
-fn validate_rejects_a_v_angle_outside_0_to_180() {
-    for angle in [0.0, -30.0, 180.0, 200.0, f64::NAN, f64::INFINITY] {
-        assert_invalid(CutterShape::V { angle, tip_diameter: 0.0, diameter: 6.0 });
-    }
-}
-
-#[test]
-fn validate_rejects_a_bad_tapered_diameter() {
-    for diameter in BAD_SIZES {
-        assert_invalid(CutterShape::TaperedBall { angle: 60.0, tip_radius: 1.0, diameter });
-    }
-}
-
-#[test]
-fn validate_rejects_a_bad_tapered_tip_radius() {
-    for tip_radius in BAD_SIZES {
-        assert_invalid(CutterShape::TaperedBall { angle: 60.0, tip_radius, diameter: 6.0 });
-    }
-}
-
-#[test]
-fn validate_rejects_a_tapered_tip_wider_than_the_cutter() {
     // Tip diameter 2 * 4 = 8 > 6
     assert_invalid(CutterShape::TaperedBall { angle: 60.0, tip_radius: 4.0, diameter: 6.0 });
 }
 
 #[test]
-fn validate_rejects_a_tapered_angle_outside_0_to_180() {
+fn validate_rejects_an_angle_outside_0_to_180() {
     for angle in [0.0, -30.0, 180.0, 200.0, f64::NAN, f64::INFINITY] {
+        assert_invalid(CutterShape::V { angle, tip_diameter: 0.0, diameter: 6.0 });
         assert_invalid(CutterShape::TaperedBall { angle, tip_radius: 1.0, diameter: 6.0 });
     }
 }

@@ -6,7 +6,7 @@ use camulator::voxel::{
     blank, create, create_layers, dims, slabs, VoxelGrid, MATERIAL, NEVER,
 };
 
-use common::{assert_vec, every_voxel, surface_stock};
+use common::{assert_vec, every_voxel, surface_stock, Random, BAD_SIZES};
 
 fn boxed(x: f64, y: f64, z: f64) -> Stock {
     surface_stock(StockShape::Box { x, y, z })
@@ -202,18 +202,14 @@ fn debug_output_is_a_short_summary() {
 
 #[test]
 fn dims_count_the_voxels_without_allocating_them() {
-    assert_eq!(dims(&boxed(10.0, 6.0, 4.0), 1.0).unwrap(), [10, 6, 4]);
-    assert_eq!(dims(&boxed(100.0, 50.0, 20.0), 0.1).unwrap(), [1000, 500, 200]);
-}
-
-#[test]
-fn dims_are_rounded_up() {
-    assert_eq!(dims(&boxed(10.0, 6.0, 4.0), 3.0).unwrap(), [4, 2, 2]);
-}
-
-#[test]
-fn dims_of_a_cylinder_cover_its_bounding_box() {
-    assert_eq!(dims(&cylinder(), 1.0).unwrap(), [10, 10, 10]);
+    for (name, stock, voxel, expected) in [
+        ("whole voxels", boxed(10.0, 6.0, 4.0), 1.0, [10, 6, 4]),
+        ("a hundred million", boxed(100.0, 50.0, 20.0), 0.1, [1000, 500, 200]),
+        ("rounded up", boxed(10.0, 6.0, 4.0), 3.0, [4, 2, 2]),
+        ("a cylinder's bounding box", cylinder(), 1.0, [10, 10, 10]),
+    ] {
+        assert_eq!(dims(&stock, voxel).unwrap(), expected, "{name}");
+    }
 }
 
 #[test]
@@ -226,7 +222,7 @@ fn more_voxels_than_a_number_holds_is_an_error() {
 
 #[test]
 fn create_rejects_a_bad_voxel_size() {
-    for voxel in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    for voxel in BAD_SIZES {
         assert!(create(&boxed(10.0, 6.0, 4.0), voxel).is_err(), "voxel {voxel}");
     }
 }
@@ -380,17 +376,11 @@ fn a_blank_grid_is_all_material() {
 // runs in a column
 
 /// A run in one of a few columns, so that the runs overlap, and a segment id.
-fn random_run(state: &mut u64) -> (usize, std::ops::Range<usize>, SegmentId) {
-    let mut below = |n: usize| {
-        *state ^= *state << 13;
-        *state ^= *state >> 7;
-        *state ^= *state << 17;
-        (*state % n as u64) as usize
-    };
+fn random_run(random: &mut Random) -> (usize, std::ops::Range<usize>, SegmentId) {
     // 50 voxels, mostly to near the top, as under a tool.
-    let start = below(51);
-    let end = if below(2) == 0 { 50 } else { start + below(51 - start) };
-    (below(3), start..end, 1 + below(1000) as SegmentId)
+    let start = random.below(51);
+    let end = if random.chance(2) { 50 } else { start + random.below(51 - start) };
+    (random.below(3), start..end, 1 + random.below(1000) as SegmentId)
 }
 
 /// The column through the middle of a cylinder starts and ends with NEVER.
@@ -404,8 +394,8 @@ fn column(grid: &VoxelGrid, y: usize) -> Vec<u32> {
 
 /// `find` in both directions against a loop over `values`.
 #[track_caller]
-fn check_find(grid: &VoxelGrid, values: &[u32], state: &mut u64, y: usize) {
-    let (_, run, at) = random_run(state);
+fn check_find(grid: &VoxelGrid, values: &[u32], random: &mut Random, y: usize) {
+    let (_, run, at) = random_run(random);
     for downward in [false, true] {
         for unwanted in [1, 3] {
             let wanted = |z: usize| z % unwanted == 0;
@@ -425,15 +415,15 @@ fn cut_run_and_find_match_a_plain_loop() {
     let grid = run_grid();
     let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(&grid, y)).collect();
     assert!(columns[0].contains(&NEVER) && columns[2].contains(&MATERIAL));
-    let mut state = 1;
+    let mut random = Random(1);
     for i in 0..3000 {
-        let (y, run, by) = random_run(&mut state);
+        let (y, run, by) = random_run(&mut random);
         // Falling ids now and then cut again what is already cut.
         let by = by + (3000 - i) / 2;
         grid.cut_run(0, y * 12, run.clone(), by);
         columns[y][run].iter_mut().for_each(|value| *value = (*value).min(by));
         assert_eq!(column(&grid, y), columns[y]);
-        check_find(&grid, &columns[y], &mut state, y);
+        check_find(&grid, &columns[y], &mut random, y);
     }
 }
 
@@ -442,9 +432,9 @@ fn runs_cut_from_several_threads_leave_the_minimum() {
     let grid = run_grid();
     let mut columns: Vec<Vec<u32>> = (0..3).map(|y| column(&grid, y)).collect();
     let runs = |thread: u64| {
-        let mut state = thread + 1;
+        let mut random = Random(thread + 1);
         (0..2000u32).map(move |i| {
-            let (y, run, by) = random_run(&mut state);
+            let (y, run, by) = random_run(&mut random);
             (y, run, by + (2000 - i))
         })
     };
@@ -462,11 +452,11 @@ fn runs_cut_from_several_threads_leave_the_minimum() {
     for (y, run, by) in (0..4).flat_map(runs) {
         columns[y][run].iter_mut().for_each(|value| *value = (*value).min(by));
     }
-    let mut state = 7;
+    let mut random = Random(7);
     for (y, values) in columns.iter().enumerate() {
         assert_eq!(&column(&grid, y), values);
         for _ in 0..500 {
-            check_find(&grid, values, &mut state, y);
+            check_find(&grid, values, &mut random, y);
         }
     }
 }

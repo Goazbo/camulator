@@ -2,7 +2,7 @@ mod common;
 
 use camulator::stock::{Stock, StockShape, ZZero};
 
-use common::{assert_vec, surface_stock, BAD_SIZES, EPS};
+use common::{surface_stock, BAD_SIZES, EPS};
 
 fn boxed() -> Stock {
     surface_stock(StockShape::Box { x: 100.0, y: 50.0, z: 20.0 })
@@ -13,17 +13,15 @@ fn cylinder() -> Stock {
 }
 
 #[test]
-fn box_bounds_start_at_x_0_and_center_the_cross_section() {
-    let bounds = boxed().bounds();
-    assert_vec(bounds.min, [0.0, -25.0, -10.0]);
-    assert_vec(bounds.max, [100.0, 25.0, 10.0]);
-}
-
-#[test]
-fn cylinder_bounds_start_at_x_0_and_center_the_cross_section() {
-    let bounds = cylinder().bounds();
-    assert_vec(bounds.min, [0.0, -15.0, -15.0]);
-    assert_vec(bounds.max, [80.0, 15.0, 15.0]);
+fn bounds_start_at_x_0_and_center_the_cross_section() {
+    for (name, stock, min, max) in [
+        ("box", boxed(), [0.0, -25.0, -10.0], [100.0, 25.0, 10.0]),
+        ("cylinder", cylinder(), [0.0, -15.0, -15.0], [80.0, 15.0, 15.0]),
+    ] {
+        let bounds = stock.bounds();
+        assert!((0..3).all(|i| (bounds.min[i] - min[i]).abs() < EPS), "{name}: {bounds:?}");
+        assert!((0..3).all(|i| (bounds.max[i] - max[i]).abs() < EPS), "{name}: {bounds:?}");
+    }
 }
 
 #[test]
@@ -78,33 +76,17 @@ fn cylinder_does_not_contain_points_outside() {
 }
 
 #[test]
-fn surface_zero_is_on_top_of_a_box() {
-    let mut s = boxed();
-    s.xy_zero = [12.0, -3.0];
-    assert_vec(s.program_zero(), [12.0, -3.0, 10.0]);
-}
-
-#[test]
-fn centerline_zero_is_at_z_0_of_a_box() {
-    let mut s = boxed();
-    s.xy_zero = [12.0, -3.0];
-    s.z_zero = ZZero::Centerline;
-    assert_vec(s.program_zero(), [12.0, -3.0, 0.0]);
-}
-
-#[test]
-fn surface_zero_is_on_top_of_a_cylinder() {
-    let mut s = cylinder();
-    s.xy_zero = [80.0, 0.0];
-    assert_vec(s.program_zero(), [80.0, 0.0, 15.0]);
-}
-
-#[test]
-fn centerline_zero_is_on_the_axis_of_a_cylinder() {
-    let mut s = cylinder();
-    s.xy_zero = [5.0, 2.0];
-    s.z_zero = ZZero::Centerline;
-    assert_vec(s.program_zero(), [5.0, 2.0, 0.0]);
+fn program_zero_is_at_xy_zero_on_the_top_or_the_centerline() {
+    for (name, stock, z_zero, xy_zero, z) in [
+        ("surface is on top of a box", boxed(), ZZero::Surface, [12.0, -3.0], 10.0),
+        ("centerline is at z 0 of a box", boxed(), ZZero::Centerline, [12.0, -3.0], 0.0),
+        ("surface is on top of a cylinder", cylinder(), ZZero::Surface, [80.0, 0.0], 15.0),
+        ("centerline is on a cylinder's axis", cylinder(), ZZero::Centerline, [5.0, 2.0], 0.0),
+    ] {
+        let got = Stock { z_zero, xy_zero, ..stock }.program_zero();
+        let expected = [xy_zero[0], xy_zero[1], z];
+        assert!((0..3).all(|i| (got[i] - expected[i]).abs() < EPS), "{name}: got {got:?}");
+    }
 }
 
 #[test]
@@ -138,19 +120,17 @@ fn assert_invalid(s: Stock) {
 }
 
 #[test]
-fn validate_rejects_a_bad_box_size_on_any_side() {
+fn validate_rejects_a_bad_size_on_any_side() {
     for bad in BAD_SIZES {
-        assert_invalid(surface_stock(StockShape::Box { x: bad, y: 1.0, z: 1.0 }));
-        assert_invalid(surface_stock(StockShape::Box { x: 1.0, y: bad, z: 1.0 }));
-        assert_invalid(surface_stock(StockShape::Box { x: 1.0, y: 1.0, z: bad }));
-    }
-}
-
-#[test]
-fn validate_rejects_a_bad_cylinder_size() {
-    for bad in BAD_SIZES {
-        assert_invalid(surface_stock(StockShape::Cylinder { length: bad, diameter: 1.0 }));
-        assert_invalid(surface_stock(StockShape::Cylinder { length: 1.0, diameter: bad }));
+        for shape in [
+            StockShape::Box { x: bad, y: 1.0, z: 1.0 },
+            StockShape::Box { x: 1.0, y: bad, z: 1.0 },
+            StockShape::Box { x: 1.0, y: 1.0, z: bad },
+            StockShape::Cylinder { length: bad, diameter: 1.0 },
+            StockShape::Cylinder { length: 1.0, diameter: bad },
+        ] {
+            assert_invalid(surface_stock(shape));
+        }
     }
 }
 
