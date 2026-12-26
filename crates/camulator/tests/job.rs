@@ -224,6 +224,7 @@ fn unusual_job() -> Job {
         dialect: Dialect {
             drop_turns: Some("G92.4 A0 S0".to_string()),
             max_line_length: Some(63),
+            rapid_has_own_feed: true,
         },
     };
     let v = CutterShape::V { angle: 90.0, tip_diameter: 0.2, diameter: 6.35 };

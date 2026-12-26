@@ -1556,3 +1556,32 @@ fn random_and_damaged_input_does_not_panic() {
 fn much_random_and_damaged_input_does_not_panic() {
     survive_random_input(0..1000, 3000);
 }
+
+// ---------------------------------------------------------------- F and G0
+
+fn feeds_if(text: &str, rapid_has_own_feed: bool) -> Vec<Option<f64>> {
+    let dialect = Dialect { rapid_has_own_feed, ..Dialect::default() };
+    let program = parse(text, ZERO, &dialect).unwrap_or_else(|e| panic!("{e} in {text:?}"));
+    program.moves.iter().map(|m| m.feed).collect()
+}
+
+#[test]
+fn f_on_a_g0_line_is_the_feed_of_g1_only_if_they_share_it() {
+    // The G0 is in effect on the third line, though not written there.
+    let text = "G1 X1 F500\nG0 X2 F3000\nX3 F2000\nG1 X4\n";
+    assert_eq!(feeds_if(text, false), [Some(500.0), None, None, Some(2000.0)]);
+    assert_eq!(feeds_if(text, true), [Some(500.0), None, None, Some(500.0)]);
+}
+
+#[test]
+fn a_line_with_only_f_means_g1_if_g0_has_its_own_feed() {
+    let text = "G1 X1 F500\nG0 X2\nF600\nX3\n";
+    assert_eq!(feeds_if(text, false), [Some(500.0), None, None]);
+    assert_eq!(feeds_if(text, true), [Some(500.0), None, Some(600.0)]);
+}
+
+#[test]
+fn a_cut_whose_only_f_was_on_a_g0_has_no_feed() {
+    let dialect = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    assert_eq!(parse("G0 X1 F3000\nG1 X2\n", ZERO, &dialect).unwrap_err().line, Some(1));
+}

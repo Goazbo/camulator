@@ -120,7 +120,7 @@ pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
         .transpose()
         .map_err(|message| Error::new(format!("drop_turns setting: {message}")))?;
     let mentioned = mentioned_axes(text, drop_turns.as_ref());
-    let mut interpreter = Interpreter::new(start, mentioned, drop_turns);
+    let mut interpreter = Interpreter::new(start, mentioned, drop_turns, dialect.rapid_has_own_feed);
     for (index, line) in text.split_inclusive('\n').enumerate() {
         interpreter.run_line(index as LineId, line)?;
     }
@@ -255,12 +255,19 @@ struct Interpreter {
     /// Axes stated in G90 since the machine last may have moved by itself.
     certain: [bool; 4],
     drop_turns: Option<DropTurns>,
+    /// See Dialect.
+    rapid_has_own_feed: bool,
     ended: bool,
     program: Program,
 }
 
 impl Interpreter {
-    fn new(start: Axes, mentioned: [bool; 4], drop_turns: Option<DropTurns>) -> Self {
+    fn new(
+        start: Axes,
+        mentioned: [bool; 4],
+        drop_turns: Option<DropTurns>,
+        rapid_has_own_feed: bool,
+    ) -> Self {
         Interpreter {
             state: ControllerState {
                 motion: None,
@@ -277,6 +284,7 @@ impl Interpreter {
             mentioned,
             certain: [false; 4],
             drop_turns,
+            rapid_has_own_feed,
             ended: false,
             program: Program {
                 lines: Vec::new(),
@@ -380,7 +388,19 @@ impl Interpreter {
         state.inches = block.inches.unwrap_or(state.inches);
         state.absolute = block.absolute.unwrap_or(state.absolute);
         state.plane = block.plane.unwrap_or(state.plane);
-        if let Some(feed) = block.feed {
+        if block.cancel_motion {
+            state.motion = None;
+        }
+        state.motion = block.motion.or(state.motion);
+        let mut feed = block.feed;
+        if self.rapid_has_own_feed && feed.is_some() {
+            if block.motion.is_none() && !block.has_axes() {
+                state.motion = Some(1);
+            } else if state.motion == Some(0) {
+                feed = None;
+            }
+        }
+        if let Some(feed) = feed {
             state.written_feed = Some(feed);
             state.feed = Some(if state.inches {
                 feed * MM_PER_INCH
@@ -392,10 +412,6 @@ impl Interpreter {
         if block.change_tool {
             state.loaded_tool = state.selected_tool;
         }
-        if block.cancel_motion {
-            state.motion = None;
-        }
-        state.motion = block.motion.or(state.motion);
     }
 
     /// The effect of G28, G30 and G53.

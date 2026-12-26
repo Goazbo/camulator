@@ -369,9 +369,22 @@ fn a_machine_file_survives_a_round_trip() {
     let dir = temp_dir("round-trip");
     let mut m = machine(Some(table_a()));
     m.rotary = Some(RotaryAxis { feed_rule: TURN_LENGTH, ..table_a() });
-    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), max_line_length: Some(63) };
+    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), max_line_length: Some(63), rapid_has_own_feed: true };
     m.save(&dir.join("m.json")).unwrap();
     assert_eq!(Machine::load(&dir.join("m.json")).unwrap(), m);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_from_before_rapid_has_own_feed_still_loads() {
+    let dir = temp_dir("older");
+    let path = dir.join("m.json");
+    machine(None).save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["dialect"].as_object_mut().unwrap().remove("rapid_has_own_feed").unwrap();
+    std::fs::write(&path, json.to_string()).unwrap();
+    assert!(!Machine::load(&path).unwrap().dialect.rapid_has_own_feed);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -110,9 +110,6 @@ NOT CAUGHT
   - The job conventions agreeing with the real machine (see NOT CONFIRMED), and
     chuck or clamp collisions.
   - How much air camulator leaves, beyond the two thresholds.
-  - G0 replaced in place along a straight move: the Z1 profile has no straight
-    G0, so camulator only relinks. --machine with "rapid_is_straight": true
-    exercises it.
   - A program that moves without a tool before the first tool change is
     simulated with the job's first tool for those moves.
 

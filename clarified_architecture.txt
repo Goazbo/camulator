@@ -209,8 +209,15 @@ machines/, which the user can edit or copy: axes, limits, and a
 "dialect" for gcode that only this controller has. Its notes field says where
 the numbers come from.
 
-machines/makera-z1-pro.json holds numbers measured on a Makera Z1, not a Z1 Pro,
-so its name says "unconfirmed" until they are checked.
+machines/makera-z1-pro.json holds numbers measured on a Makera Z1. How its
+firmware, a modified Smoothieware, moves is taken from the source of the
+firmware: G0 is straight, because it runs as a G1 does, only faster.
+
+Controllers differ in what F on a G0 line does. Usually F is one setting for all
+moves. In Smoothieware G0 has a speed of its own, which such an F sets, and a
+line with only an F means G1. "rapid_has_own_feed" says which it is. New lines
+are right for both: F is never written with G0. The time of a G0 is always that
+of the speed limits; an F that slows it down is not counted.
 
 The time of a segment is its share of the whole move's time, but not less than
 the axis limits allow for that segment.
@@ -512,7 +519,7 @@ optimize settings, before/after comparison, save.
 9. OPEN POINTS
 --------------
 
-  - Whether the Z1 Pro behaves as the Z1 does, and whether its G0 is straight.
+  - Whether the speed limits of the Z1 Pro are those of the Z1.
   - M6 on the Z1 is reported to end at the G28 position, not where it started.
     camulator assumes the position is unchanged. This matters only for a
     program that does not give X, Y and Z again after M6.

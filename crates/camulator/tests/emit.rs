@@ -598,8 +598,7 @@ fn an_empty_plan_returns_every_test_data_file() {
     let mut machine = machine();
     machine.dialect = Dialect {
         drop_turns: Some("G92.4 A0 S0".into()),
-        max_line_length: Some(63),
-    };
+        max_line_length: Some(63), ..Dialect::default() };
     for entry in entries {
         let path = entry.unwrap().path();
         let gcode = path
@@ -682,6 +681,15 @@ fn a_relink_that_ends_at_a_g0_restores_motion_and_feed() {
     let text = "G1 X10 F600\nG0 X20\nG1 Z-1\n";
     let out = emitted(text, &[relink_at((0, 0.0), (1, 1.0), 10.0, 0.0)]);
     assert_eq!(out, "G0 Z10\nG0 X20\nG0 Z0\nF600\nG1 Z-1\n");
+}
+
+#[test]
+fn a_restored_feed_is_never_on_a_g0_line() {
+    // Some controllers would take it for the speed of G0. The G0 comes after,
+    // because on those a line with only an F also means G1.
+    let text = "G0 X5\nG1 X10 F600\nG0 X20\nX30\nG1 Z-1\n";
+    let out = emitted(text, &[relink_at((1, 0.0), (2, 1.0), 10.0, 0.0)]);
+    assert_eq!(out, "G0 X5\nG0 Z10\nG0 X20\nG0 Z0\nF600\nG0\nX30\nG1 Z-1\n");
 }
 
 #[test]
@@ -1693,10 +1701,10 @@ fn random_line(random: &mut Random, state: &ControllerState) -> String {
     }
 }
 
-fn random_program(random: &mut Random) -> String {
+fn random_program(random: &mut Random, machine: &Machine) -> String {
     let mut text = String::from("G1 X1 F600\n");
     for i in 0..30 {
-        let state = program(&text).lines.last().unwrap().state_after.clone();
+        let state = program_on(&text, machine).lines.last().unwrap().state_after.clone();
         let mut line = random_line(random, &state);
         if !line.starts_with('(') && random.chance(5) {
             line = format!("N{} {line}", i * 10);
@@ -1776,8 +1784,8 @@ fn random_round_trips(seeds: std::ops::Range<u64>, programs: usize, machine: &Ma
     for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         for _ in 0..programs {
-            let text = random_program(&mut random);
-            let edits = random_plan(&mut random, &program(&text), machine);
+            let text = random_program(&mut random, machine);
+            let edits = random_plan(&mut random, &program_on(&text, machine), machine);
             edits_made += edits.len();
             tried += 1;
             check_on(&text, &edits, machine);
@@ -1789,10 +1797,14 @@ fn random_round_trips(seeds: std::ops::Range<u64>, programs: usize, machine: &Ma
     );
 }
 
-/// The shipped Z1 profile: a crooked G0, turn length and a line limit.
+/// The shipped Z1 profile: G0 with its own feed, turn length and a line limit.
 fn z1() -> Machine {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines/makera-z1-pro.json");
     Machine::load(&path).unwrap()
+}
+
+fn crooked_z1() -> Machine {
+    Machine { rapid_is_straight: false, ..z1() }
 }
 
 #[test]
@@ -1820,12 +1832,14 @@ fn many_random_programs_survive_under_the_turn_length_rule() {
 #[test]
 fn random_programs_survive_on_the_z1_profile() {
     random_round_trips(2..3, 20, &z1());
+    random_round_trips(3..4, 20, &crooked_z1());
 }
 
 #[test]
 #[ignore = "long"]
 fn many_random_programs_survive_on_the_z1_profile() {
     random_round_trips(2000..2300, 100, &z1());
+    random_round_trips(3000..3300, 100, &crooked_z1());
 }
 
 // ---------------------------------------------------------------- the test data files

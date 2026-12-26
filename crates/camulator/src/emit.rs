@@ -133,6 +133,7 @@ fn check_lines(program: &Program, first: LineId, last: LineId) -> Result<()> {
 
 /// What the controller of the output remembers, apart from the position.
 struct Modes {
+    /// None also after a line with only an F, which is a G1 to some.
     motion: Option<u8>,
     plane: Plane,
     absolute: bool,
@@ -143,12 +144,17 @@ impl Modes {
     /// Takes in the G and F words of a kept line. The parser has accepted it,
     /// unless it is after the program's end, where nothing is written anymore
     /// that could depend on it.
-    fn read(&mut self, text: &str) {
+    fn read(&mut self, text: &str, rapid_has_own_feed: bool) {
+        let mut feed = None;
+        let mut only_modes = true;
         for (letter, value) in words(text) {
             match letter {
-                b'F' => self.feed = Some(value),
+                b'F' => feed = Some(value),
                 b'G' => match (value * 10.0).round() as i64 {
-                    tenths @ (0 | 10 | 20 | 30) => self.motion = Some((tenths / 10) as u8),
+                    tenths @ (0 | 10 | 20 | 30) => {
+                        self.motion = Some((tenths / 10) as u8);
+                        only_modes = false;
+                    }
                     170 => self.plane = Plane::XY,
                     180 => self.plane = Plane::ZX,
                     190 => self.plane = Plane::YZ,
@@ -157,9 +163,18 @@ impl Modes {
                     910 => self.absolute = false,
                     _ => {}
                 },
+                b'X' | b'Y' | b'Z' | b'A' => only_modes = false,
                 _ => {}
             }
         }
+        if rapid_has_own_feed && feed.is_some() {
+            if only_modes {
+                self.motion = Some(1);
+            } else if self.motion == Some(0) {
+                feed = None;
+            }
+        }
+        self.feed = feed.or(self.feed);
     }
 }
 
@@ -298,7 +313,7 @@ impl<'a> Writer<'a> {
                 text = Cow::Owned(self.with_code(line, code)?);
             }
         }
-        self.modes.read(&text);
+        self.modes.read(&text, self.machine.dialect.rapid_has_own_feed);
         self.out.push_str(&text);
         self.follow_ending(line);
         Ok(())
@@ -635,19 +650,27 @@ impl<'a> Writer<'a> {
     // ------------------------------------------------------------ restoring
 
     /// Sets what the replaced lines had set. G2 and G3 are left to the next line
-    /// that relies on them.
+    /// that relies on them. F is never on a line with G0, see Dialect.
     fn restore(&mut self, target: &ControllerState, states_motion: bool) -> Result<()> {
         let mut words = Vec::new();
+        let mut feed = target.feed.and_then(|feed| self.changed_feed(feed));
+        if let Some(wanted) = &mut feed {
+            self.modes.feed = wanted.parse().ok();
+            wanted.insert(0, 'F');
+        }
+        if target.motion != Some(1) {
+            if let Some(word) = feed.take() {
+                self.push_words(&[word])?;
+                self.modes.motion = None;
+            }
+        }
         if let Some(code @ (0 | 1)) = target.motion.filter(|_| !states_motion) {
             if self.modes.motion != target.motion {
                 words.push(format!("G{code}"));
                 self.modes.motion = target.motion;
             }
         }
-        if let Some(wanted) = target.feed.and_then(|feed| self.changed_feed(feed)) {
-            self.modes.feed = wanted.parse().ok();
-            words.push(format!("F{wanted}"));
-        }
+        words.extend(feed);
         if self.modes.plane != target.plane {
             words.push(plane_code(target.plane).to_string());
             self.modes.plane = target.plane;
