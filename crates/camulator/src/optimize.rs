@@ -223,7 +223,12 @@ impl Planner<'_> {
         let replacement = if rapid {
             Replacement::Rapid
         } else {
-            self.relink(start.at(from.t), moves[moves.len() - 1].at(to.t), last.rapid)
+            let before = run.iter().map(|s| s.minutes).sum();
+            let (start, end) = (start.at(from.t), moves[moves.len() - 1].at(to.t));
+            match self.relink(start, end, last.rapid, before) {
+                Some(relink) => relink,
+                None => return Ok(None),
+            }
         };
         Ok(Some(Edit {
             from,
@@ -232,18 +237,26 @@ impl Planner<'_> {
         }))
     }
 
-    fn relink(&self, start: Axes, end: Axes, ends_with_g0: bool) -> Replacement {
+    /// None if it would not take less than `before`, in minutes.
+    fn relink(&self, start: Axes, end: Axes, ends_with_g0: bool, before: f64) -> Option<Replacement> {
         let clear_z = self.clear_z.max(start[2]).max(end[2]);
         let plunge_from_z = if ends_with_g0 {
             end[2]
         } else {
             clear_z.min(end[2] + self.settings.plunge_gap)
         };
-        Replacement::Relink {
-            clear_z,
-            plunge_from_z,
-            plunge_feed: self.settings.plunge_feed,
-        }
+        let plunge_feed = self.settings.plunge_feed;
+
+        let at_height = |[x, y, _, a]: Axes, z: f64| [x, y, z, a];
+        let (up, over) = (at_height(start, clear_z), at_height(end, clear_z));
+        let down = at_height(end, plunge_from_z);
+        let g0 = |from: &Axes, to: &Axes| self.machine.duration(from, to, 0.0, None);
+        let plunge = plunge_from_z - end[2];
+        let after = g0(&start, &up)
+            + g0(&up, &over)
+            + g0(&over, &down)
+            + self.machine.duration(&down, &end, plunge, Some(plunge_feed));
+        (after < before).then_some(Replacement::Relink { clear_z, plunge_from_z, plunge_feed })
     }
 }
 
