@@ -573,43 +573,186 @@ pub fn build(grid: &dyn VoxelGrid, at: SegmentId, step: usize) -> Mesh;
 
 
 --- server (HTTP) ---
-Uses: geom, tool, machine, sim, analysis, job, mesh.
+Uses: geom, tool, stock, machine, gcode, segment, voxel, sim, analysis,
+optimize, verify, job, mesh.
 
-One job in memory. JSON unless noted. Errors: {"message", "line"}.
-Only one simulate or optimize runs at a time; a second gets 409.
-Changing the job discards its results.
+One job in memory, lost on restart. Bodies are JSON (UTF-8) unless noted;
+requests with a body carry Content-Length; a job body may be many MB. No
+chunked encoding: responses have Content-Length, and the events stream ends
+with the connection. No keep-alive is needed: the server may take one request
+per connection, answering with "Connection: close".
+Lines ("line") are counted from 0; the UI adds 1. Volumes mm3, loads mm3/min,
+times minutes, lengths mm.
 
-  GET    /api/job                         current job
-  PUT    /api/job                         replace it
-  GET    /api/job/estimate                memory in bytes, tool numbers used
-  GET    /api/tools                       tool library
-  PUT    /api/tools/{id}                  add or replace a tool
-  DELETE /api/tools/{id}
-  GET    /api/machines                    machine profiles
-  PUT    /api/machines/{name}             add or replace a profile
+Status: 200 with a body, 204 done and no body, 202 started and no body.
+Errors have the body {"message": string, "line": number | null}:
+  400 bad input        403 foreign Host or Origin    404 no such thing
+  405 wrong method     409 busy, or a result that is not there (yet)
+  500 a file in data_dir cannot be read or written; the message names it
 
-  POST   /api/simulate                    start
-  POST   /api/optimize                    start; needs a finished simulation
-  POST   /api/cancel
-  GET    /api/events                      server-sent: progress, done, failed
+Access: every request, files and events too, needs a Host that is an IP
+address ([..] for IPv6) or "localhost", with or without a port, else 403. An
+Origin, if sent, must be "http://" + the Host header, else 403. A refused
+request does nothing. No Access-Control-* headers are ever sent.
 
-  GET    /api/result                      time, air, contact, warnings
-  GET    /api/result/histogram?bins=
-  GET    /api/result/lines?from=&to=      lines in a load range
-  GET    /api/result/line/{id}            text, class, volume, load
-  GET    /api/result/mesh?which=&at=&step=
-                                          binary; which = before | after
-  GET    /api/result/toolpath?which=      binary; points with class and load
-  GET    /api/optimized                   verification report, line fates
-  GET    /api/optimized/gcode?override=   the file; 409 if the check failed
-                                          and override is not true
+
+Types (names and variants are those of the Rust types, as serde writes them)
+
+  Job       {"gcode": string,
+             "stock": {"shape": {"Box": {"x","y","z"}}
+                              | {"Cylinder": {"length","diameter"}},
+                       "z_zero": "Surface" | "Centerline",
+                       "xy_zero": [x, y]},
+             "machine": Machine,
+             "tools": {"<T number>": Tool, ...},
+             "start": [X, Y, Z, A],
+             "voxel": mm, "granularity": mm,
+             "analysis": {"air_margin": mm, "workers": count},
+             "optimize": {"min_air_run","lead_in","clearance","plunge_gap",
+                          "plunge_feed": mm/min}}
+  Tool      {"id","name","shape": {"Flat": {"diameter"}}
+                        | {"Ball": {"diameter"}}
+                        | {"V": {"angle","tip_diameter","diameter"}}
+                        | {"TaperedBall": {"angle","tip_radius","diameter"}}}
+  Machine   the contents of a machines/*.json file
+
+All fields are required and unknown ones are errors (400).
+
+
+Job
+
+  GET  /api/job              200 Job
+  PUT  /api/job        Job   204. Only the form is checked here; bad values
+                             fail the run or the estimate. An accepted PUT,
+                             also of an equal job, discards all results. 409
+                             while a run is going. A refused PUT changes
+                             nothing.
+  GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T]}
+                             bytes: the voxel grid; null if it cannot be
+                             counted in 64 bits or the voxel size is unusable.
+                             tools_used: T numbers with a feed move, ascending.
+                             400 for an invalid stock or gcode (with line).
+
+First start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
+and a machine that GET /api/machines lists (if there is no machines directory,
+it is created with a generic 3 axis profile).
+
+
+Tools and machines: read from data_dir at every request.
+
+  GET  /api/tools           200 {"tools": [Tool]}, in the order they were put.
+                            This is also the form of data_dir/tools.json.
+  PUT  /api/tools      {"tools": [Tool]}
+                            204, also while a run is going. Replaces the whole
+                            list. 400 for an invalid shape or an empty or
+                            repeated id.
+  GET  /api/machines        200 {"machines": [{"name", "machine": Machine}]}
+                            name: the file name without ".json"; sorted by it.
+                            Read only: the user edits data_dir/machines/*.json.
+
+
+Runs: one at a time.
+
+  POST /api/simulate         202, or 409 if a run is going. Discards all
+                             results at once.
+  POST /api/optimize         202, or 409 if a run is going or there is no
+                             finished simulation. Discards the last optimized
+                             result; the simulation stays.
+  POST /api/cancel           204, also when nothing runs. The run ends with a
+                             "failed" event.
+
+Everything that is wrong with the job's values is reported by "failed". A run
+that fails or is cancelled leaves no result of its own.
+
+
+Events
+
+  GET  /api/events           200 text/event-stream, open until the client
+                             leaves. Each event is "event: NAME", one "data:"
+                             line of JSON, and a blank line:
+
+  state     {"running": null | "simulate" | "optimize",
+             "simulated": bool, "optimized": bool}
+            The first event of every connection, and sent to all after every
+            accepted PUT /api/job. simulated, optimized: that result is
+            available.
+  progress  {"task": "simulate" | "optimize", "done", "total"}
+            done <= total. A run has stages, so done may start over. The
+            server may skip reports.
+  done      {"task"}
+  failed    {"task", "message", "line": number | null}
+            Also after a cancel. When done or failed is sent the server is no
+            longer busy and results can be read. Events of one run all come
+            before those of the next.
+
+A comment line (starting ":") is sent at least every 5 seconds, so that a
+client that has gone is noticed.
+
+
+Results of the simulation: 409 while there is none.
+
+  GET /api/result
+      200 {"segments": count,   segment ids are 1..=segments
+           "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
+           "air_minutes",       the last three are feed moves only, and with
+                                rapid_minutes add up to minutes
+           "rapid_cuts": [line],  lines whose G0 cuts, ascending
+           "warnings": [{"line": number | null, "message"}]}
+  GET /api/result/histogram
+      200 {"bins": [{"from","to","minutes"}]}, 50 of them, empty if nothing
+      cuts.
+  GET /api/result/segments
+      200 {"line": [line], "load": [mm3/min],
+           "class": ["Cutting" | "Contact" | "Air"], "rapid": [bool]}
+      Four arrays of "segments" elements; element i is segment id i + 1.
+  GET /api/result/lines?from=LOAD&to=LOAD
+      Both required. 200 {"lines": [{"line","load"}]}, highest first.
+
+
+Binary results: application/octet-stream, little endian, every array aligned
+to 4 bytes, coordinates in the stock frame (see stock). which = before
+(default) | after; after is 409 while there is no optimized result.
+
+  GET /api/result/mesh?which=&at=SEGMENT&step=N
+      The stock just before segment "at"; default, or past the last id: after
+      the whole program. step: default 1, 0 counts as 1.
+        u32 magic = 0x48534D43 ("CMSH")
+        u32 V     vertices
+        u32 I     indices, three per triangle
+        u32 0
+        f32 positions[3V]
+        u32 indices[I]
+        u32 owners[V]     segment id that made the surface, 0 untouched stock
+
+
+Optimized result: 409 while there is none.
+
+  GET /api/optimized
+      200 {"report": {"passed": bool, "surface_differences", "surface_voxels",
+                      "deep_differences", "largest_cluster",
+                      "new_rapid_cuts": [line of the new program],
+                      "minutes_before", "minutes_after"},
+           "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted"]}
+      fates: one per original line.
+  GET /api/optimized/gcode?override=true|false
+      200 text/plain; charset=utf-8, the file byte for byte, with
+      Content-Disposition: attachment. 409 if the report did not pass and
+      override is not true.
+
+
+Files
+
+  GET anything outside /api   the UI files; 404 if there is none. Nothing
+                              outside them can be reached, also not data_dir.
 
 
 --- server (Rust) ---
 Used by cli and desktop.
 
 pub struct ServerConfig { pub address: std::net::SocketAddr, pub data_dir: std::path::PathBuf }
-/// Returns the real address, so port 0 picks a free one.
+/// Returns the real address, so port 0 picks a free one. Listens when it
+/// returns, and serves on its own threads for as long as the process lives.
+/// Creates data_dir if needed.
 pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr>;
 
 

@@ -28,6 +28,7 @@ name = "camulator-server"
 version = "0.1.0"
 dependencies = [
  "camulator",
+ "serde_json",
 ]
 
 [[package]]
