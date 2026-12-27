@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::cut::ON_SURFACE;
 use crate::geom::{positive, sane, Aabb, Error, Result, Vec3};
 
 /// Stock frame: X along the length from 0. For both shapes, Y=0 Z=0 is the
@@ -61,14 +62,17 @@ impl Stock {
         }
     }
 
+    /// Is there material at this point? Not on the surface itself, nor so close
+    /// below it that a cutter that only slides along it would count as cutting.
     pub fn contains(&self, p: Vec3) -> bool {
+        let skin = 2.0 * ON_SURFACE;
         let Aabb { min, max } = self.bounds();
-        let in_bounds = (0..3).all(|i| p[i] >= min[i] && p[i] <= max[i]);
+        let in_bounds = (0..3).all(|i| p[i] > min[i] + skin && p[i] < max[i] - skin);
         match self.shape {
             StockShape::Box { .. } => in_bounds,
             StockShape::Cylinder { diameter, .. } => {
-                let radius = diameter / 2.0;
-                in_bounds && p[1] * p[1] + p[2] * p[2] <= radius * radius
+                let radius = diameter / 2.0 - skin;
+                in_bounds && p[1] * p[1] + p[2] * p[2] < radius * radius
             }
         }
     }

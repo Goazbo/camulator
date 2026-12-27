@@ -117,12 +117,12 @@ NOT CAUGHT
 RANDOM PROGRAMS (fuzz.py)
 -------------------------
   python3 fuzz.py PREFIX OUT --camulator BINARY --seconds N [--seed S]
-                  [--jobs DIR]
+                  [--jobs DIR] [--workers N] [--cases N]
 
 Random programs, stocks, tools, machines and settings, optimized by BINARY and
 compared by rs274 and refsim alone: the same stock, rapids cut no more, not
 slower, feed moves at the F of the input (or a plunge), lines within the
-machine's limit. 4 processes of at most 1 GB each. "--seed S --seconds 0" runs
+machine's limit. 4 processes (--workers) of at most 1 GB each. "--seed S --seconds 0" runs
 one case again. --jobs DIR checks the camulator job files in DIR first. Failures
 are made smaller and written to OUT/fail/: the job, the program, the output.
 
@@ -132,10 +132,10 @@ lines and lines with only an F.
 
 Cell 0.03 mm, turning 0.045, tolerance 0.008 (see above why the cell counts).
 A pointed cutter leaves ridges between refsim's poses, so a difference is only
-kept when it stays with poses 10 times closer. Counted apart, as camulator's
-voxels explain them: cases with a voxel over half the thinnest pass, and a
-difference thinner than a voxel. The exit status is
-1 for any other failure. A voxel is otherwise at most half the thinnest pass.
+kept when it stays with poses 10 times closer. A difference counts as explained
+by camulator's voxels only if it is thinner than one, and gone with voxels of
+half the size. The exit status is 1 for any other failure. The voxel is at most
+half the thinnest pass, except in 8 % of the cases.
 
 
 CAMSIM AND MEMORY

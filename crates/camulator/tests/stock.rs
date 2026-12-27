@@ -33,15 +33,18 @@ fn bounds_do_not_depend_on_program_zero() {
 }
 
 #[test]
-fn box_contains_its_inside_and_faces() {
-    for p in [[50.0, 0.0, 0.0], [0.0, 0.0, 0.0], [100.0, 25.0, 10.0], [0.0, -25.0, -10.0]] {
+fn box_contains_its_inside() {
+    for p in [[50.0, 0.0, 0.0], [0.001, 0.0, 0.0], [99.999, 24.999, 9.999]] {
         assert!(boxed().contains(p), "{p:?}");
     }
 }
 
 #[test]
-fn box_does_not_contain_points_past_any_face() {
+fn box_does_not_contain_points_on_or_past_any_face() {
     for p in [
+        [0.0, 0.0, 0.0],
+        [100.0, 25.0, 10.0],
+        [50.0, 0.0, 10.0],
         [-0.001, 0.0, 0.0],
         [100.001, 0.0, 0.0],
         [50.0, -25.001, 0.0],
@@ -54,17 +57,20 @@ fn box_does_not_contain_points_past_any_face() {
 }
 
 #[test]
-fn cylinder_contains_its_inside_and_surface() {
-    // sqrt(10^2 + 10^2) = 14.1 < 15; 9^2 + 12^2 = 15^2
-    for p in [[40.0, 10.0, 10.0], [0.0, 0.0, 0.0], [80.0, 0.0, 15.0], [40.0, -9.0, 12.0]] {
+fn cylinder_contains_its_inside() {
+    // sqrt(10^2 + 10^2) = 14.1 < 15
+    for p in [[40.0, 10.0, 10.0], [0.001, 0.0, 0.0], [79.999, 0.0, 14.999]] {
         assert!(cylinder().contains(p), "{p:?}");
     }
 }
 
 #[test]
-fn cylinder_does_not_contain_points_outside() {
+fn cylinder_does_not_contain_points_on_its_surface_or_outside() {
     // (40, 11, 11) is inside the bounds, but sqrt(242) = 15.6 > 15.
+    // 9^2 + 12^2 = 15^2
     for p in [
+        [40.0, -9.0, 12.0],
+        [80.0, 0.0, 0.0],
         [40.0, 11.0, 11.0],
         [40.0, 0.0, 15.001],
         [40.0, -15.001, 0.0],

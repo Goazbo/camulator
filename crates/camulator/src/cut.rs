@@ -82,7 +82,7 @@ pub(crate) const CURVE_TOLERANCE: f64 = 0.001;
 /// Programs and stocks are round numbers, so centers often lie right on a swept
 /// surface, and the rounding of a 6th decimal must not decide. Far below any
 /// real size.
-const ON_SURFACE: f64 = 1e-5;
+pub(crate) const ON_SURFACE: f64 = 1e-5;
 /// Accuracy of the search for a point within the margin, in mm.
 const MARGIN_TOLERANCE: f64 = 1e-4;
 /// Below this a direction counts as +Z and a motion as none.

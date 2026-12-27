@@ -132,7 +132,8 @@ the one grid. This is used for air detection and for the playback slider.
 
 The grid covers the stock's bounding box, rounded up to whole voxels, starting
 at its minimum corner. A size that is a whole number of voxels apart from
-floating point error is not rounded up. Voxels whose center is outside the stock start as 0.
+floating point error is not rounded up. Voxels whose center is outside the
+stock, or on its surface, start as 0: a G0 along the surface cuts nothing.
 
 A voxel is cut when its center is inside the cutter. In a column along Z, the
 voxels that a piece of a path sweeps are one run only while the tool's tilt

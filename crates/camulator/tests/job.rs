@@ -1082,7 +1082,7 @@ fn the_memory_estimate_is_two_slabs_and_two_views() {
 /// other side: a G0 of the input is then first there, or a speck is left.
 #[test]
 fn a_correct_output_passes_where_a_voxel_lies_on_the_surface_of_a_sweep() {
-    for text in [ON_A_G0, IN_THE_OPEN] {
+    for text in [ON_A_G0, IN_THE_OPEN, ON_THE_STOCK] {
         let job: Job = serde_json::from_str(text).unwrap();
         let before = job.simulate(&Watch::default()).unwrap();
         let done = job.optimize(&before, &Watch::default()).unwrap();
@@ -1105,6 +1105,20 @@ const ON_A_G0: &str = r#"{"gcode": "F70\nT2M6\nG0 X0 Y4.74\nz16.221\nA231\nG1 X8
 "optimize": {"min_air_run": 5.066044978797436, "lead_in": 1.9606685070320964,
 "clearance": 2.065303837880492, "plunge_gap": 0.7910215388983488, "plunge_feed": 451.0,
 "slow_down": null}}"#;
+
+/// The stock is 69.5 voxels high and the clearance 0: G0 goes along the stock's
+/// top, on which voxel centers lie.
+const ON_THE_STOCK: &str = r#"{"gcode": "G94\nT1 M6\nG0\nX-0.934 Y-5.324\nF200\nZ-0.2\nG1 X26.168\nZ1\nG0X0.77Y-4.898\nZ-1.25637\n",
+"stock": {"shape": {"Box": {"x": 13.296500000000002, "y": 10.6476, "z": 3.475}}, "z_zero":
+"Surface", "xy_zero": [-2.066, -0.0]}, "machine": {"name": "fuzz", "notes": "", "rotary":
+{"center": [0.0, 1.7375], "reversed": true, "feed_rule": {"extra": 0.0, "min_radius": 5.0,
+"rotary_only_max": 360.0}}, "max_rate": [800.0, 1200.0, 600.0, 360.0], "rapid_is_straight":
+false, "decimals": 4, "dialect": {"drop_turns": null, "max_line_length": 63,
+"rapid_has_own_feed": false}}, "tools": {"1": {"id": "1", "name": "T1", "shape": {"Flat":
+{"diameter": 1.0}}}}, "start": [0.0, 0.0, 30.0, 0.0], "voxel": 0.05, "granularity": 1.0,
+"analysis": {"air_margin": 0.05, "workers": 2}, "optimize": {"min_air_run": 1.0, "lead_in": 0.3,
+"clearance": 0.0, "plunge_gap": 3.0, "plunge_feed": 600.0, "slow_down": {"max_load": 1000.0,
+"min_feed": 60.0}}}"#;
 
 const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-1.20577 Y-6.13889 Z-31.79556 A-324\nX-17.15736 Y-8.39729 A712\nX-5.70415 Y6.88312 A-478\n",
 "stock": {"shape": {"Cylinder": {"length": 23.060428373515606,

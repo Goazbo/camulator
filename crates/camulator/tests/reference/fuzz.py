@@ -1022,8 +1022,14 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
         again = check(tools, args, dict(job, **change), jobtext, "again")
         if kind not in again.problems:
             resolution.append(what)
-    small = shrink(tools, args, job, jobtext, kind, getattr(result, "before_rapid", 0))
-    final = check(tools, args, small, jobtext, "final")
+    # Only G0 cutting more has no thickness to measure.
+    thin = (kind == "rapids cut more" and len(result.problems) == 1
+            or getattr(result, "depth", 9) < job["voxel"]
+            and set(result.problems) <= {"stock differs", "rapids cut more"})
+    explained = thin and "finer voxel" in resolution
+    small = job if explained else shrink(
+        tools, args, job, jobtext, kind, getattr(result, "before_rapid", 0))
+    final = result if explained else check(tools, args, small, jobtext, "final")
     if kind not in final.problems:
         small, final = job, result
     with open(stem + ".job.json", "w") as f:
@@ -1033,7 +1039,8 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
     with open(stem + ".opt.nc", "w", newline="") as f:
         f.write(final.output or "")
     report = {"seed": seed, "label": label, "kind": kind, "notes": notes,
-              "passes with": resolution, "problems": final.problems,
+              "explained": explained, "thickness": getattr(result, "depth", None),
+              "voxel": job["voxel"], "passes with": resolution, "problems": final.problems,
               "first problems": result.problems, "seconds": round(time.time() - started, 1)}
     with open(stem + ".txt", "w") as f:
         json.dump(report, f, indent=1)
@@ -1050,7 +1057,7 @@ def worker(number, args, refsim, machine, todo, counter, deadline, queue):
         with counter.get_lock():
             i = counter.value
             counter.value += 1
-        if i >= len(todo) and i > len(todo) and time.time() >= deadline:
+        if i >= len(todo) and i > len(todo) and (time.time() >= deadline or i >= args.cases):
             break
         seed = None
         try:
@@ -1064,7 +1071,7 @@ def worker(number, args, refsim, machine, todo, counter, deadline, queue):
             queue.put(one_case(tools, args, seed, job, jobtext, notes, label))
         except Exception:
             queue.put((Counter({"errors of this script": 1}),
-                       {"seed": seed, "kind": "script", "notes": [], "passes with": [],
+                       {"seed": seed, "kind": "script", "notes": [], "explained": False, "passes with": [],
                         "problems": {"script": traceback.format_exc()[-1500:]}}))
     queue.put(None)
 
@@ -1078,6 +1085,8 @@ def main():
     ap.add_argument("--seconds", type=float, required=True)
     ap.add_argument("--seed", type=int, default=int(time.time()) % 1000000000)
     ap.add_argument("--jobs")
+    ap.add_argument("--cases", type=int, default=10**9, help="at most, before --seconds are over")
+    ap.add_argument("--workers", type=int, default=WORKERS)
     args = ap.parse_args()
     args.camulator, args.out = os.path.abspath(args.camulator), os.path.abspath(args.out)
     os.makedirs(args.out, exist_ok=True)
@@ -1097,8 +1106,9 @@ def main():
     print(f"first seed {args.seed}", flush=True)
     counter = multiprocessing.Value("l", 0)
     queue = multiprocessing.Queue()
-    count = min(WORKERS, os.cpu_count() or 1)
-    deadline = time.time() + args.seconds
+    count = min(args.workers, os.cpu_count() or 1)
+    begun = time.time()
+    deadline = begun + args.seconds
     workers = [multiprocessing.Process(
         target=worker, args=(n, args, refsim, machine, todo, counter, deadline, queue))
         for n in range(count)]
@@ -1113,9 +1123,13 @@ def main():
         seen, report = item
         cases += 1
         totals.update(seen)
+        if cases % 1000 == 0:
+            print(f"{cases} cases, {totals['compared']} compared, {len(failures)} failures, "
+                  f"{time.time() - begun:.0f} s", flush=True)
         if report:
             failures.append(report)
             print(f"FAIL {report.get('label', report['seed'])} [{report['kind']}] "
+                  f"{'explained ' if report['explained'] else 'UNEXPLAINED '}"
                   f"{report['notes']} passes with {report['passes with']}\n  "
                   + "\n  ".join(f"{k}: {v}" for k, v in report["problems"].items()), flush=True)
     for w in workers:
@@ -1123,13 +1137,10 @@ def main():
     print(f"\n{cases} cases, {len(failures)} failures")
     for key, value in sorted(totals.items()):
         print(f"  {value:6} {key}")
-    def may_be_resolution(f):
-        return bool(f["notes"]) and f["kind"] in ("stock differs", "rapids cut more")
-
-    explained = [f for f in failures if may_be_resolution(f)]
-    by_kind = Counter((f["kind"], may_be_resolution(f)) for f in failures)
+    explained = [f for f in failures if f["explained"]]
+    by_kind = Counter((f["kind"], f["explained"]) for f in failures)
     for (kind, resolution), n in sorted(by_kind.items()):
-        print(f"  {n:6} failures: {kind}{' (may be the resolution)' if resolution else ''}")
+        print(f"  {n:6} failures: {kind}{' (thinner than a voxel, gone with a finer one)' if resolution else ''}")
     return 1 if len(failures) > len(explained) else 0
 
 
