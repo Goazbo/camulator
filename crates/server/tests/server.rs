@@ -646,17 +646,149 @@ fn machines_are_listed_from_their_files() {
     let server = Server::in_dir(dir);
     // There is a directory, so nothing is added to it.
     let b = json!({"name": "b", "machine": machine()});
-    assert_eq!(server.fetch("/api/machines"), json!({"machines": [b]}));
+    assert_eq!(server.fetch("/api/machines"), json!({"machines": [b], "broken": []}));
 
     // Read at every request, and sorted by file name.
     std::fs::write(machines.join("a b.json"), machine().to_string()).unwrap();
     std::fs::write(machines.join("notes.txt"), "not a machine").unwrap();
     let a = json!({"name": "a b", "machine": machine()});
-    assert_eq!(server.fetch("/api/machines"), json!({"machines": [a, b]}));
+    assert_eq!(server.fetch("/api/machines"), json!({"machines": [a, b], "broken": []}));
 
+    // A file that cannot be read does not hide the others.
     std::fs::write(machines.join("broken.json"), "{").unwrap();
-    let error = server.get("/api/machines").error(500);
-    assert!(error["message"].as_str().unwrap().contains("broken.json"), "{error}");
+    let list = server.fetch("/api/machines");
+    assert_eq!(list["machines"], json!([a, b]));
+    assert_eq!(list["broken"][0]["name"], "broken");
+    assert!(list["broken"][0]["message"].as_str().unwrap().contains("broken.json"), "{list}");
+}
+
+/// The names of the files in a directory, sorted.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_machine_is_put_replaced_and_deleted() {
+    let server = Server::new();
+    let dir = server.dir.data().join("machines");
+    let mut mine = machine();
+    mine["rotary"] = json!({"center": [0.1, -2.5], "reversed": true, "endless": true,
+        "feed_rule": {"extra": 30.0, "min_radius": 1.0, "rotary_only_max": 360.0}});
+    for name in ["My-mill_2", &"x".repeat(64)] {
+        let path = format!("/api/machines/{name}");
+        assert_eq!(server.put(&path, &mine).status, 204);
+        let text = std::fs::read_to_string(dir.join(format!("{name}.json"))).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), mine);
+        let mut other = mine.clone();
+        other["decimals"] = json!(4);
+        assert_eq!(server.put(&path, &other).status, 204);
+        let listed = server.fetch("/api/machines")["machines"].clone();
+        assert!(listed.as_array().unwrap().contains(&json!({"name": name, "machine": other})), "{listed}");
+        assert_eq!(server.request("DELETE", &path, None).status, 204);
+        assert!(!dir.join(format!("{name}.json")).exists());
+        server.request("DELETE", &path, None).error(404);
+    }
+    // Nothing is left over, such as a temporary file.
+    assert_eq!(names_in(&dir), ["generic-3-axis.json"]);
+}
+
+#[test]
+fn a_file_made_by_hand_keeps_its_name() {
+    let server = Server::new();
+    let dir = server.dir.data().join("machines");
+    let name = "My mill (50%) Fräse.v2";
+    std::fs::write(dir.join(format!("{name}.json")), "{ half").unwrap();
+    let path = "/api/machines/My%20mill%20(50%25)%20Fr%C3%A4se.v2";
+    assert_eq!(server.put(path, &machine()).status, 204);
+    let listed = server.fetch("/api/machines");
+    assert!(listed["machines"].as_array().unwrap().contains(&json!({"name": name, "machine": machine()})));
+    assert_eq!(server.request("DELETE", path, None).status, 204);
+    assert_eq!(names_in(&dir), ["generic-3-axis.json"]);
+}
+
+#[test]
+fn an_invalid_machine_is_refused_and_the_old_file_kept() {
+    let server = Server::new();
+    let path = "/api/machines/mine";
+    assert_eq!(server.put(path, &machine()).status, 204);
+    let file = server.dir.data().join("machines/mine.json");
+    let before = std::fs::read(&file).unwrap();
+    let mut bad = vec![json!({}), json!([]), json!(null)];
+    for (key, value) in [
+        ("max_rate", json!([0, 1, 1, 1])),
+        ("max_rate", json!([1, 1, 1])),
+        ("max_rate", json!([1, null, 1, 1])),
+        ("decimals", json!(-1)),
+        ("decimals", json!(1.5)),
+        ("unknown", json!(1)),
+        ("rotary", json!({"center": [0, 0], "reversed": false,
+            "feed_rule": {"extra": 0, "min_radius": 0, "rotary_only_max": 360}})),
+        ("dialect", json!({"drop_turns": null, "max_line_length": 0})),
+    ] {
+        let mut one = machine();
+        one[key] = value;
+        bad.push(one);
+    }
+    for one in bad {
+        server.put(path, &one).error(400);
+    }
+    server.request("PUT", path, Some(b"{")).error(400);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn a_bad_machine_name_leads_nowhere() {
+    let server = Server::new();
+    let data = server.dir.data();
+    let dir = data.join("machines");
+    // What traversal would reach, and hand made names that are not safe.
+    for file in ["tools.json", "secret.json"] {
+        std::fs::write(data.join(file), "{}").unwrap();
+    }
+    std::fs::write(server.dir.0.join("secret.json"), "{}").unwrap();
+    for file in [".hidden.json", "a..b.json", "con.json"] {
+        std::fs::write(dir.join(file), "{}").unwrap();
+    }
+    let inside = names_in(&dir);
+    let outside = names_in(&data);
+    let long = "x".repeat(65);
+    let absolute = format!("{}/secret", server.dir.0.display()).replace('/', "%2F");
+    for name in [
+        "", "..", ".", "../secret", "..%2Fsecret", "%2e%2e%2fsecret", "%2E%2E%5Csecret",
+        "..%5c..%5csecret", "a%2Fb", "a/b", "a%5Cb", "%2Fetc%2Fpasswd", &absolute, "%00", "a%00b",
+        "a%0Ab", "a%7F", "%FF", "%", "%2", "%zz", "%+1", ".hidden", "%2Ehidden", "a..b", "con",
+        "CON", "nul.x", "Com1", "lpt9", "C%3Asecret", "a%20b", "mill.v2", "%252e%252e", &long,
+    ] {
+        let path = format!("/api/machines/{name}");
+        server.put(&path, &machine()).error(400);
+        let deleted = server.request("DELETE", &path, None).status;
+        assert!([400, 404].contains(&deleted), "DELETE {name}: {deleted}");
+    }
+    assert_eq!(names_in(&dir), inside);
+    assert_eq!(names_in(&data), outside);
+    assert_eq!(std::fs::read(data.join("secret.json")).unwrap(), b"{}");
+    assert_eq!(std::fs::read(server.dir.0.join("secret.json")).unwrap(), b"{}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_machines_directory_is_not_followed() {
+    let server = Server::new();
+    let data = server.dir.data();
+    std::fs::write(data.join("target"), "kept").unwrap();
+    let link = data.join("machines/link.json");
+    std::os::unix::fs::symlink(data.join("target"), &link).unwrap();
+    assert_eq!(server.put("/api/machines/link", &machine()).status, 204);
+    assert!(!link.symlink_metadata().unwrap().file_type().is_symlink());
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(data.join("target"), &link).unwrap();
+    assert_eq!(server.request("DELETE", "/api/machines/link", None).status, 204);
+    assert_eq!(std::fs::read(data.join("target")).unwrap(), b"kept");
 }
 
 // routes and access
@@ -680,7 +812,7 @@ fn unknown_paths_are_404_and_wrong_methods_405() {
     server.post("/api/nothing").error(404);
     let wrong = "POST job, DELETE job, PUT job/estimate, POST tools, DELETE tools, PUT machines, PUT presets, \
         GET simulate, GET optimize, GET cancel, POST events, POST result, PUT result/mesh, \
-        DELETE optimized, POST optimized/gcode";
+        DELETE optimized, POST optimized/gcode, GET machines/x, POST machines/x, DELETE machines";
     for request in wrong.split(", ") {
         let (method, path) = request.split_once(' ').unwrap();
         server.request(method, &format!("/api/{path}"), Some(b"")).error(405);
@@ -773,7 +905,12 @@ fn a_foreign_origin_is_refused_and_no_cors_header_is_sent() {
         server.send("PUT", "/api/job", &headers, Some(body.as_bytes())).error(403);
         server.send("PUT", "/api/tools", &headers, Some(b"{\"tools\": []}")).error(403);
         server.send("POST", "/api/simulate", &headers, Some(b"")).error(403);
+        let one = machine().to_string();
+        server.send("PUT", "/api/machines/x", &headers, Some(one.as_bytes())).error(403);
+        server.send("DELETE", "/api/machines/generic-3-axis", &headers, None).error(403);
     }
+    let listed = server.fetch("/api/machines")["machines"].clone();
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
     let preflight = [
         ("Host", host.as_str()),
         ("Origin", "http://evil.example"),

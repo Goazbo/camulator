@@ -716,7 +716,7 @@ fn files(case: &mut Case) -> Check {
     let machines = data.join("machines");
     let tools = data.join("tools.json");
     let (a, b) = (machines.join("a.json"), machines.join("b.json"));
-    match case.random.below(6) {
+    match case.random.below(7) {
         0 => {
             std::fs::write(&tools, "{ half").map_err(io)?;
             let reply = case.expect("GET", "/api/tools", b"", &[500])?;
@@ -739,9 +739,12 @@ fn files(case: &mut Case) -> Check {
         }
         2 => {
             std::fs::write(&b, case.random.pick(&["{", "", "[]", "{\"name\": 1}"])).map_err(io)?;
-            let reply = case.expect("GET", "/api/machines", b"", &[500])?;
-            if !String::from_utf8_lossy(&reply.body).contains("b.json") {
-                return fail("files: the 500 does not name b.json".to_string());
+            let list = case.expect("GET", "/api/machines", b"", &[200])?.json()?;
+            if list["machines"] != json!([{"name": "a", "machine": machine()}])
+                || list["broken"][0]["name"] != "b"
+                || !list["broken"][0]["message"].to_string().contains("b.json")
+            {
+                return fail(format!("results: machines {list}"));
             }
             std::fs::remove_file(&b).map_err(io)?;
         }
@@ -750,7 +753,7 @@ fn files(case: &mut Case) -> Check {
             let list = case.expect("GET", "/api/machines", b"", &[200])?.json()?;
             std::fs::remove_file(&b).map_err(io)?;
             let want = json!({"machines": [{"name": "a", "machine": machine()},
-                                           {"name": "b", "machine": machine()}]});
+                                           {"name": "b", "machine": machine()}], "broken": []});
             if list != want {
                 return fail(format!("results: machines {list}"));
             }
@@ -762,10 +765,25 @@ fn files(case: &mut Case) -> Check {
             std::fs::create_dir(&machines).map_err(io)?;
             std::fs::write(&a, text).map_err(io)?;
         }
+        5 => {
+            let name = case.random.pick(&["b", "New-1_x", "a%20b", "..", "%2e%2e%2fb", "a%2Fb", ".b", "con", "%"]);
+            let path = format!("/api/machines/{name}");
+            let good = ["b", "New-1_x"].contains(&name);
+            let body = machine().to_string();
+            case.expect("PUT", &path, body.as_bytes(), &[if good { 204 } else { 400 }])?;
+            case.expect("DELETE", &path, b"", &[match name {
+                _ if good => 204,
+                "a%20b" => 404,
+                _ => 400,
+            }])?;
+        }
         _ => {
             std::fs::create_dir(&b).map_err(io)?;
-            case.expect("GET", "/api/machines", b"", &[500])?;
+            let list = case.expect("GET", "/api/machines", b"", &[200])?.json()?;
             std::fs::remove_dir(&b).map_err(io)?;
+            if list["broken"][0]["name"] != "b" {
+                return fail(format!("results: machines {list}"));
+            }
         }
     }
     case.count("files changed");

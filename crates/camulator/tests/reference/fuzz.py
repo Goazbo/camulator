@@ -7,8 +7,10 @@ rs274 and refsim alone. Standard library only.
 PREFIX is the directory given to setup.sh. A seed is one case: program, stock,
 tools, machine and settings. "--seed S --seconds 0" runs that case alone.
 With --jobs DIR the camulator job files (*.json) of DIR are checked first, as
-they are. A failure is made smaller and written to OUTDIR/fail/. Exit status 1
-when there is a failure outside the classes that the resolution explains.
+they are. A difference that the voxels may be too coarse for is tried again
+with smaller ones, up to RETRIES times; if one passes, the case is only counted.
+Any other failure is made smaller and written to OUTDIR/fail/. Exit status 1
+when there is one.
 
 The generator does not use camulator's. See README.txt.
 """
@@ -40,7 +42,8 @@ WORKERS = 4
 # within one cell, so it sees a pass that is deeper than cell + TOLERANCE.
 # Turning work needs dexels in three directions and many more poses.
 CELL_FLAT, CELL_TURN = 0.03, 0.045
-FINEST = 0.01  # mm, the smallest voxel tried to explain a difference
+FINEST = 0.01  # mm, the smallest voxel of a retry
+RETRIES = 3    # each with a smaller voxel than the one before
 # Between refsim's poses. A pointed cutter leaves ridges between them of up to
 # STEP / 2 / tan(half angle), 0.06 mm at 30 degrees, at places that move when a
 # line is split: a difference only counts when it stays with FINE_STEP.
@@ -1158,6 +1161,31 @@ def shrink(tools, args, job, jobtext, kind, rapid_before):
 
 # ---------------------------------------------------------------- one case
 
+def passes_finer(tools, args, job, jobtext, result):
+    """The number of the retry with a smaller voxel that passes, or None. Voxels
+    can miss a film thinner than they are, and a G0 may then brush it off. What
+    is thicker is not theirs to miss, so it is not tried again."""
+    film = getattr(result, "seen_depth", 0)
+    differs = "stock differs" in result.problems
+    if (not set(result.problems) <= {"stock differs", "rapids cut more", "camulator's own verification failed"}
+            or differs and getattr(result, "depth", 9) >= job["voxel"]):
+        return None
+    voxel = job["voxel"]
+    for retry in range(1, RETRIES + 1):
+        finer = voxel / 2
+        if retry == RETRIES and film:
+            finer = min(finer, film / 2)
+        finer = max(finer, FINEST)
+        if finer >= voxel:
+            break
+        voxel = finer
+        margin = job["analysis"]["air_margin"] * voxel / job["voxel"]
+        fine = dict(job, voxel=voxel, analysis=dict(job["analysis"], air_margin=margin))
+        if not check(tools, args, fine, jobtext, "again").problems:
+            return retry
+    return None
+
+
 def one_case(tools, args, seed, job, jobtext, notes, label):
     started = time.time()
     tools.cell = tools.checker.cell = CELL_TURN if re.search(r"(?i)A[-\d.]", job["gcode"]) else CELL_FLAT
@@ -1166,10 +1194,10 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
         for n in notes:
             result.seen["cases with " + n] += 1
         return result.seen, None
-    # A film thinner than a voxel can lie between the voxel centers, where no
-    # margin finds it: apart, as below.
-    if getattr(result, "depth", 9) < job["voxel"] and set(result.problems) == {"stock differs"}:
-        notes = notes + ["difference thinner than a voxel"]
+    retry = passes_finer(tools, args, job, jobtext, result)
+    if retry:
+        result.seen[f"passed with a finer voxel, retry {retry}"] += 1
+        return result.seen, None
     kind = sorted(result.problems, key=lambda k: k != "stock differs")[0]
     fails = os.path.join(args.out, "fail")
     os.makedirs(fails, exist_ok=True)
@@ -1178,34 +1206,8 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
         json.dump(clean(job), f, indent=1)
     with open(stem + ".ref.job", "w") as f:
         f.write(jobtext)
-    # What the resolution explains: a finer voxel, and a margin of two of them.
-    resolution = []
-    for what, change in (("finer voxel", {"voxel": job["voxel"] / 2}),
-                         ("wider margin", {"analysis": {"air_margin": max(2 * job["voxel"], 0.3),
-                                                        "workers": 2}})):
-        again = check(tools, args, dict(job, **change), jobtext, "again")
-        if kind not in again.problems:
-            resolution.append(what)
-    # Half the voxel still misses a film much thinner than that. What only G0
-    # cut has no thickness here, so go down in steps.
-    seen = getattr(result, "seen_depth", 0)
-    finer = [seen / 2, seen / 4] if 0 < seen < job["voxel"] else []
-    if kind == "rapids cut more":
-        finer = [job["voxel"] / 4, job["voxel"] / 8]
-    for voxel in finer:
-        if "finer voxel" not in resolution:
-            voxel = max(voxel, FINEST)
-            fine = dict(job, voxel=voxel, analysis={"air_margin": voxel, "workers": 2})
-            if kind not in check(tools, args, fine, jobtext, "again").problems:
-                resolution.append("finer voxel")
-    # Only G0 cutting more has no thickness to measure.
-    thin = (kind == "rapids cut more" and len(result.problems) == 1
-            or getattr(result, "depth", 9) < job["voxel"]
-            and set(result.problems) <= {"stock differs", "rapids cut more"})
-    explained = thin and "finer voxel" in resolution
-    small = job if explained else shrink(
-        tools, args, job, jobtext, kind, getattr(result, "before_rapid", 0))
-    final = result if explained else check(tools, args, small, jobtext, "final")
+    small = shrink(tools, args, job, jobtext, kind, getattr(result, "before_rapid", 0))
+    final = check(tools, args, small, jobtext, "final")
     if kind not in final.problems:
         small, final = job, result
     with open(stem + ".job.json", "w") as f:
@@ -1215,8 +1217,8 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
     with open(stem + ".opt.nc", "w", newline="") as f:
         f.write(final.output or "")
     report = {"seed": seed, "label": label, "kind": kind, "notes": notes,
-              "explained": explained, "thickness": getattr(result, "depth", None),
-              "voxel": job["voxel"], "passes with": resolution, "problems": final.problems,
+              "thickness": getattr(result, "depth", None),
+              "voxel": job["voxel"], "problems": final.problems,
               "first problems": result.problems, "seconds": round(time.time() - started, 1)}
     with open(stem + ".txt", "w") as f:
         json.dump(report, f, indent=1)
@@ -1247,7 +1249,7 @@ def worker(number, args, refsim, machine, todo, counter, deadline, queue):
             queue.put(one_case(tools, args, seed, job, jobtext, notes, label))
         except Exception:
             queue.put((Counter({"errors of this script": 1}),
-                       {"seed": seed, "kind": "script", "notes": [], "explained": False, "passes with": [],
+                       {"seed": seed, "kind": "script", "notes": [],
                         "problems": {"script": traceback.format_exc()[-1500:]}}))
     queue.put(None)
 
@@ -1305,19 +1307,16 @@ def main():
         if report:
             failures.append(report)
             print(f"FAIL {report.get('label', report['seed'])} [{report['kind']}] "
-                  f"{'explained ' if report['explained'] else 'UNEXPLAINED '}"
-                  f"{report['notes']} passes with {report['passes with']}\n  "
+                  f"{report['notes']}\n  "
                   + "\n  ".join(f"{k}: {v}" for k, v in report["problems"].items()), flush=True)
     for w in workers:
         w.join()
     print(f"\n{cases} cases, {len(failures)} failures")
     for key, value in sorted(totals.items()):
         print(f"  {value:6} {key}")
-    explained = [f for f in failures if f["explained"]]
-    by_kind = Counter((f["kind"], f["explained"]) for f in failures)
-    for (kind, resolution), n in sorted(by_kind.items()):
-        print(f"  {n:6} failures: {kind}{' (thinner than a voxel, gone with a finer one)' if resolution else ''}")
-    return 1 if len(failures) > len(explained) else 0
+    for kind, n in sorted(Counter(f["kind"] for f in failures).items()):
+        print(f"  {n:6} failures: {kind}")
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

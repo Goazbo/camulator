@@ -181,3 +181,16 @@ dialog select[size] { width: 100%; height: auto; margin-bottom: 6px; }
 dialog form { flex: 1; }
 dialog form label { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--s1); gap: var(--s2); }
 dialog form input, dialog form select { width: 150px; }
+#machineEditor { width: 900px; }
+#machineEditor .columns > div { width: 270px; flex: none; }
+@media (max-width: 1100px) { #machineEditor .columns > div { width: 230px; } }
+#machForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 20px; align-content: start; min-width: 0; }
+#machForm > p { grid-column: 1 / -1; margin: 0 0 var(--s2); }
+#machForm section + section { border-top: 1px solid var(--line); margin-top: var(--s2); }
+#machForm label { margin: 0; justify-content: flex-start; }
+#machForm input:not([type=checkbox]) { width: 100%; min-width: 0; }
+#machForm select, #machForm textarea { width: 100%; }
+#machForm input[type=checkbox] { width: auto; justify-self: start; }
+#machForm textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); padding: 4px 6px; resize: vertical; display: block; }
+#machForm input:read-only:not([type=checkbox]), #machForm textarea:read-only { color: var(--dim); background: var(--bg); }
+#machForm .field.wide { margin-bottom: var(--s1); }

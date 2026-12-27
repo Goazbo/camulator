@@ -30,6 +30,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/api.js", SCRIPT, include_bytes!("../../../web/api.js")),
     ("/app.js", SCRIPT, include_bytes!("../../../web/app.js")),
     ("/results.js", SCRIPT, include_bytes!("../../../web/results.js")),
+    ("/machines.js", SCRIPT, include_bytes!("../../../web/machines.js")),
     ("/setup.js", SCRIPT, include_bytes!("../../../web/setup.js")),
     ("/tips.js", SCRIPT, include_bytes!("../../../web/tips.js")),
     ("/view.js", SCRIPT, include_bytes!("../../../web/view.js")),
@@ -78,6 +79,14 @@ fn route(server: &Arc<Server>, head: &Head, body: &[u8]) -> Answer {
         },
         "/api/presets" => only("GET", method, || ok(presets().map_err(bad_file)?)),
         "/api/machines" => only("GET", method, || get_machines(server)),
+        path if path.starts_with("/api/machines/") => {
+            let name = &path["/api/machines/".len()..];
+            match method {
+                "PUT" => put_machine(server, name, body),
+                "DELETE" => delete_machine(server, name),
+                _ => Err(wrong_method()),
+            }
+        }
         "/api/simulate" => only("POST", method, || simulate(server)),
         "/api/optimize" => only("POST", method, || optimize(server)),
         "/api/cancel" => only("POST", method, || cancel(server)),
@@ -215,16 +224,91 @@ pub(crate) fn machine_files(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)
     Ok(files)
 }
 
+fn list_machines(dir: &Path) -> Result<Vec<(String, PathBuf)>, Failure> {
+    machine_files(dir).map_err(|e| bad_file(format!("cannot read {}: {e}", dir.display())))
+}
+
 fn get_machines(server: &Server) -> Answer {
-    let dir = server.data_dir.join("machines");
-    let files = machine_files(&dir)
-        .map_err(|e| bad_file(format!("cannot read {}: {e}", dir.display())))?;
     let mut machines = Vec::new();
-    for (name, path) in files {
-        let machine = Machine::load(&path).map_err(bad_file)?;
-        machines.push(json!({"name": name, "machine": machine}));
+    // A file that cannot be read does not hide the others.
+    let mut broken = Vec::new();
+    for (name, path) in list_machines(&server.data_dir.join("machines"))? {
+        match Machine::load(&path) {
+            Ok(machine) => machines.push(json!({"name": name, "machine": machine})),
+            Err(e) => broken.push(json!({"name": name, "message": e.message})),
+        }
     }
-    ok(json!({ "machines": machines }))
+    ok(json!({"machines": machines, "broken": broken}))
+}
+
+fn put_machine(server: &Server, segment: &str, body: &[u8]) -> Answer {
+    let (name, listed) = find_machine(server, segment)?;
+    let path = match listed {
+        Some(path) => path,
+        None if is_plain_name(&name) => server.data_dir.join("machines").join(format!("{name}.json")),
+        None => {
+            let message = "the name of a new machine file is 1 to 64 letters, digits, '-' or '_'";
+            return Err(Failure::new(400, message));
+        }
+    };
+    let machine: Machine = serde_json::from_slice(body)
+        .map_err(|e| Failure::new(400, format!("not a machine: {e}")))?;
+    // Here, because an error from save is answered with 500.
+    machine.validate().map_err(bad_input)?;
+    // Writes a temporary file and renames it over the old one.
+    machine.save(&path).map_err(bad_file)?;
+    Ok(Response::empty(204))
+}
+
+fn delete_machine(server: &Server, segment: &str) -> Answer {
+    let (_, listed) = find_machine(server, segment)?;
+    let path = listed.ok_or_else(|| Failure::new(404, "there is no such machine file"))?;
+    std::fs::remove_file(&path)
+        .map_err(|e| bad_file(format!("cannot delete {}: {e}", path.display())))?;
+    Ok(Response::empty(204))
+}
+
+/// The name in a path such as /api/machines/My%20mill, and the file of that
+/// name if there is one. A name that could lead out of the directory is refused.
+fn find_machine(server: &Server, segment: &str) -> Result<(String, Option<PathBuf>), Failure> {
+    let name = percent_decode(segment).filter(|name| is_harmless_name(name));
+    let name = name.ok_or_else(|| Failure::new(400, "this is not a name for a machine file"))?;
+    let files = list_machines(&server.data_dir.join("machines"))?;
+    let listed = files.into_iter().find(|(file, _)| *file == name).map(|(_, path)| path);
+    Ok((name, listed))
+}
+
+/// What any name must be, also one that a file has already.
+fn is_harmless_name(name: &str) -> bool {
+    // Windows takes these for devices, whatever follows a dot.
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.ends_with(|c: char| c.is_ascii_digit());
+    let device = numbered || ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str());
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && !name.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+        && !device
+}
+
+/// What the name of a new file must be. A file that was made by hand may have
+/// any other harmless name.
+fn is_plain_name(name: &str) -> bool {
+    name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// None if a "%" is not followed by two hex digits, or the result is not UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let mut parts = text.split('%');
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let digits = part.get(..2).filter(|d| d.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        bytes.push(u8::from_str_radix(digits, 16).ok()?);
+        bytes.extend_from_slice(&part.as_bytes()[2..]);
+    }
+    String::from_utf8(bytes).ok()
 }
 
 // runs

@@ -51,8 +51,9 @@ export function createTips() {
     const name = el("span", { className: "name" });
     label.replaceWith(name);
     name.append(label, help);
-    // Not in the panel: no stop of the Tab key, and nothing cuts it off.
-    document.body.append(bubble);
+    // Not in the panel: no stop of the Tab key, and nothing cuts it off. What is
+    // outside of an open dialog is hidden behind it, though.
+    (label.closest("dialog") ?? document.body).append(bubble);
 
     const fields = label.dataset.tipFor?.split(" ").map((field) => $(`#${field}`))
       ?? [label.control ?? $(`#${label.htmlFor}`)];
@@ -71,7 +72,11 @@ export function createTips() {
 
   addEventListener("keydown", (event) => {
     byKey = true;
-    if (event.key === "Escape") hide();
+    // Escape closes the explanation first, and only then a dialog.
+    if (event.key === "Escape" && open) {
+      event.preventDefault();
+      hide();
+    }
   }, true);
   addEventListener("pointerdown", (event) => {
     byKey = false;

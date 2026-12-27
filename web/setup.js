@@ -1,6 +1,8 @@
 // The left panel and the tool library dialog. Holds the job as edited here.
+// The machine editor is in machines.js.
 
 import { $, ask, el, request, getJson, fixed } from "./api.js";
+import { machineDialog } from "./machines.js";
 
 const WARN_BYTES = 2e9;
 const AI = "AI, unverified"; // how what comes with the program is marked
@@ -206,13 +208,35 @@ export function createSetup(app) {
     list.value = index;
   }
 
-  $("#machine").onchange = () => {
-    const profile = machines[$("#machine").value];
-    if (!profile) return;
+  function useMachine(profile) {
     job.machine = structuredClone(profile);
     for (const input of inputs) if (input.dataset.path.startsWith("machine.")) fill(input);
     changed();
+  }
+
+  $("#machine").onchange = () => {
+    const profile = machines[$("#machine").value];
+    if (profile) useMachine(profile);
   };
+
+  /// Takes the answer of GET /api/machines.
+  function setMachines(profiles) {
+    // A file of the user's replaces the preset of the same name.
+    const own = profiles.machines.map((m) => m.machine);
+    machines = [...own, ...presets.machines.filter((m) => !own.some((o) => o.name === m.name))];
+  }
+
+  machineDialog({
+    presets: () => presets.machines,
+    isChosen: (machine) => Boolean(job) && same(machine, job.machine),
+    listed(profiles, before, after) {
+      // A job that has the profile that was saved gets its new values.
+      const used = after && before && job && same(before, job.machine) && !same(after, before);
+      setMachines(profiles);
+      if (used) useMachine(after);
+      if (job) { drawMachines(); draw(); }
+    },
+  });
 
   // The file
 
@@ -351,9 +375,8 @@ export function createSetup(app) {
     const [tools, profiles, included] = await Promise.all(["tools", "machines", "presets"].map((list) => getJson(`/api/${list}`)));
     library = tools.tools;
     presets = included;
-    // A file of the user's replaces the preset of the same name.
-    const own = profiles.machines.map((m) => m.machine);
-    machines = [...own, ...presets.machines.filter((m) => !own.some((o) => o.name === m.name))];
+    setMachines(profiles);
+    if (profiles.broken.length) app.message(profiles.broken.map((b) => b.message).join("\n"));
     if (job) { drawMachines(); draw(); }
   }
 
