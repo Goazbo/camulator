@@ -2216,8 +2216,9 @@ fn random_plans_on(files: &[(String, String)], rounds: u64) {
         if name == "pub_3axis_arcspiral.nc" {
             continue;
         }
-        // Smoothieware knows no G93.
-        let machine = if text.contains("G93") { machine() } else { z1() };
+        // Smoothieware knows no G93, and no arc with R.
+        let other = text.contains("G93") || name == "gen_3axis_arcs_helix.nc";
+        let machine = if other { machine() } else { z1() };
         let program = program_on(text, &machine);
         if in_inches(&program) {
             continue;

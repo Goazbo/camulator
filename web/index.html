@@ -233,10 +233,11 @@
           <div class="field" data-rotary><label for="machCenterZ" data-tip="Z of the center of the rotary axis, measured from the centerline of the stock.">Center Z</label><input id="machCenterZ" type="number" step="any" required data-key="rotary.center.1"><i>mm</i></div>
           <div class="field" data-rotary><label for="machReversed" data-tip="Off: +A turns the tool right handed about +X, as seen from the stock. On: the other way.">Reversed</label><input id="machReversed" type="checkbox" data-key="rotary.reversed"></div>
           <div class="field" data-rotary><label for="machEndless" data-tip="A may turn any number of times: no cable or hose winds up. Then whole turns through air can be skipped. If not, A stays within the range of the original program.">Endless A</label><input id="machEndless" type="checkbox" data-key="rotary.endless"></div>
-          <div class="field wide" data-rotary><label for="machRule" data-tip="What F divides when A turns. LinuxCNC style: the XYZ path, or the degrees if only A turns. GRBL style: the length over all axes, a degree as long as a mm. Makera style: the longer of the XYZ path and the turn, counted with the three numbers below.">Feed rule</label><select id="machRule">
+          <div class="field wide" data-rotary><label for="machRule" data-tip="What F divides when A turns. LinuxCNC style: the XYZ path, or the degrees if only A turns. GRBL style: the length over all axes, a degree as long as a mm. Makera style: the longer of the XYZ path and the turn, counted with the three numbers below. Makera community: the length of the turn at the tool alone, even where that is faster than F along XYZ.">Feed rule</label><select id="machRule">
             <option value="Path">LinuxCNC style: XYZ path</option>
             <option value="AllAxes">GRBL style: all axes</option>
             <option value="TurnLength">Makera style: turn length</option>
+            <option value="SurfaceSpeed">Makera community: the turn alone</option>
           </select></div>
           <div class="field" data-turn><label for="machExtra" data-tip="A full turn counts as the circumference at the tool plus this.">Extra per turn</label><input id="machExtra" type="number" step="any" required data-key="rotary.feed_rule.extra"><i>mm</i></div>
           <div class="field" data-turn><label for="machRadius" data-tip="The tool’s distance from program Y0 Z0 counts as at least this.">Min. radius</label><input id="machRadius" type="number" step="any" required data-key="rotary.feed_rule.min_radius"><i>mm</i></div>
@@ -248,6 +249,7 @@
           <div class="field wide"><label for="machReturn" data-tip="A line that drops whole turns of A, then turns A to 0 by what is left at G0 speed, such as G92.4 A0 R0. Empty: there is none.">Line that returns A</label><input id="machReturn" type="text" spellcheck="false" autocomplete="off" data-key="dialect.return_a"></div>
           <div class="field"><label for="machLength" data-tip="The longest line that the controller reads, in characters, without the line ending. Empty: no limit.">Longest line</label><input id="machLength" type="number" step="1" data-key="dialect.max_line_length" min="1"></div>
           <div class="field"><label for="machOwnFeed" data-tip="F on a G0 line sets the speed of G0 only, and a line with only an F means G1, as in Smoothieware. Lines of which that would drop a part are then refused.">F on G0 is separate</label><input id="machOwnFeed" type="checkbox" data-key="dialect.rapid_has_own_feed"></div>
+          <div class="field" data-own-feed><label for="machSeek" data-tip="For the community Makera firmware: the speed of a G0 without F, default_seek_rate in its settings. An F on a G0 then counts for that line only, G93 is accepted, and G20 is refused. Empty: another firmware.">Seek rate</label><input id="machSeek" type="number" step="any" data-key="dialect.seek_rate"><i>mm/min</i></div>
         </section>
       </div>
     </form>

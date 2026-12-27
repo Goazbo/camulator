@@ -379,8 +379,9 @@ def check_program(checker, name, program, jobfile, machine, args):
     with open(program, encoding="utf-8", newline="") as f:
         gcode = f.read()
     job = camulator_job(read_job(jobfile), gcode, machine, args.voxel)
-    if gcode[:1].islower():
-        # Smoothieware ignores such lines, so the program is for another machine.
+    if gcode[:1].islower() or re.search(r"(?im)^[^(;]*G0?[23](?!\d)[^(;]*R", gcode):
+        # Smoothieware ignores such lines, or the R of an arc, so the program is
+        # for another machine.
         job["machine"]["dialect"]["rapid_has_own_feed"] = False
     if re.search(r"(?im)^[^(;]*G93(?!\d)", gcode):
         # Smoothieware ignores G93: a controller like LinuxCNC.

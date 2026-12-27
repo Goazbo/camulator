@@ -965,6 +965,7 @@ def machine_editor(b, work):
     b.enter("#machRule", "TurnLength")
     for field, text_ in (("machExtra", 20), ("machRadius", 2), ("machOnly", 180)):
         b.enter(f"#{field}", text_)
+    assert not seen(b, "#machSeek")
     for box in ("machStraight", "machReversed", "machEndless", "machOwnFeed"):
         b.click(f"#{box}")
     save_machine(b)
@@ -975,6 +976,18 @@ def machine_editor(b, work):
                    "feed_rule": {"extra": 20, "min_radius": 2, "rotary_only_max": 180}},
         "dialect": {"drop_turns": "G92.4 A0 S0", "return_a": "G92.4 A0 R0", "max_line_length": 80,
                     "rapid_has_own_feed": True}}, read("frase-2-i")
+    b.enter("#machSeek", 2000)
+    b.enter("#machRule", "SurfaceSpeed")
+    save_machine(b)
+    saved = read("frase-2-i")
+    assert saved["dialect"]["seek_rate"] == 2000 and saved["rotary"]["feed_rule"] == "SurfaceSpeed"
+    # Without a speed of its own for G0 there is no seek rate.
+    b.click("#machOwnFeed")
+    assert not seen(b, "#machSeek")
+    b.click("#machOwnFeed")
+    assert value(b, "#machSeek") == ""
+    save_machine(b)
+    assert "seek_rate" not in read("frase-2-i")["dialect"]
     b.click("#machRotary")
     b.enter("#machDrop", "")
     b.enter("#machLength", "")
@@ -1055,7 +1068,7 @@ def machine_editor(b, work):
     order = b.js("""[...document.querySelectorAll('#machineEditor :is(select, input, textarea, button)')]
         .filter((e) => !e.disabled && e.getClientRects().length).map((e) => e.id)""")
     assert order[:4] == ["machList", "machNew", "machCopy", "machDelete"] and order[-2:] == ["machSave", "machClose"]
-    assert len(order) == 27, order
+    assert len(order) == 28, order
     b.js("document.querySelector('#machList').focus()")
     walk = ["machList"] + [b.tab() for _ in order[1:]]
     assert walk == order, (walk, order)
@@ -1420,7 +1433,7 @@ def flow(b, url, work, server_box):
     b.enter("#tool1", preset, "change")
     assert b.js("document.querySelector('#tool1').selectedOptions[0]?.text.includes('AI, unverified')")
     assert seen(b, "#tools td .warn") and "AI, unverified" in text(b, "#tools td .warn")
-    assert b.js(f"{pick % '#machine'}.filter(o => o.text.includes('Z1')).length") == 1
+    assert b.js(f"{pick % '#machine'}.filter(o => o.text === 'Makera Z1 Pro').length") == 1
     z1 = b.js("document.querySelector('#machine').value")
     b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('Tormach 1100M, microARC 4 (AI')).value"), "change")
     b.wait("document.querySelector('#notes').textContent.startsWith('AI, unverified')")

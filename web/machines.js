@@ -15,7 +15,7 @@ const NEW = {
 };
 // The numbers of the Makera Z1 profile.
 const TURN = { extra: 30, min_radius: 1, rotary_only_max: 360 };
-const OPTIONAL = ["dialect.drop_turns", "dialect.return_a", "dialect.max_line_length"]; // empty is null
+const OPTIONAL = ["dialect.drop_turns", "dialect.return_a", "dialect.max_line_length", "dialect.seek_rate"]; // empty is null
 
 /// A file name that the server takes, and that no other profile has.
 function fileFor(name, taken) {
@@ -66,6 +66,7 @@ export function machineDialog({ presets, isChosen, listed }) {
     const has = Boolean(draft?.rotary);
     for (const part of form.querySelectorAll("[data-rotary]")) part.hidden = !has;
     for (const part of form.querySelectorAll("[data-turn]")) part.hidden = !has || rule.value !== "TurnLength";
+    for (const part of form.querySelectorAll("[data-own-feed]")) part.hidden = !draft?.dialect.rapid_has_own_feed;
     $("#machCopy").disabled = !draft;
     $("#machDelete").disabled = !item || item.builtin || !item.file;
     $("#machSave").disabled = !draft || item.builtin || saving;
@@ -159,6 +160,11 @@ export function machineDialog({ presets, isChosen, listed }) {
     if (target.type === "checkbox") object[key] = target.checked;
     else if (target.value === "" && OPTIONAL.includes(target.dataset.key)) object[key] = null;
     else object[key] = target.type === "number" ? Number(target.value || NaN) : target.value;
+    if (target.id === "machOwnFeed") {
+      // It means nothing without.
+      if (!target.checked) delete draft.dialect.seek_rate;
+      showForm();
+    }
     if (target.name === "name" && !item.file) showList();
   };
 
