@@ -92,8 +92,8 @@ errors, to catch typing mistakes.
                         the line ending
       rapid_has_own_feed  F on a G0 line sets the speed of G0 only, and a line
                         with only an F means G1, as in Smoothieware. Lines of
-                        which Smoothieware ignores a part are then refused. May
-                        be left out: false
+                        which Smoothieware ignores a part, or runs a part after
+                        the move, are then refused. May be left out: false
 
 
 --- web API ---
