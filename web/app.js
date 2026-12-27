@@ -4,6 +4,7 @@
 import { $, ask, el, request, getJson } from "./api.js";
 import { createSetup } from "./setup.js";
 import { createResults } from "./results.js";
+import { createTips } from "./tips.js";
 
 let saved = null;      // the job as the server has it, in canonical text
 let dirty = false;     // edited here and not yet sent
@@ -16,6 +17,7 @@ let simulated = false;
 let optimized = false;
 let saving = false;
 
+createTips();
 const results = createResults({ message: showMessage, toolName: (t) => setup.toolName(t),
   toolChosen: () => { setup.fillSlow(); buttons(); } });
 const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true),
@@ -107,6 +109,11 @@ function buttons() {
   $("#save").disabled = !(idle && optimized && !dirty && !saving);
   $("#lock").disabled = $("#slow").disabled = !connected || Boolean(running);
   $("#progress").hidden = !running;
+  // The next step stands out.
+  $("#simulate").classList.toggle("primary", !simulated);
+  $("#optimize").classList.toggle("primary", simulated && !optimized);
+  $("#save").classList.toggle("primary", optimized);
+  results.flag("load", $("#slow input.invalid") ? "bad" : "");
   $("#status").textContent = !connected ? "Disconnected, trying again"
     : running === "simulate" ? "Simulating" : running === "optimize" ? "Optimizing"
     : optimized ? "Optimized" : simulated ? "Simulated" : "Ready";
@@ -170,7 +177,10 @@ on("state", async (state) => {
   running = state.running;
   ({ simulated, optimized } = state);
   // After a lost connection the results may be others, or gone.
-  if (first) results.show(false, false);
+  if (first) {
+    results.show(false, false);
+    results.openTab(optimized ? "optimization" : "simulation");
+  }
   results.show(simulated, optimized);
   buttons();
   try {
@@ -194,6 +204,7 @@ on("done", ({ task }) => {
   if (task === "simulate") simulated = true;
   else optimized = true;
   results.show(simulated, optimized);
+  results.openTab(task === "simulate" ? "simulation" : "optimization");
   buttons();
 });
 

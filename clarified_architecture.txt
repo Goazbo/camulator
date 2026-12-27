@@ -725,6 +725,13 @@ Screens: setup (gcode, stock, zero, voxel size, machine), tool library and
 tool number mapping, 3D view with playback, load histogram linked to lines,
 optimize settings, before/after comparison, save.
 
+The setup is a panel on the left, all of it always there: users need all of it,
+so nothing folds away. The Tab key goes through its fields in the order seen.
+Explanations are tooltips, shown by a "?" or when the keyboard reaches the
+field. Warnings and errors are never tooltips. The results under the gcode are
+in three tabs; what is serious (a G0 that cuts, a failed verification) is also
+shown above the tabs.
+
 The histogram shows one tool at a time, chosen with buttons when several cut.
 The load limit set under it is that of the chosen tool, and the buttons mark the
 tools with a limit. The view colors each segment by its load relative to the

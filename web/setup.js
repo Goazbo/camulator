@@ -3,6 +3,7 @@
 import { $, ask, el, request, getJson, fixed } from "./api.js";
 
 const WARN_BYTES = 2e9;
+const AI = "AI, unverified"; // how what comes with the program is marked
 const SHAPES = { Flat: ["diameter"], Ball: ["diameter"], V: ["angle", "tip_diameter", "diameter"], TaperedBall: ["angle", "tip_radius", "diameter"] };
 const DEFAULTS = { angle: 90, tip_diameter: 0, tip_radius: 0.5, diameter: 6 };
 
@@ -70,12 +71,22 @@ export function createSetup(app) {
     for (const name of ["Box", "Cylinder"]) $(`#${name}`).hidden = name !== shape;
     $("#rotary").hidden = $("#startA").hidden = !job.machine.rotary;
     const size = job.stock.shape.Box?.y ?? job.stock.shape.Cylinder?.diameter;
-    $("#zeroHint").textContent = `Y zero: ${fixed(-size / 2)} is the front edge, 0 the middle, ${fixed(size / 2)} the back edge.`;
+    $("#zeroHint").textContent = `Where Y0 of the program is, from the centerline of the stock: ${fixed(-size / 2)} is the front edge, 0 the middle, ${fixed(size / 2)} the back edge.`;
     $("#notes").textContent = job.machine.notes;
+    drawMachineMark();
     const name = fileName();
     const lines = job.gcode.split("\n").length - (job.gcode.endsWith("\n") ? 1 : 0);
     $("#fileInfo").textContent = job.gcode ? `${name}: ${lines} lines` : "No file loaded.";
     drawTools();
+  }
+
+  /// Always in sight: the list may cut off what the option says.
+  function drawMachineMark() {
+    const marks = [];
+    if (job.machine.notes.startsWith(AI)) marks.push(`${AI}: check every number.`);
+    if (machines.length && !machines.some((m) => same(m, job.machine))) marks.push("The machine is as in the job, not a profile.");
+    $("#machineMark").textContent = marks.join(" ");
+    $("#machineMark").hidden = !marks.length;
   }
 
   $("#shape").onchange = () => {
@@ -258,11 +269,20 @@ export function createSetup(app) {
 
   const missing = () => (estimate?.tools_used ?? []).filter((t) => !job.tools[t]);
 
+  let drawnTools = ""; // what the rows show
+
   function drawTools() {
     drawMemory();
     drawCoarse();
     const used = estimate?.tools_used ?? [];
+    const without = estimate ? missing() : [];
+    $("#missing").hidden = !without.length;
+    $("#missing").textContent = `No tool chosen for ${without.map((t) => `T${t}`).join(", ")}.`;
+    // Rows are replaced only when they differ, so that the focus stays in them.
     const choices = [...library, ...presets.tools];
+    const showing = JSON.stringify([used.map((t) => [t, job.tools[t]]), choices]);
+    if (showing === drawnTools) return;
+    drawnTools = showing;
     const rows = used.map((t) => {
       const assigned = job.tools[t];
       const pick = el("select", { id: `tool${t}` }, el("option", { value: "" }, "choose a tool"));
@@ -275,16 +295,17 @@ export function createSetup(app) {
         if (pick.value === "") delete job.tools[t];
         else job.tools[t] = structuredClone(choices[pick.value]);
         changed();
-        $(`#tool${t}`)?.focus();
       };
+      const marks = [assigned?.name.includes(AI) && AI, assigned && index < 0 && "as in the job"].filter(Boolean);
       const label = el("label", { htmlFor: `tool${t}` }, t === 0 ? "T0 (before any tool change)" : `T${t}`);
-      return el("tr", {}, el("th", {}, label), el("td", {}, pick));
+      const cell = el("td", {}, pick);
+      if (marks.length) cell.append(el("div", { className: "warn" }, marks.join(", ")));
+      return el("tr", {}, el("th", {}, label), cell);
     });
     if (!rows.length) rows.push(el("tr", {}, el("td", { className: "note" }, "The program's tools are listed here.")));
+    const focused = $("#tools").contains(document.activeElement) ? document.activeElement.id : null;
     $("#tools tbody").replaceChildren(...rows);
-    const without = estimate ? missing() : [];
-    $("#missing").hidden = !without.length;
-    $("#missing").textContent = `No tool chosen for ${without.map((t) => `T${t}`).join(", ")}.`;
+    if (focused) $(`#${focused}`)?.focus();
   }
 
   async function loadLists() {
