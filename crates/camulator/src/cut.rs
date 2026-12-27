@@ -80,9 +80,10 @@ pub fn touches(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape, margin
 pub(crate) const CURVE_TOLERANCE: f64 = 0.001;
 /// A voxel center counts as inside up to this far outside the cutter, in mm.
 /// Programs and stocks are round numbers, so centers often lie right on a swept
-/// surface, and the rounding of a 6th decimal must not decide. Far below any
-/// real size.
-pub(crate) const ON_SURFACE: f64 = 1e-5;
+/// surface, and the rounding of a 6th decimal must not decide. Not a round
+/// number itself, or a 5th decimal puts centers right at this limit. Far below
+/// any real size.
+pub(crate) const ON_SURFACE: f64 = 1.3e-5;
 /// Accuracy of the search for a point within the margin, in mm.
 const MARGIN_TOLERANCE: f64 = 1e-4;
 /// Below this a direction counts as +Z and a motion as none.

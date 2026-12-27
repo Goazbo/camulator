@@ -529,11 +529,17 @@ fn round_numbers_do_not_decide_which_voxel_centers_are_on_the_surface() {
     for axis in [UP, [0.0, -1.0, 0.0]] {
         for cutter in &shapes {
             for (name, ends) in &moves {
-                let exact = cut_off_by(cutter, *ends, axis, 0.0);
-                for off in [-9e-7, 9e-7] {
-                    let other = cut_off_by(cutter, *ends, axis, off);
-                    let differing = exact.iter().zip(&other).filter(|(a, b)| a != b).count();
-                    assert_eq!(differing, 0, "{cutter:?} {name} along {axis:?} off by {off}");
+                // Also where a fifth decimal, or half of one, puts them beside
+                // the centers.
+                for (beside, by) in
+                    [(0.0, 9e-7), (5e-6, 5e-7), (-5e-6, 5e-7), (1e-5, 5e-7), (-1e-5, 5e-7)]
+                {
+                    let exact = cut_off_by(cutter, *ends, axis, beside);
+                    for off in [beside - by, beside + by] {
+                        let other = cut_off_by(cutter, *ends, axis, off);
+                        let differing = exact.iter().zip(&other).filter(|(a, b)| a != b).count();
+                        assert_eq!(differing, 0, "{cutter:?} {name} along {axis:?} off by {off}");
+                    }
                 }
             }
         }

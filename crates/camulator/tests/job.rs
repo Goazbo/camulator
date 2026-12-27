@@ -1103,9 +1103,10 @@ fn a_g0_right_along_the_top_of_the_stock_cuts_nothing() {
 /// Each leaves one voxel whose center lies less than the curve tolerance from
 /// the surface of a sweep, which the split move of the output passes on the
 /// other side: a G0 of the input is then first there, or a speck is left.
+/// In the last, a whole wall is 0.00001 mm from a row of voxel centers.
 #[test]
 fn a_correct_output_passes_where_a_voxel_lies_on_the_surface_of_a_sweep() {
-    for text in [ON_A_G0, IN_THE_OPEN] {
+    for text in [ON_A_G0, IN_THE_OPEN, FIFTH_DECIMAL] {
         let job: Job = serde_json::from_str(text).unwrap();
         let before = job.simulate(&Watch::default()).unwrap();
         let done = job.optimize(&before, &Watch::default()).unwrap();
@@ -1128,6 +1129,17 @@ const ON_A_G0: &str = r#"{"gcode": "F70\nT2M6\nG0 X0 Y4.74\nz16.221\nA231\nG1 X8
 "optimize": {"min_air_run": 5.066044978797436, "lead_in": 1.9606685070320964,
 "clearance": 2.065303837880492, "plunge_gap": 0.7910215388983488, "plunge_feed": 451.0,
 "slow_down": null}}"#;
+
+const FIFTH_DECIMAL: &str = r#"{"gcode": "G21 G90\nT1 M6\nG0 X1.08749 Y-19.672\nG0 Z-0.6\nG1 Y4.0004 F450\n", "stock":
+{"shape": {"Box": {"x": 8.4357, "y": 8.8208, "z": 4.9028}}, "z_zero": "Surface", "xy_zero":
+[0.0, 4.409999999999999]}, "machine": {"name": "Makera Z1 Pro", "notes": "", "rotary":
+{"center": [4.409999999999999, 2.4514], "reversed": false, "feed_rule": {"extra": 0.0,
+"min_radius": 0.5, "rotary_only_max": 3600.0}}, "max_rate": [800.0, 5000.0, 600.0, 1800.0],
+"rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null, "max_line_length":
+48, "rapid_has_own_feed": true}}, "tools": {"1": {"id": "1", "name": "T1", "shape": {"Ball":
+{"diameter": 0.8}}}}, "start": [0.0, 0.0, 30.0, 0.0], "voxel": 0.025, "granularity": 0.1,
+"analysis": {"air_margin": 0.025, "workers": 2}, "optimize": {"min_air_run": 1.0, "lead_in":
+0.5, "clearance": 5.0, "plunge_gap": 0.7, "plunge_feed": 50.0, "slow_down": null}}"#;
 
 const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-1.20577 Y-6.13889 Z-31.79556 A-324\nX-17.15736 Y-8.39729 A712\nX-5.70415 Y6.88312 A-478\n",
 "stock": {"shape": {"Cylinder": {"length": 23.060428373515606,

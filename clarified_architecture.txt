@@ -152,10 +152,11 @@ computes a voxel's center from its index in the whole grid, so it has exactly
 the centers of that. For viewing, a grid of at most 100 million voxels is kept, coarser
 than the simulation if need be. The results are those of one grid.
 
-A voxel is inside the cutter if its center is, or is at most 0.00001 mm outside.
+A voxel is inside the cutter if its center is, or is at most 0.000013 mm outside.
 Programs and stocks are round numbers, so centers often lie exactly on a swept
 surface, and the rounding of a 6th decimal, as when a line is split, would
-decide. 0.01 micrometer is far below any real size.
+decide. 0.013 micrometer is far below any real size, and not a round number, so
+that a 5th decimal does not put centers right at this limit.
 
 3.4 The cutter extends upward
 
