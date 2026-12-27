@@ -1,7 +1,7 @@
 //! Runs the lines of a file in order, as the controller would, and records them.
 
 use super::arc;
-use super::block::{without_bom, Block, DropTurns, LineResult, G92};
+use super::block::{check_smoothieware, without_bom, Block, DropTurns, LineResult, G92};
 use super::{
     after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
     Warning, SAME,
@@ -20,6 +20,10 @@ pub(super) fn run(
     let mut interpreter = Interpreter::new(start, mentioned, drop_turns, rapid_has_own_feed);
     interpreter.return_a = return_a;
     for (index, line) in text.split_inclusive('\n').enumerate() {
+        // Some controllers end a line there, others read on.
+        if line.trim_end_matches(['\r', '\n']).contains('\r') {
+            return Err(Error::at(index as LineId, "a carriage return inside the line"));
+        }
         interpreter.run_line(index as LineId, line)?;
     }
     Ok(interpreter.program)
@@ -30,6 +34,8 @@ struct Interpreter {
     mentioned: [bool; 4],
     /// Axes stated in G90 since the machine last may have moved by itself.
     certain: [bool; 4],
+    /// Axes that the machine may have moved by itself, or renamed, since.
+    lost: [bool; 4],
     drop_turns: Option<DropTurns>,
     return_a: Option<DropTurns>,
     /// See Dialect.
@@ -62,6 +68,7 @@ impl Interpreter {
             },
             mentioned,
             certain: [false; 4],
+            lost: [false; 4],
             drop_turns,
             return_a: None,
             rapid_has_own_feed,
@@ -109,13 +116,22 @@ impl Interpreter {
             return Ok(self.return_a_to_zero(id));
         }
         let block = Block::read(code)?;
-        self.check_unknown_codes(id, &block)?;
+        if self.rapid_has_own_feed {
+            check_smoothieware(code)?;
+        }
+        if let Some(code) = block.unknown_m {
+            self.warn(id, format!("unknown code M{code} is kept as it is"));
+        }
         if block.unclosed_comment {
             self.warn(id, "unclosed comment".into());
         }
         self.apply_modes(&block);
         self.ended = block.ends_program;
         self.check_machine_move(&block)?;
+        if block.change_tool || block.unknown_m.is_some() {
+            self.lost = [true; 4];
+        }
+        self.lost[2] |= block.tool_length;
         if let Some(g92) = block.g92 {
             self.apply_g92(g92, &block)?;
         }
@@ -126,8 +142,8 @@ impl Interpreter {
         if block.home {
             self.forget_position(&block);
         }
-        if block.change_tool || block.home {
-            self.certain = [false; 4];
+        for (certain, lost) in self.certain.iter_mut().zip(self.lost) {
+            *certain &= !lost && !block.home;
         }
         let move_id = if moves {
             self.run_motion(id, &block)?
@@ -136,8 +152,9 @@ impl Interpreter {
         };
 
         if moves && self.state.absolute {
-            for (certain, word) in self.certain.iter_mut().zip(block.axes) {
-                *certain |= word.is_some();
+            for axis in (0..4).filter(|&axis| block.axes[axis].is_some()) {
+                self.certain[axis] = true;
+                self.lost[axis] = false;
             }
         }
 
@@ -159,16 +176,6 @@ impl Interpreter {
             line: Some(line),
             message,
         });
-    }
-
-    fn check_unknown_codes(&mut self, line: LineId, block: &Block) -> LineResult<()> {
-        for &code in &block.unknown_codes {
-            if block.has_axes() {
-                return Err(format!("unknown code G{code} with axis words"));
-            }
-            self.warn(line, format!("unknown code G{code} is kept as it is"));
-        }
-        Ok(())
     }
 
     /// Everything on a line that takes effect before its motion.
@@ -230,6 +237,11 @@ impl Interpreter {
                     let Some(position) = self.state.position[axis] else {
                         return Err("G92 on an unknown position".into());
                     };
+                    if self.lost[axis] {
+                        return Err("G92 on an axis that a tool change, a tool length or an \
+                            unknown M code may have moved: give its position in G90 before"
+                            .into());
+                    }
                     self.state.shift[axis] = position - self.value(axis, written);
                 }
             }
@@ -275,6 +287,7 @@ impl Interpreter {
         self.state.position = target;
         let certain = self.certain;
         self.certain[3] = true;
+        self.lost[3] = false;
         let (Some(start), Some(end)) = ends else {
             return LineContent::Barrier;
         };

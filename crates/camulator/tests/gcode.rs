@@ -739,7 +739,8 @@ fn lines_that_only_set_modes_or_feed_are_mode_only() {
 fn other_commands_without_axis_words_are_barriers() {
     assert_contents(
         &[
-            "M0", "M3", "M3 S12000", "M5", "M6", "M8", "M9", "M30", "M2", "S12000", "T1",
+            "G15", "G50", "G61", "G61.1", "G64 P0.01", "G69", "G97", "G98", "G99", "M1", "M7", "M10",
+            "M48", "M49", "M0", "M3", "M3 S12000", "M5", "M6", "M8", "M9", "M30", "M2", "S12000", "T1",
             "T1 M6", "G4 P1", "G54", "G40", "G43 H1", "G49", "G80", "G91.1", "G94", "O1000",
             "%", "G90 M3", "G90 G94",
         ],
@@ -754,12 +755,28 @@ fn a_barrier_does_not_add_a_move() {
 }
 
 #[test]
-fn an_unknown_g_code_without_axis_words_is_a_barrier_with_a_warning() {
-    let p = run("G21\nG64 P0.01\n");
+fn an_unknown_m_code_is_a_barrier_with_a_warning() {
+    let p = run("G21\nM331 S3\n");
     assert_eq!(p.lines[1].content, LineContent::Barrier);
     assert_eq!(p.warnings.len(), 1);
     assert_eq!(p.warnings[0].line, Some(1));
-    assert!(!p.warnings[0].message.is_empty());
+    assert!(p.warnings[0].message.contains("M331"));
+}
+
+#[test]
+fn codes_that_can_change_what_later_lines_mean_are_refused() {
+    // Offsets, polar, rotation, scaling, units, cutting cycles, saved modes,
+    // a tool without M6, probing, and what nobody has heard of.
+    assert_refused(&[
+        "G59.1", "G54.1 P1", "G43.1 Z1", "G43.4 H1", "G16", "G51 P2", "G68 R45", "G70", "G71",
+        "G7", "G12 I10", "G5.5", "G28.1", "G96 S100", "G123", "M61 Q2", "M70", "M71", "M72", "M73",
+        "M99", "M495 X0 Y0", "M331 Z1",
+    ]);
+}
+
+#[test]
+fn words_for_other_axes_are_refused() {
+    assert_refused(&["G1 U1 F10", "G1 V1 F10", "G1 W-7 F10", "G1 E1 F10"]);
 }
 
 #[test]
@@ -1029,7 +1046,7 @@ fn variables_and_expressions_are_refused() {
 
 #[test]
 fn an_unknown_g_code_with_axis_words_is_refused() {
-    assert_refused(&["G5 X1 Y1", "G38.2 Z-5 F10", "G64 X1", "G123 A90"]);
+    assert_refused(&["G5 X1 Y1", "G38.2 Z-5 F10", "G123 A90"]);
 }
 
 #[test]
@@ -1242,6 +1259,19 @@ fn g92_on_an_unknown_position_is_refused() {
     assert_eq!(error_line("G0 X1\nG28\nG92 X0\n"), 2);
 }
 
+/// The machine may be elsewhere then, and the new zero with it.
+#[test]
+fn g92_on_an_axis_that_may_have_moved_is_refused() {
+    for line in ["T2 M6", "G43 H1", "G49", "M331"] {
+        assert_eq!(error_line(&format!("G0 X1 Z5\n{line}\nG92 Z0\n")), 2, "{line}");
+        assert_eq!(error_line(&format!("{line}\nG91\nG0 Z5\nG92 Z0\n")), 3, "{line}");
+        run(&format!("G0 X1 Z5\n{line}\nG0 Z5\nG92 Z0\n"));
+    }
+    assert_eq!(error_line("G0 Z5\nT2 M6 G92 Z0\n"), 1);
+    run("G0 X1 Z5\nG43 H1\nG92 X0\n");
+    run("G0 X1 Z5\nG43 H1 Z5\nG92 Z0\n");
+}
+
 #[test]
 fn unclear_forms_of_g92_are_refused() {
     assert_refused(&[
@@ -1309,10 +1339,17 @@ fn an_unclosed_comment_hides_the_rest_of_the_line_with_a_warning() {
 }
 
 #[test]
-fn a_dwell_with_an_x_word_is_not_a_move() {
-    let p = run("G0 X1\nG4 X2\n");
-    assert_eq!(p.lines[1].content, LineContent::Barrier);
-    assert_eq!(position(&p)[0], Some(1.0));
+fn a_dwell_with_axis_words_is_refused() {
+    // Some controllers wait 2 seconds, others move.
+    assert_refused(&["G4 X2", "G4 P0.1 Z-2", "G4 P1 A5"]);
+}
+
+#[test]
+fn a_carriage_return_inside_a_line_is_refused() {
+    assert_eq!(error_line("G21\nG1 X-9 F300 ; plunge\rG1 Z-2\n"), 1);
+    for ending in ["\r\n", "\r\r\n", "\r"] {
+        assert_eq!(run(&format!("G0 X1{ending}")).moves.len(), 1, "{ending:?}");
+    }
 }
 
 #[test]
@@ -1435,6 +1472,14 @@ fn a_tool_change_leaves_nothing_certain() {
 fn a_tool_change_on_a_move_line_happens_before_the_move() {
     assert_eq!(certain("G0 X1 Y1\nG0 X5 M6\n"), "");
     assert_eq!(certain("G0 X1 Y1\nG0 X5 M6\nG0 Y2\n"), "X");
+}
+
+#[test]
+fn a_tool_length_leaves_z_uncertain_and_an_unknown_m_code_every_axis() {
+    for (line, left) in [("G43 H1", "XY"), ("G49", "XY"), ("M331", ""), ("M8", "XYZ")] {
+        assert_eq!(certain(&format!("G0 X1 Y1 Z1\n{line}\nG0 X5\n")), left, "{line}");
+    }
+    assert_eq!(certain("G0 X1 Y1\nG43 H1 Z5\nG0 X5\n"), "XYZ");
 }
 
 #[test]
@@ -1567,6 +1612,31 @@ fn a_cut_whose_only_f_was_on_a_g0_has_no_feed() {
     assert_eq!(parse("G0 X1 F3000\nG1 X2\n", ZERO, &dialect).unwrap_err().line, Some(1));
 }
 
+/// Smoothieware cuts a line up at its G, M and T words, and drops words that
+/// follow one that has no use for them. Makera's sources were read for these.
+#[test]
+fn a_line_of_which_smoothieware_drops_a_part_is_refused() {
+    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    let with = |line: &str| parse(&format!("G90 G0 X0\nF100\n{line}\n"), ZERO, &smoothie);
+    for line in [
+        "G17 X10", "G1 G17 X10", "G90 X10", "G54 X10", "G21 F300", "G90 F300", "M8 X10", "M3 S100 X10",
+        "T1 M6 X10", "G1 X10 M8 Y5", "G1 X10 T2 Y5", "G1 X1 S100 Y2 M3", "S100 X10",
+        "F300 X10", "g1 X10", "G1 x10", "G1 X10 (to) Y5", "(go) G1 X10", "N10 G1 X10", "I1 J0 X2",
+    ] {
+        let error = with(line).expect_err(line);
+        assert_eq!(error.line, Some(2), "{line}");
+        run(&format!("G90 G0 X0 F100\n{line}\n"));
+    }
+    for line in [
+        "G1 X10", "X10 F300", "F300", "G17", "G0 G90 X10", "G90 G1 X10 F300", "G17 G1 X10", "G53 G0 Z5",
+        "G28 X0", "G92 X0", "G1 X10 M8", "M3 S100 G1 X10", "T1 M6", "M6 T1", "G1 X10 S100 F50",
+        "G1 X10 F300 G17 G90", "G4 P1", "G2 X2 I1 J0", "G1 X10 (to) ; Y5", "  G1 X10", "(note)", "%", "G1X10Y5",
+        "N10", "", "M30",
+    ] {
+        assert!(with(line).is_ok(), "{line}: {:?}", with(line).err());
+    }
+}
+
 #[test]
 fn turns_of_a_may_be_skipped_unless_a_line_needs_them() {
     let start = "G0 X0 Y0 Z0 A0\n";
@@ -1578,7 +1648,6 @@ fn turns_of_a_may_be_skipped_unless_a_line_needs_them() {
         (false, "M6\nG0 A0\nG92 A0\n"),
         (true, "G92.1\n"),
         (true, "G92.2\n"),
-        (true, "M6\nG92 A0\n"),
         (true, "G28 X0\nG92 A0\n"),
         (true, "G92 A0\nG28\nG92.4 A0 S0\n"),
     ] {

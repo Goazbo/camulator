@@ -232,13 +232,14 @@ impl<'a> Writer<'a> {
 
     /// A line of these words, spelled in one of the ways gcode allows.
     fn line(&mut self, mut words: Vec<String>) {
-        if self.r.chance(15) {
+        // Smoothieware ignores numbered and lower case lines: refused for it.
+        if !self.own_feed && self.r.chance(15) {
             self.number += 10;
             words.insert(0, format!("N{}", self.number));
         }
         let space = if self.r.chance(12) { "" } else { " " };
         let mut line = words.join(space);
-        if self.r.chance(25) {
+        if !self.own_feed && self.r.chance(25) {
             line = line.to_lowercase();
         }
         if self.r.chance(30) {

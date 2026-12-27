@@ -517,6 +517,11 @@ def generate(seed, base_machine):
     ending = "\r\n" if r.random() < 0.15 else "\n"
     gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
 
+    # Smoothieware ignores numbered and lower case lines, and they are refused.
+    if any(line[:1] == "N" or line.split("(")[0].split(";")[0] != line.split("(")[0].split(";")[0].upper()
+           for line in p.lines):
+        machine["dialect"]["rapid_has_own_feed"] = False
+
     thin_pass = thin
     voxel = round(min(thin_pass / 2, r.uniform(0.05, 0.2)), 3)
     notes = []

@@ -1088,7 +1088,7 @@ fn the_result_splits_the_time_and_the_histogram_weighs_it() {
     let minutes: f64 = bins.iter().map(|b| b["minutes"].as_f64().unwrap()).sum();
     assert!((minutes - 21.0 / 600.0).abs() < 1e-9, "{minutes}");
 
-    server.simulate(&job("T1 M6\nG64\nG0 X-3 Y0 Z5\nG0 Z-1\nG0 X5\n"));
+    server.simulate(&job("T1 M6\nM331\nG0 X-3 Y0 Z5\nG0 Z-1\nG0 X5\n"));
     let result = server.fetch("/api/result");
     assert_eq!(result["rapid_cuts"], json!([4]));
     let warnings = result["warnings"].as_array().unwrap();

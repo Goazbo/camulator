@@ -569,7 +569,11 @@ impl<'a> Writer<'a> {
     /// that relies on them. F is never on a line with G0, see Dialect.
     fn restore(&mut self, target: &ControllerState, states_motion: bool) -> Result<()> {
         let mut words = Vec::new();
-        let mut feed = target.feed.and_then(|feed| self.changed_feed(feed));
+        // The kept lines get the very feed they had.
+        let mut feed = target
+            .feed
+            .filter(|&feed| self.modes.feed != Some(feed))
+            .map(|feed| number(feed, 6));
         if let Some(wanted) = &mut feed {
             self.modes.feed = wanted.parse().ok();
             wanted.insert(0, 'F');

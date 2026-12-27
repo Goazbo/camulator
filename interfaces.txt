@@ -77,8 +77,9 @@ errors, to catch typing mistakes.
       max_line_length   null, or the longest line the controller reads, without
                         the line ending
       rapid_has_own_feed  F on a G0 line sets the speed of G0 only, and a line
-                        with only an F means G1, as in Smoothieware. May be
-                        left out: false
+                        with only an F means G1, as in Smoothieware. Lines of
+                        which Smoothieware ignores a part are then refused. May
+                        be left out: false
 
 
 --- web API ---

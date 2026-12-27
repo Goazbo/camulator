@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use super::{editable, is_certain, Cursor, Edit, Planner, Replacement, SlowDown};
+use super::{editable, Cursor, Edit, Planner, Replacement, SlowDown};
 use crate::analysis::Analysis;
 use crate::geom::Result;
 use crate::segment::Segment;
@@ -111,7 +111,7 @@ fn edit(planner: &Planner, part: &[Segment], steps: u32, min_feed: f64) -> Resul
     let (first, last) = (&part[0], &part[part.len() - 1]);
     let moves = planner.moves(first.move_id, first.move_id)?;
     let m = &moves[0];
-    if !is_certain(moves, false) {
+    if !planner.is_certain(m) {
         return Ok(None);
     }
     let (start, end) = (m.at(first.t0), m.at(last.t1));

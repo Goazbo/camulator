@@ -314,12 +314,8 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 if mode != 0 && !(s.feed > 0.0) {
                     return Err(format!("line {}: feed move without F", line + 1));
                 }
-                let changes = |k: usize| (to[k] - from[k]).abs() > 1e-9;
                 let stated = |k: usize| s.absolute && axes[k].is_some();
                 let unknown = |k: usize| stated(k) && !certain[k] && from[k] != to[k];
-                let needs = |k: usize| {
-                    changes(k) || arc.is_some_and(|a: Arc| k == a.u || k == a.v)
-                };
                 read.step = Some(Step {
                     line,
                     rapid: mode == 0,
@@ -329,7 +325,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     feed: s.feed,
                     tool: loaded,
                     known_way: arc.is_some() || !(0..4).any(unknown),
-                    certain: (0..4).all(|k| certain[k] || !needs(k)),
+                    certain: (0..4).all(|k| certain[k] || k == 3 && !mentions_a),
                     other,
                 });
                 s.at = to;

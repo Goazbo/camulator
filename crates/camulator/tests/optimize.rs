@@ -323,7 +323,7 @@ fn a_g0_is_part_of_a_run_but_does_not_start_one() {
 
 const BARRIERS: &[&str] = &[
     "M0", "M3", "M5", "M8", "M9", "T2", "M6 T2", "T2 M6", "S9000", "G4 P1", "G54", "G40", "G43 H1",
-    "G49", "G80", "G91.1", "G94", "G61", "G64", "G92 X10", "G92.1", "O100", "%", "G5.5",
+    "G49", "G80", "G91.1", "G94", "G61", "G64", "G92 X10", "G92.1", "O100", "%", "M331",
 ];
 
 #[test]
@@ -1033,58 +1033,49 @@ fn assert_edits(text: &str, rapid_machine: usize, relink_machine: usize) {
     assert_eq!(crooked.edits.len(), relink_machine, "crooked G0: {:?}", crooked.edits);
 }
 
+/// What counted as air was judged from where the machine is assumed to be: with
+/// Z elsewhere, a move along X alone may be a cut.
 #[test]
-fn an_unstated_z_blocks_a_relink_but_not_a_rapid() {
-    assert_edits("G0 X0 Y0\nG1 X10 Y1 F600\n", 1, 0);
-    // Along X alone G0 in place needs no Z, also when G0 is crooked.
-    assert_edits("G0 X0 Y0\nG1 X10 F600\n", 1, 1);
+fn x_y_and_z_must_all_be_certain_whatever_the_move_changes() {
+    for unstated in ["X", "Y", "Z"] {
+        let stated: String = ["X", "Y", "Z"]
+            .iter()
+            .filter(|axis| **axis != unstated)
+            .map(|axis| format!(" {axis}0"))
+            .collect();
+        for moved in ["X10", "Y10", "Z10", "X10 Y1"] {
+            assert_edits(&format!("G0{stated}\nG1 {moved} F600\n"), 0, 0);
+        }
+        assert_edits(&format!("G0{stated}\nF600\nG2 I5\n"), 0, 0);
+    }
+    assert_edits("G0 X0 Y0 Z0\nG1 X10 F600\n", 1, 1);
+    assert_edits("G0 X0 Y0 Z0\nF600\nG2 I5\n", 1, 1);
 }
 
+/// The start position that the user set holds for an A that never moves.
 #[test]
-fn an_unstated_axis_that_the_run_changes_blocks_both() {
-    assert_edits("G1 X10 F600\n", 0, 0);
-    assert_edits("G0 Y0 Z0\nG1 X10 F600\n", 0, 0);
+fn a_must_be_certain_if_the_program_turns_it() {
     assert_edits("G0 X0 Y0 Z0\nG1 X10 A90 F600\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nG1 X10 F600\nM8\nG0 A90\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nG1 X10 F600\nM8\nG91\nG0 A90\n", 0, 0);
     assert_edits("G0 X0 Y0 Z0 A0\nG1 X10 A90 F600\n", 1, 1);
 }
 
 #[test]
-fn an_unstated_axis_that_the_run_does_not_change_blocks_neither() {
-    assert_edits("G0 X0 Z0\nG1 X10 F600\n", 1, 1);
-    // X comes first of the axes, and is no different.
-    assert_edits("G0 Y0 Z0\nG1 Y10 F600\n", 1, 1);
+fn the_start_of_the_first_replaced_move_decides() {
+    // Stating Z in the run itself does not make its start certain. The second
+    // line alone can be edited.
+    assert_edits("G0 X0 Y0\nG1 X10 Z1 F600\nG1 X20\n", 1, 1);
 }
 
+/// Found by a review: each made the slot a G0.
 #[test]
-fn an_arc_changes_both_axes_of_its_plane_even_as_a_full_circle() {
-    assert_edits("G0 Z0\nF600\nG2 I5\n", 0, 0);
-    assert_edits("G0 X0 Z0\nF600\nG2 I5\n", 0, 0);
-    assert_edits("G0 X0 Y0 Z0\nF600\nG2 I5\n", 1, 1);
-}
-
-#[test]
-fn every_move_of_a_run_counts_and_the_start_of_the_first_decides() {
-    // Both lines change Y, which is not certain before the first: no relink.
-    // The second line alone can become a G0, where G0 is straight.
-    assert_edits("G0 X0 Z0\nG1 X10 Y1 F600\nG1 X20 Y2\n", 1, 0);
-    // Stating X in the run itself does not make its start certain.
-    assert_edits("G0 Y0 Z0\nG1 X10 Y1 F600\nG1 X20 Y2\n", 1, 0);
-}
-
-#[test]
-fn g0_in_place_needs_the_axes_certain_at_the_start_of_its_own_move() {
-    assert_edits("G0 X0 Z0\nG1 X10 F600\nG1 Y10\n", 1, 1);
-    assert_edits("G0 Z0\nG1 X10 F600\nG1 X20\n", 1, 1);
-}
-
-#[test]
-fn on_a_crooked_machine_a_stated_axis_must_be_certain_too() {
-    // The G0 would state Z as well, and the machine may not be there.
-    assert_edits("G0 X0 Y0\nG1 X10 Z0 F600\n", 1, 0);
-    // A relink does not turn A, so only it is left.
-    let text = "G0 X0 Y0 Z0\nG1 X10 A0 F600\n";
-    let plan = planned_as_parsed(text, &dogleg());
-    assert_plan(plan, &[relink((1, 0.0), (1, 1.0), 5.0, 1.0)]);
+fn a_guessed_z_does_not_turn_a_slot_into_g0() {
+    assert_edits("G0 X-10 Y0\nG91\nG1 Z-2 F300\nG90\nG1 X70\n", 0, 0);
+    assert_edits("G0 X-10 Y0 Z5\nT2 M6\nG0 X-10 Y0\nG1 X70 F300\n", 0, 0);
+    assert_edits("G0 X-10 Y0 Z5\nG43 H1\nG1 X70 F300\n", 0, 0);
+    assert_edits("G0 X-10 Y0 Z5\nM331\nG1 X70 F300\n", 0, 0);
+    assert_edits("G0 X-10 Y0\nG43 H1 Z5\nG1 X70 F300\n", 1, 1);
 }
 
 #[test]
@@ -1096,7 +1087,8 @@ fn g91_air_after_a_g90_positioning_line_is_edited() {
 fn after_a_tool_change_nothing_is_edited_until_the_axes_are_stated_again() {
     assert_edits("G0 X0 Y0 Z0\nM6\nG1 X10 F600\n", 0, 0);
     assert_edits("G0 X0 Y0 Z0\nM6\nG91\nG1 X10 F600\n", 0, 0);
-    assert_edits("G0 X0 Y0 Z0\nM6\nG0 X0 Z0\nG1 X10 F600\n", 1, 1);
+    assert_edits("G0 X0 Y0 Z0\nM6\nG0 X0 Z0\nG1 X10 F600\n", 0, 0);
+    assert_edits("G0 X0 Y0 Z0\nM6\nG0 X0 Y0 Z0\nG1 X10 F600\n", 1, 1);
 }
 
 #[test]
@@ -1269,21 +1261,14 @@ fn a_load_that_cannot_be_slowed_still_slows_what_comes_before() {
     // On a line with another command.
     let plan = slow_plan("G1 X5 F600\nG1 X7 M5\n", &[&[50.0; 5], heavy], 2.0);
     assert_plan(plan, &before);
-    // In a move that changes an axis no line has stated before.
-    let program = parsed("G0 Y0 Z0\nG1 Y5 F600\nG1 X2\n", ZERO);
-    let settings = OptimizeSettings { lead_in: 2.0, ..slowing() };
-    let loads: [&[f64]; 3] = [&[], &[50.0; 5], heavy];
-    let plan = slow_plan_on(&program, &loads, &machine(), &settings);
-    assert_plan(plan, &[slow((1, 0.6), (1, 1.0), f(1))]);
 }
 
 #[test]
-fn only_moves_that_change_certain_axes_are_slowed() {
-    let cases: [(&str, usize); 4] = [
+fn only_moves_from_a_certain_position_are_slowed() {
+    let cases: [(&str, usize); 3] = [
         ("G1 X10 F600\n", 0),
-        ("G0 X0\nG1 X10 F600\n", 1),
-        ("G0 X0 Y0\nG1 X10 Y1 F600\n", 1),
-        ("G0 X0\nG1 X10 Y1 F600\n", 0),
+        ("G0 X0 Y0\nG1 X10 F600\n", 0),
+        ("G0 X0 Y0 Z0\nG1 X10 Y1 F600\n", 1),
     ];
     for (text, edits) in cases {
         let program = parsed(text, ZERO);
@@ -1510,9 +1495,14 @@ fn assert_slow_sound(program: &Program, plan: &Plan, without: &Plan, slow_down: 
             matches!(content, camulator::gcode::LineContent::Move { has_other_commands: false, .. }),
             "{e:?}"
         );
-        let changes = |k: usize| (m.end[k] - m.start[k]).abs() > 1e-9;
-        assert!((0..4).all(|k| m.certain[k] || !changes(k)), "{e:?}");
+        assert!(from_certain(program, m), "{e:?}");
     }
+}
+
+/// A counts if the program has any.
+fn from_certain(program: &Program, m: &camulator::gcode::Move) -> bool {
+    let turns = program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]);
+    (0..3).all(|k| m.certain[k]) && (m.certain[3] || !turns)
 }
 
 /// What every plan must satisfy, whatever the program and the analysis.
@@ -1552,14 +1542,7 @@ fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, pl
         });
         assert!(!kept, "an edit over a barrier: {e:?}");
         let start = &program.moves[e.from.move_id as usize];
-        let relink = matches!(e.replacement, Replacement::Relink { .. });
-        assert!(!relink || start.certain[2], "a relink without a certain Z: {e:?}");
-        for m in &program.moves[e.from.move_id as usize..=e.to.move_id as usize] {
-            for axis in 0..4 {
-                let changes = (m.end[axis] - m.start[axis]).abs() > 1e-9;
-                assert!(!changes || start.certain[axis], "axis {axis} is not certain: {e:?}");
-            }
-        }
+        assert!(from_certain(program, start), "{e:?}");
     }
     assert_eq!(line_fates(program, plan).len(), program.lines.len());
 }
@@ -1703,7 +1686,7 @@ fn a_program_that_needs_its_turns_keeps_them() {
     // 0.2 min, so that a relink that turns all of A200 is still faster.
     let long = "a".repeat(20);
     assert_eq!(turns_of("G1 X30 A200 F600\n", &[&long]), [1]);
-    for rest in ["G92.1\n", "G92.2\n", "M6\nG92 A0\n"] {
+    for rest in ["G92.1\n", "G92.2\n"] {
         // Without the turn left out, the relink still beats the run.
         let text = format!("G1 X30 A200 F600\n{rest}");
         assert_eq!(turns_of(&text, &[&long]), [0], "{rest}");

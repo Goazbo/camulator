@@ -22,7 +22,8 @@ pub struct Dialect {
     /// Longest line the controller reads, without the line ending.
     pub max_line_length: Option<usize>,
     /// F on a G0 line sets the speed of G0 only, and a line with only an F
-    /// means G1. So it is in Smoothieware.
+    /// means G1. So it is in Smoothieware, and lines of which that would drop
+    /// a part are refused.
     #[serde(default)]
     pub rapid_has_own_feed: bool,
 }

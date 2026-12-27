@@ -986,7 +986,7 @@ const TINY: Limits = Limits { slab_bytes: 1, view_voxels: u64::MAX };
 const THREE_AXIS: &str = "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\nG0 X10 Y1\n\
     G1 Z-2 F300\nG1 X14 F600\nG1 X8\nG0 Z5\nT2 M6\nG0 X-3 Y-3\nG0 Z-1\nG0 X9\nG0 Z5\n";
 
-const A_TURNING: &str = "T1 M6\nG0 X-15 Y0 Z8\nG0 Z1\nG1 X5 F600\nG1 X9 A200\n\
+const A_TURNING: &str = "T1 M6\nG0 X-15 Y0 Z8 A0\nG0 Z1\nG1 X5 F600\nG1 X9 A200\n\
     G1 X12 A360\nG0 Z8\nG0 X-5\n";
 
 const INDEXED: &str = "T1 M6\nG0 X-12 Y0 Z8\nG0 A90\nG0 Z1.5\nG1 X23 F600\nG0 Z8\nG0 X-12\n\

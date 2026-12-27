@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class};
-use crate::gcode::{plane_axes, Motion, Move, Program};
+use crate::gcode::{Motion, Move, Program};
 use crate::geom::{positive, zero_or_more, Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::segment::Segment;
@@ -288,6 +288,14 @@ impl Planner<'_> {
         }
     }
 
+    /// Is the machine surely where the program is taken to be when this move
+    /// starts? If not, what counts as air may be a cut. An A that the program
+    /// never turns is where the user said.
+    fn is_certain(&self, m: &Move) -> bool {
+        let turns = || self.program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]);
+        m.certain[..3] == [true; 3] && (m.certain[3] || !turns())
+    }
+
     /// G0 along the path, for each feed move of the run where that is possible
     /// and faster. Also the minutes this saves.
     fn in_place(&self, run: &[Segment]) -> Result<(Vec<Edit>, f64)> {
@@ -301,14 +309,9 @@ impl Planner<'_> {
             let m = &moves[0];
             let (t0, t1) = (first.t0, part[count - 1].t1);
             let (start, end) = (m.at(t0), m.at(t1));
-            // The G0 line also has the axes the replaced line states. If the
-            // machine is not there, they make it a move along several axes.
-            let may_stray = !self.machine.rapid_is_straight
-                && (0..4).any(|k| m.stated[k] && !m.certain[k]);
             if m.motion != Motion::Linear
                 || !rapid_keeps_to_path(self.machine, &start, &end)
-                || may_stray
-                || !is_certain(moves, false)
+                || !self.is_certain(m)
             {
                 continue;
             }
@@ -331,7 +334,7 @@ impl Planner<'_> {
     fn relink(&self, run: &[Segment], before: f64) -> Result<Option<(Edit, f64)>> {
         let (first, last) = (&run[0], &run[run.len() - 1]);
         let moves = self.moves(first.move_id, last.move_id)?;
-        if !is_certain(moves, true) {
+        if !self.is_certain(&moves[0]) {
             return Ok(None);
         }
         let start = moves[0].at(first.t0);
@@ -365,30 +368,6 @@ impl Planner<'_> {
 
 fn skips_turns(edit: &Edit) -> bool {
     matches!(edit.replacement, Replacement::Relink { turns, .. } if turns != 0)
-}
-
-/// New lines are absolute, so the axes they move, and Z for a relink, must have
-/// been certain before the first of the replaced moves.
-fn is_certain(moves: &[Move], relink: bool) -> bool {
-    let Some(first) = moves.first() else {
-        return true;
-    };
-    let mut needed = [false, false, relink, false];
-    for m in moves {
-        for (axis, needed) in needed.iter_mut().enumerate() {
-            *needed |= (m.end[axis] - m.start[axis]).abs() > SAME;
-        }
-        // A full circle moves although it ends where it starts.
-        if let Motion::Arc { plane, .. } = m.motion {
-            let [u, v, _] = plane_axes(plane);
-            needed[u] = true;
-            needed[v] = true;
-        }
-    }
-    needed
-        .iter()
-        .zip(first.certain)
-        .all(|(&needed, certain)| certain || !needed)
 }
 
 fn check_settings(settings: &OptimizeSettings) -> Result<()> {

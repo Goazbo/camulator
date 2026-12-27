@@ -106,6 +106,64 @@ pub(super) fn a_number(text: &str) -> Option<Range<usize>> {
     None
 }
 
+/// Smoothieware cuts a line up into commands at its G, M and T words. A word
+/// that its command has no use for is dropped in silence, as are lower case
+/// words and what follows a comment. Fails if that happens on this line.
+pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
+    let mut words = Vec::new();
+    let mut scanner = Scanner::new(text);
+    while let Some((letter, value)) = scanner.next_word()? {
+        // Where the letter is, before spaces and the number.
+        let at = text[..scanner.number_from].trim_end().len();
+        let written = text[..at].chars().next_back();
+        if letter == b'%' {
+            continue;
+        }
+        if written.is_some_and(|c| c.is_ascii_lowercase()) {
+            return Err("this machine ignores lower case letters".into());
+        }
+        if text[..at].contains('(') {
+            return Err("this machine ignores what follows a comment on the same line".into());
+        }
+        words.push((letter, value));
+    }
+    if words.len() > 1 && words[0].0 == b'N' {
+        return Err("this machine ignores lines with a line number: remove the numbers".into());
+    }
+    let has_m = words.iter().any(|w| w.0 == b'M');
+    // The word that the next ones belong to. None is the motion in effect.
+    let mut command = None;
+    for (i, &(letter, value)) in words.iter().enumerate() {
+        match letter {
+            // Taken to the front of the line, wherever it is.
+            b'G' if i > 0 && (value == 90.0 || value == 91.0) => {}
+            b'G' | b'M' | b'T' => command = Some((letter, value)),
+            b'S' if i == 0 || has_m => command = Some((letter, value)),
+            b'X' | b'Y' | b'Z' | b'A' | b'F' | b'I' | b'J' | b'K' | b'R' => {
+                let used = match command {
+                    Some((b'G', code)) => {
+                        (0.0..=3.0).contains(&code) || [28.0, 30.0, 53.0].contains(&code) || code.floor() == 92.0
+                    }
+                    Some(_) => false,
+                    // A line that begins with F is a G1.
+                    None if i == 0 => {
+                        !matches!(letter, b'I' | b'J' | b'K' | b'R') && (letter != b'F' || words.len() == 1)
+                    }
+                    None => true,
+                };
+                if !used {
+                    return Err(format!(
+                        "this machine ignores or misreads {} here: write it after a G0, G1, G2 or G3",
+                        char::from(letter)
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- words
 
 /// The words of a line other than its line number, in a fixed order, so that
@@ -202,7 +260,9 @@ pub(super) struct Block {
     pub(super) ends_program: bool,
     /// Has a command that is neither motion nor a mode.
     pub(super) other: bool,
-    pub(super) unknown_codes: Vec<f64>,
+    /// G43 or G49: where the tip is depends on a table in the controller.
+    pub(super) tool_length: bool,
+    pub(super) unknown_m: Option<f64>,
     pub(super) unclosed_comment: bool,
 }
 
@@ -224,8 +284,12 @@ impl Block {
 
     /// Refuses codes that cannot share a line.
     fn check_combinations(&self) -> LineResult<()> {
-        if self.dwell && self.motion.is_some() {
-            return Err("G4 together with a motion code is not supported".into());
+        // Some controllers move to the axis words of a G4, others wait.
+        if self.dwell && (self.motion.is_some() || self.has_axes()) {
+            return Err("G4 together with a move is not supported".into());
+        }
+        if let Some(code) = self.unknown_m.filter(|_| self.has_axes()) {
+            return Err(format!("unknown code M{code} with axis words"));
         }
         match self.g92 {
             Some(G92::Set) if !self.has_axes() => Err("G92 without axis words".into()),
@@ -259,6 +323,9 @@ impl Block {
             b'B' | b'C' => {
                 let letter = char::from(letter);
                 return Err(format!("{letter} words are not supported: the only rotary axis is A"));
+            }
+            b'U' | b'V' | b'W' | b'E' => {
+                return Err(format!("{} words are not supported", char::from(letter)));
             }
             b'F' if value < 0.0 => return Err("F must not be negative".into()),
             b'F' => self.feed = Some(value),
@@ -318,31 +385,37 @@ impl Block {
                 self.other = true;
                 return set_mode(&mut self.g92, kind, "G92");
             }
-            400 | 430 | 490 | 540 | 911 | 940 => self.other = true,
-            100 | 410 | 411 | 420 | 421 | 550 | 560 | 570 | 580 | 590 | 901 | 923..=929 | 930 | 950 => {
-                return Err(format!("G{value} is not supported"))
+            430 | 490 => {
+                self.tool_length = true;
+                self.other = true;
+            }
+            // Cancelling what is refused below, how corners are rounded, and
+            // settings of the spindle and the drilling cycles.
+            150 | 400 | 500 | 540 | 610 | 611 | 640 | 690 | 911 | 940 | 970 | 980 | 990 => {
+                self.other = true
             }
             810..=890 if code % 10 == 0 => {
                 return Err(format!("drilling cycle G{value} is not supported"))
             }
-            _ => {
-                self.unknown_codes.push(value);
-                self.other = true;
-            }
+            // Any other may move the machine, or change what later lines mean.
+            _ => return Err(format!("G{value} is not supported")),
         }
         Ok(())
     }
 
     fn add_m(&mut self, value: f64) -> LineResult<()> {
         self.other = true;
-        if value == 97.0 || value == 98.0 {
-            return Err(format!("subprogram call M{value} is not supported"));
-        }
-        if value == 6.0 {
-            self.change_tool = true;
-        }
-        if value == 2.0 || value == 30.0 {
-            self.ends_program = true;
+        // Hundredths of a code are no code.
+        let code = if value.fract() == 0.0 { value as i64 } else { -1 };
+        match code {
+            // Stops, spindle, coolant, clamps, overrides.
+            0 | 1 | 3..=5 | 7..=11 | 48..=53 | 60 => {}
+            2 | 30 => self.ends_program = true,
+            6 => self.change_tool = true,
+            61 => return Err("M61 is not supported: change the tool with M6".into()),
+            70..=73 => return Err(format!("saving modes with M{value} is not supported")),
+            97..=99 => return Err(format!("subprogram call M{value} is not supported")),
+            _ => self.unknown_m = Some(value),
         }
         Ok(())
     }
@@ -353,7 +426,7 @@ impl Block {
 
     /// False when the line's axis words are not a destination.
     pub(super) fn axes_are_targets(&self) -> bool {
-        !self.home && !self.dwell && !matches!(self.g92, Some(G92::Set))
+        !self.home && !matches!(self.g92, Some(G92::Set))
     }
 
     pub(super) fn has_center(&self) -> bool {

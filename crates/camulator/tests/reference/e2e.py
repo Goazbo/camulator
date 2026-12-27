@@ -295,6 +295,9 @@ def check_program(checker, name, program, jobfile, machine, args):
     with open(program, encoding="utf-8", newline="") as f:
         gcode = f.read()
     job = camulator_job(read_job(jobfile), gcode, machine, args.voxel)
+    if gcode[:1].islower():
+        # Smoothieware ignores such lines, so the program is for another machine.
+        job["machine"]["dialect"]["rapid_has_own_feed"] = False
     jobpath = os.path.join(out, name + ".job.json")
     with open(jobpath, "w") as f:
         json.dump(job, f, indent=1)

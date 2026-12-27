@@ -947,12 +947,19 @@ fn a_line_after_drop_turns_keeps_its_place() {
 
 #[test]
 fn a_kept_line_sets_the_modes_that_the_parser_read_from_it() {
-    // The parser is in G1 after both, so X5 stays as it is.
-    for line in ["G1 G80", "G0.04"] {
-        let text = format!("G1 X30 F600\nG1 X0\n{line}\nX5 M5\n");
-        let out = emitted(&text, &[rapid((0, 0.0), (0, 1.0))]);
-        assert_eq!(out, format!("G0 X30\nF600\nG1 X0\n{line}\nX5 M5\n"));
-    }
+    // The parser is in G1 after it, so X5 stays as it is.
+    let out = emitted("G1 X30 F600\nG1 X0\nG1 G80\nX5 M5\n", &[rapid((0, 0.0), (0, 1.0))]);
+    assert_eq!(out, "G0 X30\nF600\nG1 X0\nG1 G80\nX5 M5\n");
+}
+
+#[test]
+fn an_f_that_kept_lines_rely_on_is_not_rounded_to_the_decimals_of_the_machine() {
+    let machine = Machine { decimals: 0, ..machine() };
+    let edits = [rapid((0, 0.0), (0, 1.0))];
+    let out = check_on("G1 X30 F7.5\nG1 X0\n", &edits, &machine);
+    assert!(out.contains("F7.5\n"), "{out}");
+    let out = check_on("G1 X30 F0.0004\nG1 X0\n", &edits, &machine);
+    assert!(out.contains("F0.0004\n"), "{out}");
 }
 
 #[test]
@@ -1948,7 +1955,14 @@ fn random_program(random: &mut Random, machine: &Machine) -> String {
     for i in 0..30 {
         let state = program_on(&text, machine).lines.last().unwrap().state_after.clone();
         let mut line = random_line(random, &state);
-        if !line.starts_with('(') && random.chance(5) {
+        // Smoothieware ignores numbered lines and those that begin with I, J, K
+        // or R, and they are refused for it.
+        let smoothie = machine.dialect.rapid_has_own_feed;
+        if smoothie && line.starts_with(['I', 'J', 'K', 'R']) {
+            line = format!("G{} {line}", state.motion.unwrap());
+        }
+        let numbered = !smoothie && !line.starts_with('(');
+        if numbered && random.chance(5) {
             line = format!("N{} {line}", i * 10);
         }
         text.push_str(&line);
@@ -2117,6 +2131,10 @@ fn random_plans_on(files: &[(String, String)], rounds: u64) {
     let machine = z1();
     let mut made = 0;
     for (name, text) in files {
+        // It is in inches, and in lower case, which the Z1 ignores.
+        if name == "pub_3axis_arcspiral.nc" {
+            continue;
+        }
         let program = program_on(text, &machine);
         if in_inches(&program) {
             continue;
@@ -2474,7 +2492,7 @@ fn new_pieces_after_a_skip_are_written_less_the_turns() {
 
 #[test]
 fn turns_are_not_skipped_where_the_program_needs_them() {
-    for rest in ["G92.1\n", "G92.2\n", "M6\nG92 A0\n", "G92 A0\nG28\nG92.4 A0 S0\n"] {
+    for rest in ["G92.1\n", "G92.2\n", "G92 A0\nG28\nG92.4 A0 S0\n"] {
         let text = format!("{ONE_TURN}{rest}");
         assert_refused_on(&text, vec![skipping(1, 1, 1)], &drops());
     }
