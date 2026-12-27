@@ -16,9 +16,10 @@ let simulated = false;
 let optimized = false;
 let saving = false;
 
-const results = createResults({ message: showMessage });
+const results = createResults({ message: showMessage, toolName: (t) => setup.toolName(t),
+  toolChosen: () => { setup.fillSlow(); buttons(); } });
 const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true),
-  slowDown: results.setSlowDown, highestLoad: results.highestLoad });
+  slowDown: results.setSlowDown, chosenTool: results.chosenTool, highestLoad: results.highestLoad });
 
 /// Text in which equal jobs are equal, whatever the order of their keys.
 const canonical = (value) => JSON.stringify(value, (key, v) =>

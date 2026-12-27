@@ -41,7 +41,10 @@ pub fn job(seed: u64) -> Job {
     let count = 1 + r.below(3);
     let tools: BTreeMap<u32, Tool> = (1..=count as u32).map(|n| (n, tool(&mut r, n))).collect();
     let slow_down = r.chance(3).then(|| SlowDown {
-        max_load: 10f64.powf(r.between(0.5, 4.0)),
+        // For some of the tools, and now and then one that the job does not have.
+        max_load: (1..=count as u32 + 1)
+            .filter_map(|n| r.chance(2).then(|| (n, 10f64.powf(r.between(0.5, 4.0)))))
+            .collect(),
         min_feed: r.between(1.0, 80.0),
     });
     let optimize = OptimizeSettings {

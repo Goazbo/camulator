@@ -1,6 +1,6 @@
 //! Decides what to change; produces an edit plan, not text.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -29,11 +29,11 @@ pub struct OptimizeSettings {
 }
 
 /// Feed moves with a higher load get a lower F.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SlowDown {
-    /// mm3/min
-    pub max_load: f64,
+    /// Tool number to mm3/min. A tool without one is not slowed for its load.
+    pub max_load: BTreeMap<u32, f64>,
     /// No F is lowered below this.
     pub min_feed: f64,
 }
@@ -406,7 +406,9 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
         return Err(Error::new("the plunge feed must be more than zero"));
     }
     if let Some(slow_down) = &settings.slow_down {
-        positive("the load limit", slow_down.max_load)?;
+        for (tool, &limit) in &slow_down.max_load {
+            positive(&format!("the load limit of T{tool}"), limit)?;
+        }
         positive("the lowest feed", slow_down.min_feed)?;
     }
     Ok(())

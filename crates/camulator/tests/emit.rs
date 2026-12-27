@@ -2202,7 +2202,10 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
         clearance: 5.0,
         plunge_gap: 1.0,
         plunge_feed: 200.0,
-        slow_down: random.pick(&[None, Some(SlowDown { max_load: 100.0, min_feed: 30.0 })]),
+        slow_down: random.pick(&[false, true]).then(|| SlowDown {
+            max_load: (0..100).map(|tool| (tool, 100.0)).collect(),
+            min_feed: 30.0,
+        }),
     };
     plan(program, &segments, &analysis, machine, &stock, &settings)
         .unwrap_or_else(|e| panic!("{e}"))

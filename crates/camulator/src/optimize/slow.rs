@@ -1,6 +1,6 @@
 //! Slowing down for load, clarified_architecture.txt section 6.3.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::{editable, is_certain, Cursor, Edit, Planner, Replacement, SlowDown};
 use crate::analysis::Analysis;
@@ -21,7 +21,7 @@ pub(super) fn edits(
     slow_down: &SlowDown,
 ) -> Result<Vec<Edit>> {
     let segments = planner.segments;
-    let steps = steps(planner, analysis, slow_down.max_load);
+    let steps = steps(planner, analysis, &slow_down.max_load);
     let covered = covered(segments, air);
     let slowable = |i: usize| {
         steps[i] > 0 && !covered[i] && editable(planner.program, segments[i].line)
@@ -59,7 +59,7 @@ fn steps_for(load: f64, max_load: f64) -> u32 {
 
 /// Per segment: the most steps that it, or a feed segment that starts within the
 /// lead-in after its end, needs. 0 for a rapid.
-fn steps(planner: &Planner, analysis: &Analysis, max_load: f64) -> Vec<u32> {
+fn steps(planner: &Planner, analysis: &Analysis, max_load: &BTreeMap<u32, f64>) -> Vec<u32> {
     let segments = planner.segments;
     let lead_in = planner.settings.lead_in;
     let mut steps = vec![0; segments.len()];
@@ -80,7 +80,8 @@ fn steps(planner: &Planner, analysis: &Analysis, max_load: f64) -> Vec<u32> {
         while ahead.front().is_some_and(|&(start, _)| walked - start + SAME_DISTANCE >= lead_in) {
             ahead.pop_front();
         }
-        let own = steps_for(analysis.results[i].load, max_load);
+        let limit = max_load.get(&segment.tool);
+        let own = limit.map_or(0, |&limit| steps_for(analysis.results[i].load, limit));
         steps[i] = ahead.front().map_or(own, |&(_, most)| most.max(own));
         walked += segment.length;
         while ahead.back().is_some_and(|&(_, other)| other <= own) {

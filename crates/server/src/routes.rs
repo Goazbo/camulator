@@ -298,8 +298,10 @@ fn lines(server: &Server, head: &Head) -> Answer {
         let message = format!("\"{name}\" must be a load in mm3/min");
         value.filter(|v| !v.is_nan()).ok_or_else(|| Failure::new(400, message))
     };
+    let tool = head.query("tool").and_then(|v| v.parse::<u32>().ok());
+    let tool = tool.ok_or_else(|| Failure::new(400, "\"tool\" must be a tool number"))?;
     let (from, to) = (load("from")?, load("to")?);
-    ok(results::lines(&*simulation(server)?, from, to))
+    ok(results::lines(&*simulation(server)?, tool, from, to))
 }
 
 fn result_mesh(server: &Server, head: &Head) -> Answer {

@@ -1,6 +1,6 @@
 //! What must hold for a job that simulates.
 
-use camulator::analysis::{highest_load, Class};
+use camulator::analysis::{highest_loads, Class};
 use camulator::cut::cut;
 use camulator::job::{Job, Limits, Optimized, Simulation};
 use camulator::optimize::Replacement;
@@ -640,10 +640,21 @@ fn load(
     done: &Optimized,
     events: &mut Events,
 ) -> Result<(), String> {
-    let Some(slow) = job.optimize.slow_down else { return Ok(()) };
+    let Some(slow) = &job.optimize.slow_down else { return Ok(()) };
+    for edit in &done.plan.edits {
+        let limited = |s: &Segment| {
+            s.move_id == edit.from.move_id && slow.max_load.contains_key(&s.tool)
+        };
+        if matches!(edit.replacement, Replacement::Slow { .. })
+            && !before.segments.iter().any(limited)
+        {
+            return Err(format!("slowed a tool without a limit: {edit:?}"));
+        }
+    }
     let input = read(&job.gcode, job)?;
     for (segment, result) in before.segments.iter().zip(&before.analysis.results) {
-        if segment.rapid || result.class != Class::Cutting || result.load <= slow.max_load {
+        let Some(&max_load) = slow.max_load.get(&segment.tool) else { continue };
+        if segment.rapid || result.class != Class::Cutting || result.load <= max_load {
             continue;
         }
         let step = input[segment.line as usize].step;
@@ -677,7 +688,7 @@ fn load(
         // where an axis limits part of an arc, the two differ a little.
         let after = result.load * segment.minutes
             / (factor * step.minutes(&job.machine, segment.t0, segment.t1));
-        if after > slow.max_load * 1.02 {
+        if after > max_load * 1.02 {
             // The F that runs just this part as fast as it goes now: where
             // turning, not that of the line.
             let own = |to: f64| {
@@ -704,13 +715,18 @@ fn load(
                     segment.t0,
                     segment.t1,
                     result.load,
-                    slow.max_load
+                    max_load
                 ));
             }
         }
     }
-    let highest = highest_load(&done.simulation.analysis, &done.simulation.segments);
-    if highest > 1.5 * slow.max_load && highest > highest_load(&before.analysis, &before.segments) * 1.2 {
+    let now = highest_loads(&done.simulation.analysis, &done.simulation.segments);
+    let was = highest_loads(&before.analysis, &before.segments);
+    let grew = |(tool, &limit): (&u32, &f64)| {
+        let was = was.get(tool).copied().unwrap_or(0.0);
+        now.get(tool).is_some_and(|&now| now > 1.5 * limit && now > 1.2 * was)
+    };
+    if slow.max_load.iter().any(grew) {
         events.add("highest load grew by re-splitting".into());
     }
     Ok(())

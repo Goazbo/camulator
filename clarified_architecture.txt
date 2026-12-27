@@ -209,10 +209,13 @@ Acceleration is ignored. There is one value per segment, so the segment length
 the user sets is also the resolution of the load. Input moves shorter than a
 voxel give noisy values, which is accepted for now.
 
-The histogram is weighted by time. Its bins are of equal width, from 0 to the
-highest load, which is in the last bin. Without any cutting there are no bins.
-Selecting a part of it lists the gcode lines responsible: only lines with
-cutting feed segments. A segment of zero minutes has load 0.
+Loads of different tools are never mixed, as each cutter takes its own load:
+histogram, highest load, load limit and view colors are per tool number.
+
+There is a histogram for each tool that cuts. It is weighted by time. Its bins
+are of equal width, from 0 to the highest load of the tool, which is in the last
+bin. Selecting a part of it lists the gcode lines responsible: only lines where
+that tool has cutting feed segments. A segment of zero minutes has load 0.
 
 
 4. MACHINE, FEED AND ZERO
@@ -506,14 +509,16 @@ part and the table are at the same angle.
 
 6.3 Slowing down for load
 
-Off unless the user sets a load limit and a lowest feed. It lowers the F of feed
-moves whose load is above the limit, just enough to bring them to it. It makes
-nothing faster, and it changes no path, so the finished part is the same.
+Off unless the user sets a load limit for a tool, and a lowest feed, which is one
+for all tools. It lowers the F of feed moves whose load is above the limit of
+their tool, just enough to bring them to it. A tool without a limit is not slowed
+for its own load. It makes nothing faster, and it changes no path, so the
+finished part is the same.
 
   - Only segments outside the edits of 6.2 are looked at, on lines that may be
     edited, in moves that change only certain axes (as for G0 in place).
   - The wanted speed of a segment is limit / load, at most 1, as a share of its
-    speed now.
+    speed now. The limit is that of the segment's tool.
   - The tool must have slowed down when it gets there: the speed of a feed
     segment is the lowest that it, or any segment that starts within the lead-in
     length after its end, wants. Rapids and barriers end this look ahead. This
@@ -532,7 +537,7 @@ nothing faster, and it changes no path, so the finished part is the same.
 
 A load can stay above the limit: at the lowest feed, on a line that also has
 another command, or where a position is not certain. The report gives the
-highest load before and after. One limit counts for all tools.
+highest load of each tool before and after.
 
 A line with any such edit is Slowed for the view.
 
@@ -665,6 +670,11 @@ and opens a webview on it.
 Screens: setup (gcode, stock, zero, voxel size, machine), tool library and
 tool number mapping, 3D view with playback, load histogram linked to lines,
 optimize settings, before/after comparison, save.
+
+The histogram shows one tool at a time, chosen with buttons when several cut.
+The load limit set under it is that of the chosen tool, and the buttons mark the
+tools with a limit. The view colors each segment by its load relative to the
+highest load of its own tool.
 
 
 9. OPEN POINTS

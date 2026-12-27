@@ -23,7 +23,8 @@ errors, to catch typing mistakes.
              "optimize": {"min_air_run","lead_in","clearance","plunge_gap",
                           "plunge_feed": mm/min,
                           "slow_down": null
-                                     | {"max_load": mm3/min, "min_feed"}}}
+                                     | {"max_load": {"<T number>": mm3/min},
+                                        "min_feed"}}}
 
     Stock frame: X along the length from 0. For both shapes Y0 Z0 is the
     center of the cross-section, and the cylinder's axis is along X.
@@ -36,9 +37,11 @@ errors, to catch typing mistakes.
     pass. A program may have at most 10 million segments.
     clearance is above the stock. plunge_gap: how far above the end of the way
     down G0 ends and plunge_feed begins. lead_in: how far before material a G0
-    along the path ends. All three are at least 0.5 mm. slow_down lowers the F of feed moves with
-    a load above max_load, but not below min_feed (mm/min, or degrees/min when
-    only A moves). It may be left out: null.
+    along the path ends. All three are at least 0.5 mm. slow_down lowers the F of
+    feed moves with a load above the max_load of their tool, but not below
+    min_feed (mm/min, or degrees/min when only A moves). A tool without an entry
+    is not slowed for its load; an entry for a tool that the program does not
+    use does nothing. slow_down may be left out: null.
 
   Tool      {"id","name","shape": {"Flat": {"diameter"}}
                         | {"Ball": {"diameter"}}
@@ -188,14 +191,17 @@ Results of the simulation: 409 while there is none.
            "rapid_cuts": [line],  lines whose G0 cuts, ascending
            "warnings": [{"line": number | null, "message"}]}
   GET /api/result/histogram
-      200 {"bins": [{"from","to","minutes"}]}, 50 of them, empty if nothing
-      cuts.
+      200 {"tools": [{"tool": T, "bins": [{"from","to","minutes"}]}]}
+      One for each tool that cuts, ascending T; [] if nothing cuts. 50 bins
+      each, the last ending at the highest load of that tool.
   GET /api/result/segments
       200 {"line": [line], "load": [mm3/min],
-           "class": ["Cutting" | "Contact" | "Air"], "rapid": [bool]}
-      Four arrays of "segments" elements; element i is segment id i + 1.
-  GET /api/result/lines?from=LOAD&to=LOAD
-      Both required. 200 {"lines": [{"line","load"}]}, highest first.
+           "class": ["Cutting" | "Contact" | "Air"], "rapid": [bool],
+           "tool": [T]}
+      Five arrays of "segments" elements; element i is segment id i + 1.
+  GET /api/result/lines?tool=T&from=LOAD&to=LOAD
+      All required. 200 {"lines": [{"line","load"}]}: where that tool has a load
+      in the range, highest first.
 
 
 Binary results: application/octet-stream, little endian, every array aligned
@@ -221,8 +227,9 @@ Optimized result: 409 while there is none.
                       "deep_differences", "largest_cluster",
                       "new_rapid_cuts": [line of the new program],
                       "minutes_before", "minutes_after",
-                      "highest_load_before", "highest_load_after"},
+                      "highest_loads_before", "highest_loads_after"},
            "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted" | "Slowed"]}
+      highest_loads_*: {"<T number>": mm3/min}, one for each tool that cuts.
       fates: one per original line.
   GET /api/optimized/gcode?override=true|false
       200 text/plain; charset=utf-8, the file byte for byte, with
@@ -258,11 +265,12 @@ stands directly before its unit: "total 0.35 min". Minutes have two decimals.
 
 analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
            The lines whose G0 cuts material, if any. --histogram: 10 rows
-           "FROM to TO mm3/min: MINUTES min", none without cutting.
+           "T1 FROM to TO mm3/min: MINUTES min" for each tool that cuts.
 optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.
-           With slow_down also "slow edits: N", and "highest load before X
-           mm3/min", "highest load after X mm3/min", one decimal.
+           With slow_down also "slow edits: N", and for each tool that cuts
+           "highest load of T1 before X mm3/min",
+           "highest load of T1 after X mm3/min", one decimal.
            A reminder that chuck and clamps are not checked. Original G0 moves
            that cut are warnings.
 

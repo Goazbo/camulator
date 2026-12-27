@@ -153,13 +153,14 @@ impl Tally {
     }
 }
 
-/// Cutting segments only, weighted by time.
-pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<Bin> {
-    let cutting: Vec<_> = cutting_feeds(analysis, segments).collect();
+/// The cutting of `tool` only, weighted by time. Loads of different tools are
+/// never mixed: each cutter has its own limits.
+pub fn histogram(analysis: &Analysis, segments: &[Segment], tool: u32, bins: usize) -> Vec<Bin> {
+    let cutting: Vec<_> = cutting_of(analysis, segments, tool).collect();
     if cutting.is_empty() || bins == 0 {
         return Vec::new();
     }
-    let highest = highest_load(analysis, segments);
+    let highest = cutting.iter().map(|&(load, _)| load).fold(0.0, f64::max);
     // The last edge is exactly the highest load, whatever the division gives.
     let edge = |i: usize| if i == bins { highest } else { highest * i as f64 / bins as f64 };
     let mut histogram: Vec<Bin> =
@@ -171,15 +172,27 @@ pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<
     histogram
 }
 
-/// Of the feed segments, 0 if none cuts.
-pub fn highest_load(analysis: &Analysis, segments: &[Segment]) -> f64 {
-    cutting_feeds(analysis, segments).map(|(load, _)| load).fold(0.0, f64::max)
-}
-
-/// Lines with load in the range, highest first.
-pub fn lines_in_range(analysis: &Analysis, segments: &[Segment], from: f64, to: f64) -> Vec<(LineId, f64)> {
+/// Tool number to the highest load of its feed segments. Tools that do not cut
+/// at a feed have no entry.
+pub fn highest_loads(analysis: &Analysis, segments: &[Segment]) -> BTreeMap<u32, f64> {
     let mut highest = BTreeMap::new();
     for (load, segment) in cutting_feeds(analysis, segments) {
+        let of_tool = highest.entry(segment.tool).or_insert(load);
+        *of_tool = f64::max(*of_tool, load);
+    }
+    highest
+}
+
+/// Lines where `tool` has a load in the range, highest first.
+pub fn lines_in_range(
+    analysis: &Analysis,
+    segments: &[Segment],
+    tool: u32,
+    from: f64,
+    to: f64,
+) -> Vec<(LineId, f64)> {
+    let mut highest = BTreeMap::new();
+    for (load, segment) in cutting_of(analysis, segments, tool) {
         if load >= from && load <= to {
             let of_line = highest.entry(segment.line).or_insert(load);
             *of_line = f64::max(*of_line, load);
@@ -224,6 +237,15 @@ fn cutting_feeds<'a>(
         .zip(segments)
         .filter(|(result, segment)| result.class == Class::Cutting && !segment.rapid)
         .map(|(result, segment)| (result.load, segment))
+}
+
+/// Those of `cutting_feeds` that `tool` makes.
+fn cutting_of<'a>(
+    analysis: &'a Analysis,
+    segments: &'a [Segment],
+    tool: u32,
+) -> impl Iterator<Item = (f64, &'a Segment)> {
+    cutting_feeds(analysis, segments).filter(move |(_, segment)| segment.tool == tool)
 }
 
 /// Adds to `owned`, indexed by id - 1, the voxels of the layers that each

@@ -1,6 +1,6 @@
 //! The bodies the results are answered with.
 
-use camulator::analysis::{highest_load, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
+use camulator::analysis::{highest_loads, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
 use camulator::job::{Optimized, Simulation};
 use camulator::mesh::Mesh;
 use camulator::optimize::{line_fates, LineFate};
@@ -28,12 +28,19 @@ pub(crate) fn summary(s: &Simulation) -> Value {
     })
 }
 
+/// One histogram for each tool that cuts.
 pub(crate) fn histogram(s: &Simulation) -> Value {
-    let bins: Vec<Value> = bins_of(&s.analysis, &s.segments, HISTOGRAM_BINS)
-        .iter()
-        .map(|b| json!({"from": b.from, "to": b.to, "minutes": b.minutes}))
+    let tools: Vec<Value> = highest_loads(&s.analysis, &s.segments)
+        .into_keys()
+        .map(|tool| {
+            let bins: Vec<Value> = bins_of(&s.analysis, &s.segments, tool, HISTOGRAM_BINS)
+                .iter()
+                .map(|b| json!({"from": b.from, "to": b.to, "minutes": b.minutes}))
+                .collect();
+            json!({"tool": tool, "bins": bins})
+        })
         .collect();
-    json!({ "bins": bins })
+    json!({ "tools": tools })
 }
 
 /// One array for each property, all as long as there are segments.
@@ -49,12 +56,13 @@ pub(crate) fn segments(s: &Simulation) -> Value {
         "load": results.iter().map(|r| r.load).collect::<Vec<_>>(),
         "class": results.iter().map(|r| class(r.class)).collect::<Vec<_>>(),
         "rapid": s.segments.iter().map(|s| s.rapid).collect::<Vec<_>>(),
+        "tool": s.segments.iter().map(|s| s.tool).collect::<Vec<_>>(),
     })
 }
 
-/// The lines with a load between `from` and `to`.
-pub(crate) fn lines(s: &Simulation, from: f64, to: f64) -> Value {
-    let lines: Vec<Value> = lines_in_range(&s.analysis, &s.segments, from, to)
+/// The lines where `tool` has a load between `from` and `to`.
+pub(crate) fn lines(s: &Simulation, tool: u32, from: f64, to: f64) -> Value {
+    let lines: Vec<Value> = lines_in_range(&s.analysis, &s.segments, tool, from, to)
         .iter()
         .map(|&(line, load)| json!({"line": line, "load": load}))
         .collect();
@@ -97,8 +105,8 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
         "new_rapid_cuts": r.new_rapid_cuts,
         "minutes_before": r.minutes_before,
         "minutes_after": r.minutes_after,
-        "highest_load_before": highest_load(&before.analysis, &before.segments),
-        "highest_load_after": highest_load(&after.simulation.analysis, &after.simulation.segments),
+        "highest_loads_before": highest_loads(&before.analysis, &before.segments),
+        "highest_loads_after": highest_loads(&after.simulation.analysis, &after.simulation.segments),
     });
     json!({"report": report, "fates": fates})
 }

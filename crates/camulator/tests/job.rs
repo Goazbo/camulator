@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use camulator::analysis::{highest_load, Analysis, Class, Settings};
+use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::parse;
 use camulator::geom::Axes;
@@ -194,7 +194,10 @@ fn unusual_job() -> Job {
             clearance: 3.5,
             plunge_gap: 0.75,
             plunge_feed: 123.0,
-            slow_down: Some(SlowDown { max_load: 1234.5, min_feed: 67.0 }),
+            slow_down: Some(SlowDown {
+                max_load: BTreeMap::from([(0, 1234.5), (12, 0.1)]),
+                min_feed: 67.0,
+            }),
         },
     }
 }
@@ -309,10 +312,10 @@ fn a_high_load_is_slowed_down_to_the_limit_and_the_part_is_the_same() {
     let mut job = job(DEEPER);
     let highest = {
         let before = simulate(&job);
-        highest_load(&before.analysis, &before.segments)
+        highest_loads(&before.analysis, &before.segments)[&1]
     };
     let limit = 0.6 * highest;
-    job.optimize.slow_down = Some(SlowDown { max_load: limit, min_feed: 1.0 });
+    job.optimize.slow_down = Some(SlowDown { max_load: BTreeMap::from([(1, limit)]), min_feed: 1.0 });
     let (before, optimized) = optimize(&job);
     assert_passed(&optimized);
     assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
@@ -320,7 +323,7 @@ fn a_high_load_is_slowed_down_to_the_limit_and_the_part_is_the_same() {
     assert!(optimized.plan.edits.iter().any(slowed), "{:?}", optimized.plan);
     assert!(line_fates(&before.program, &optimized.plan).contains(&LineFate::Slowed));
     let after = &optimized.simulation;
-    let now = highest_load(&after.analysis, &after.segments);
+    let now = highest_loads(&after.analysis, &after.segments)[&1];
     // Splitting a move moves the ends of its segments, and with them which
     // segment a voxel is counted for.
     assert!(now <= 1.05 * limit, "{now} over {limit}, from {highest}");

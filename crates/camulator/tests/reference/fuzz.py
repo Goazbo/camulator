@@ -528,6 +528,13 @@ def generate(seed, base_machine):
     return job, job_text(refjob), notes
 
 
+def slow_down(r, tools):
+    """Limits for some of the tools, and now and then one that is not there."""
+    return {"max_load": {str(n): r.choice((3.0, 30.0, 200.0, 1000.0))
+                         for n in [*tools, 99] if r.random() < 0.6},
+            "min_feed": r.choice((10.0, 60.0, 200.0))}
+
+
 def make_job(r, refjob, gcode, machine, voxel):
     """With random optimize settings."""
     job = e2e.camulator_job(refjob, gcode, machine, voxel)
@@ -540,8 +547,7 @@ def make_job(r, refjob, gcode, machine, voxel):
         "clearance": r.choice((0.5, 1.0, 2.0, 5.0)),
         "plunge_gap": r.choice((0.5, 0.7, 1.0, 3.0)),
         "plunge_feed": r.choice((50.0, 150.0, 600.0)),
-        "slow_down": {"max_load": r.choice((3.0, 30.0, 200.0, 1000.0)),
-                      "min_feed": r.choice((10.0, 60.0, 200.0))} if r.random() < 0.34 else None}
+        "slow_down": slow_down(r, refjob["tools"]) if r.random() < 0.34 else None}
     return job
 
 

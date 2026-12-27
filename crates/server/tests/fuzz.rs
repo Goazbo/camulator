@@ -29,7 +29,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
-use camulator::analysis::{rapid_cut_lines, totals};
+use camulator::analysis::{highest_loads, histogram, lines_in_range, rapid_cut_lines, totals};
 use camulator::gcode::parse;
 use camulator::job::{estimate_bytes, Job, Optimized, Simulation};
 use camulator::mesh;
@@ -290,7 +290,8 @@ fn job(gcode: &str, voxel: f64) -> Value {
         "stock": {"shape": {"Box": {"x": 12.0, "y": 8.0, "z": 4.0}},
                   "z_zero": "Surface", "xy_zero": [0.0, 0.0]},
         "machine": machine(),
-        "tools": {"1": {"id": "1", "name": "flat", "shape": {"Flat": {"diameter": 3.0}}}},
+        "tools": {"1": {"id": "1", "name": "flat", "shape": {"Flat": {"diameter": 3.0}}},
+                  "2": {"id": "2", "name": "ball", "shape": {"Ball": {"diameter": 2.0}}}},
         "start": [0.0, 0.0, 10.0, 0.0],
         "voxel": voxel, "granularity": 1.0,
         "analysis": {"air_margin": voxel, "workers": 2},
@@ -306,7 +307,8 @@ fn gcode(random: &mut Random) -> String {
         let x = random.below(21) as i32 - 4;
         let y = random.below(9) as i32 - 4;
         let z = random.pick(&["5", "1", "-0.5", "-1", "-2"]);
-        match random.below(6) {
+        match random.below(7) {
+            6 => text.push_str(&format!("T{} M6\n", 1 + random.below(2))),
             0 => text.push_str(&format!("G0 Z{z}\n")),
             1 => text.push_str(&format!("G0 X{x} Y{y}\n")),
             2 => text.push_str(&format!("G1 A{}\n", x * 90)),
@@ -324,7 +326,11 @@ fn random_job(random: &mut Random) -> Value {
     let mut job = job(&gcode(random), 0.5);
     job["optimize"]["min_air_run"] = json!(random.pick(&[0.0, 1.0, 5.0]));
     if random.chance(4) {
-        job["optimize"]["slow_down"] = json!({"max_load": 20.0, "min_feed": 50.0});
+        // For one tool, both, or one that the job does not have.
+        let limits = random.pick(&[&["1"] as &[&str], &["2"], &["1", "2"], &["9"]]);
+        let max_load: serde_json::Map<String, Value> =
+            limits.iter().map(|&tool| (tool.to_string(), json!(20.0))).collect();
+        job["optimize"]["slow_down"] = json!({"max_load": max_load, "min_feed": 50.0});
     }
     job
 }
@@ -369,13 +375,15 @@ impl Case<'_> {
         let segments = self.expect("GET", "/api/result/segments", b"", &[200])?.json()?;
         let lines: Vec<u32> = s.segments.iter().map(|s| s.line).collect();
         let loads = segments["load"].as_array().ok_or("results: no loads")?;
+        let tools: Vec<u32> = s.segments.iter().map(|s| s.tool).collect();
         let same = segments["line"] == json!(lines)
+            && segments["tool"] == json!(tools)
             && loads.len() == s.segments.len()
             && loads.iter().zip(&s.analysis.results).all(|(a, b)| close(a, b.load));
         if !same {
             return fail("results: segments are not the job's".to_string());
         }
-        self.expect("GET", "/api/result/histogram", b"", &[200])?.json()?;
+        self.check_loads(s)?;
         let at = self.random.pick(&[0, 1, 2, 17, u32::MAX]);
         let step = self.random.pick(&[0, 1, 2, 5, 1000, usize::MAX]);
         let body = self.expect("GET", &format!("/api/result/mesh?at={at}&step={step}"), b"", &[200])?.body;
@@ -393,9 +401,54 @@ impl Case<'_> {
         Ok(())
     }
 
-    fn check_optimized(&mut self, o: &Optimized) -> Check {
+    /// The histogram and the lines of each tool.
+    fn check_loads(&mut self, s: &Simulation) -> Check {
+        let reply = self.expect("GET", "/api/result/histogram", b"", &[200])?.json()?;
+        let highest = highest_loads(&s.analysis, &s.segments);
+        let tools = reply["tools"].as_array().ok_or("results: no tools")?;
+        if tools.len() != highest.len() {
+            return fail(format!("results: histograms of {} tools, not {highest:?}", tools.len()));
+        }
+        for (found, (&tool, &to)) in tools.iter().zip(&highest) {
+            let bins = histogram(&s.analysis, &s.segments, tool, 50);
+            let same = found["tool"] == json!(tool)
+                && found["bins"].as_array().is_some_and(|b| {
+                    b.len() == bins.len()
+                        && b.iter().zip(&bins).all(|(a, b)| {
+                            close(&a["to"], b.to) && close(&a["minutes"], b.minutes)
+                        })
+                });
+            if !same {
+                return fail(format!("results: histogram of T{tool} is not the job's: {found}"));
+            }
+            let path = format!("/api/result/lines?tool={tool}&from=0&to={to}");
+            let reply = self.expect("GET", &path, b"", &[200])?.json()?;
+            let lines = lines_in_range(&s.analysis, &s.segments, tool, 0.0, to);
+            let lines: Vec<u32> = lines.iter().map(|&(line, _)| line).collect();
+            let found: Option<Vec<u64>> = reply["lines"]
+                .as_array()
+                .map(|l| l.iter().filter_map(|l| l["line"].as_u64()).collect());
+            if found != Some(lines.iter().map(|&line| u64::from(line)).collect()) {
+                return fail(format!("results: lines of T{tool} are not the job's: {reply}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn check_optimized(&mut self, before: &Simulation, o: &Optimized) -> Check {
         let body = self.expect("GET", "/api/optimized", b"", &[200])?.json()?;
-        if body["report"]["passed"] != json!(o.report.passed) {
+        let loads = [("highest_loads_before", before), ("highest_loads_after", &o.simulation)];
+        let wrong = loads.into_iter().any(|(key, s)| {
+            let want = highest_loads(&s.analysis, &s.segments);
+            let found = body["report"][key].as_object();
+            !found.is_some_and(|found| {
+                found.len() == want.len()
+                    && want.iter().all(|(tool, &load)| {
+                        found.get(&tool.to_string()).is_some_and(|v| close(v, load))
+                    })
+            })
+        });
+        if wrong || body["report"]["passed"] != json!(o.report.passed) {
             return fail(format!("optimized: report {body}"));
         }
         let allowed: &[u16] = if o.report.passed { &[200] } else { &[409] };
@@ -562,7 +615,7 @@ fn sequence(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
                     case.check_simulation(want.simulation.as_ref().map_err(Clone::clone)?)?;
                 }
                 None => {
-                    let path = case.random.pick(&["", "/histogram", "/segments", "/mesh", "/lines?from=0&to=9"]);
+                    let path = case.random.pick(&["", "/histogram", "/segments", "/mesh", "/lines?tool=1&from=0&to=9"]);
                     case.expect("GET", &format!("/api/result{path}"), b"", &[409])?;
                 }
             },
@@ -570,7 +623,8 @@ fn sequence(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
                 Some(job) => {
                     let want = expected(cache, job)?;
                     if let Some(Ok(optimized)) = &want.optimized {
-                        case.check_optimized(optimized)?;
+                        let before = want.simulation.as_ref().map_err(Clone::clone)?;
+                        case.check_optimized(before, optimized)?;
                     }
                 }
                 None => {
@@ -633,7 +687,9 @@ fn odd_query(case: &mut Case, simulated: bool, optimized: bool) -> Check {
         }
         1 => {
             let load = |t: &str| t.parse::<f64>().is_ok_and(|v| !v.is_nan());
-            (format!("/api/result/lines?from={a}&to={b}"), status(load(a) && load(b), simulated))
+            let tool = case.random.pick(&NUMBERS);
+            let good = tool.parse::<u32>().is_ok() && load(a) && load(b);
+            (format!("/api/result/lines?tool={tool}&from={a}&to={b}"), status(good, simulated))
         }
         _ => {
             let word = case.random.pick(&["true", "false", "yes", "", "TRUE"]);
@@ -1129,7 +1185,10 @@ fn good_job(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
         return fail(format!("run: the good job failed: {message}"));
     }
     match &want.optimized {
-        Some(Ok(optimized)) => case.check_optimized(optimized),
+        Some(Ok(optimized)) => {
+            let before = want.simulation.as_ref().map_err(Clone::clone)?;
+            case.check_optimized(before, optimized)
+        }
         _ => fail("script: the good job does not optimize".to_string()),
     }
 }

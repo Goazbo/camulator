@@ -100,7 +100,7 @@
         <b>Load when it was cut</b>
         <i id="ramp"></i>
         <div class="axis"><span>0</span><span id="middleLoad"></span><span id="maxLoad"></span></div>
-        <span class="note">mm³/min, red is the highest of this program</span>
+        <span id="scaleNote" class="note"></span>
       </div>
       <div id="swatches"></div>
     </div>
@@ -120,6 +120,8 @@
     <div id="summary"></div>
     <div id="histogramBox" hidden>
       <h2>Load, by time</h2>
+      <div id="toolRow" role="group" aria-label="Tool of the histogram" hidden></div>
+      <p id="toolName" class="note"></p>
       <div id="plot"><div id="histogram"></div><i id="limitLine" hidden></i></div>
       <fieldset id="slow">
         <input id="slowRange" type="range" min="0" aria-label="Load limit on the histogram (mm³/min)" hidden>

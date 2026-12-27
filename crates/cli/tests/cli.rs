@@ -92,6 +92,21 @@ fn job(gcode: &str) -> Job {
     }
 }
 
+fn limit(tool: u32, max_load: f64) -> SlowDown {
+    SlowDown { max_load: BTreeMap::from([(tool, max_load)]), min_feed: 1.0 }
+}
+
+/// The slot at F60 with T1, and a shallower one beside it at F10 with T2, which
+/// is the same cutter.
+const TWO_TOOLS: &str = "T1 M6\nG0 X-3 Y2 Z5\nG0 Z-1\nG1 X23 F60\nG0 Z5\n\
+    T2 M6\nG0 X-3 Y-2.5 Z5\nG0 Z-0.5\nG1 X23 F10\nG0 Z5\n";
+
+fn two_tools() -> Job {
+    let mut two = job(TWO_TOOLS);
+    two.tools.insert(2, two.tools[&1].clone());
+    two
+}
+
 /// The program runs in the directory, so that file names can be given without
 /// it.
 impl TempDir {
@@ -225,11 +240,12 @@ impl Run {
         found[0]
     }
 
-    /// (from, to, minutes) of the histogram rows.
-    fn rows(&self) -> Vec<(f64, f64, f64)> {
+    /// (from, to, minutes) of the histogram rows of a tool.
+    fn rows(&self, tool: u32) -> Vec<(f64, f64, f64)> {
         self.stdout
             .lines()
             .filter(|line| line.contains("mm3/min") && value_before(line, "min").is_some())
+            .filter(|line| has_word(line, &format!("T{tool}")))
             .map(|line| match numbers(line)[..] {
                 [from, to, minutes] => (from, to, minutes),
                 _ => panic!("not a histogram row: {line}"),
@@ -323,7 +339,7 @@ fn analyze_prints_the_times_and_the_volume() {
     // 20 x 4 x 1. No voxel center is on the slot's boundary.
     assert!((run.value("removed", "mm3") - 80.0).abs() < 0.5, "{}", run.stdout);
     assert!(run.rapid_cut_lines().is_empty(), "{}", run.stdout);
-    assert!(run.rows().is_empty(), "a histogram was not asked for: {}", run.stdout);
+    assert!(run.rows(1).is_empty(), "a histogram was not asked for: {}", run.stdout);
     // No warnings, and no progress when stderr is not a terminal.
     assert_eq!(run.stderr, "");
 }
@@ -346,7 +362,7 @@ fn analyze_adds_the_histogram() {
     let dir = setup(SLOT);
     let run = dir.run(&["analyze", "--histogram", "a.job"]).ok();
     run.assert_minutes("cutting", 21.0 / 60.0);
-    let rows = run.rows();
+    let rows = run.rows(1);
     assert_eq!(rows.len(), 10, "{}", run.stdout);
     // In steady cutting a 1 mm segment removes 4 mm3 in 1/60 min: 240, the
     // highest load. The segment that enters removes 20 voxels (150) and the
@@ -364,9 +380,22 @@ fn analyze_adds_the_histogram() {
 }
 
 #[test]
+fn each_tool_has_its_own_histogram_rows() {
+    let dir = TempDir::new();
+    dir.job("a.job", &two_tools());
+    let run = dir.run(&["analyze", "a.job", "--histogram"]).ok();
+    let [first, second] = [run.rows(1), run.rows(2)];
+    assert_eq!((first.len(), second.len()), (10, 10), "{}", run.stdout);
+    assert!(first[9].1 > 5.0 * second[9].1, "{}", run.stdout);
+    for rows in [first, second] {
+        assert!(rows[9].2 > 0.0, "{}", run.stdout);
+    }
+}
+
+#[test]
 fn a_histogram_without_cutting_has_no_rows() {
     let run = setup("T1 M6\nG0 X-15 Y0 Z5\n").run(&["analyze", "a.job", "--histogram"]).ok();
-    assert!(run.rows().is_empty(), "{}", run.stdout);
+    assert!(run.rows(1).is_empty(), "{}", run.stdout);
     run.assert_minutes("cutting", 0.0);
 }
 
@@ -489,7 +518,7 @@ fn optimize_writes_the_output_and_says_what_changed() {
 fn optimize_slows_high_loads_and_reports_them() {
     let dir = TempDir::new();
     let mut slowing = job(SLOT);
-    slowing.optimize.slow_down = Some(SlowDown { max_load: 150.0, min_feed: 1.0 });
+    slowing.optimize.slow_down = Some(limit(1, 150.0));
     dir.job("a.job", &slowing);
     let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
     // The slot is 4 wide and 1 deep at F60: about 240 mm3/min.
@@ -507,10 +536,40 @@ fn optimize_slows_high_loads_and_reports_them() {
 }
 
 #[test]
+fn a_limit_slows_only_its_tool_and_every_tool_is_reported() {
+    let dir = TempDir::new();
+    let mut slowing = two_tools();
+    slowing.optimize.slow_down = Some(limit(2, 10.0));
+    dir.job("a.job", &slowing);
+    let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
+    let load = |tool: &str, when: &str| {
+        let start = format!("highest load of {tool} {when} ");
+        let line = run.stdout.lines().find(|l| l.starts_with(&start));
+        let line = line.unwrap_or_else(|| panic!("no {start:?}: {}", run.stdout));
+        value_before(line, "mm3/min").expect(line)
+    };
+    assert_eq!(load("T1", "before"), load("T1", "after"), "{}", run.stdout);
+    assert!(load("T2", "after") <= 11.0 && load("T2", "before") > 19.0, "{}", run.stdout);
+    let out = String::from_utf8(dir.read("out.nc")).unwrap();
+    assert!(out.contains("Z-1\nG1 X23 F60\nG0 Z5\n"), "T1 was touched: {out}");
+    assert!(!out.contains("Z-0.5\nG1 X23 F10\n"), "T2 was not slowed: {out}");
+}
+
+#[test]
+fn a_bad_load_limit_is_an_error_that_names_the_tool() {
+    let dir = TempDir::new();
+    let mut slowing = job(SLOT);
+    slowing.optimize.slow_down = Some(limit(1, 0.0));
+    dir.job("a.job", &slowing);
+    let error = dir.run(&["optimize", "a.job", "-o", "out.nc"]).failed();
+    assert!(error.contains("T1"), "{error}");
+}
+
+#[test]
 fn a_load_limit_above_every_load_is_nothing_to_improve() {
     let dir = TempDir::new();
     let mut slowing = job(SLOT);
-    slowing.optimize.slow_down = Some(SlowDown { max_load: 1000.0, min_feed: 1.0 });
+    slowing.optimize.slow_down = Some(limit(1, 1000.0));
     dir.job("a.job", &slowing);
     let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
     assert!(run.stdout.to_lowercase().contains("nothing"), "{}", run.stdout);

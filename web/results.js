@@ -16,13 +16,16 @@ export function createResults(app) {
   let fates = [];
   let selected = null;  // line, counted from 0
   let marked = new Set();
-  let segments = null;  // the four arrays of /api/result/segments
+  let segments = null;  // the arrays of /api/result/segments
   let first = [];       // first[line], last[line]: its segment ids
   let last = [];
-  let maxLoad = 0;
+  let histograms = [];  // of each tool that cuts: {tool, bins}
+  let highest = {};     // tool: its highest load
+  let chosen;           // the tool of the histogram shown
+  let bins = [];        // of that histogram
+  let maxLoad = 0;      // its highest load
   let report = null;
-  let bins = [];        // of the histogram shown
-  let slowDown = null;  // of the job: {max_load, min_feed} or null
+  let slowDown = null;  // of the job: {max_load: {tool: load}, min_feed} or null
   let after = false;
   let lastOwner = 0;  // of the mesh shown, for the optimized stock
   let dragging = false;
@@ -100,7 +103,7 @@ export function createResults(app) {
     for (let i = 0; i < count; i++) {
       let color = CUT;
       if (byLoad) {
-        const t = Math.min(segments.load[i] / (maxLoad || 1), 1) * (RAMP.length - 1);
+        const t = Math.min(segments.load[i] / (highest[segments.tool[i]] || 1), 1) * (RAMP.length - 1);
         const k = Math.min(Math.floor(t), RAMP.length - 2);
         color = segments.rapid[i] ? RAPID_CUT : RAMP[k].map((c, j) => c + (RAMP[k + 1][j] - c) * (t - k));
       }
@@ -113,6 +116,12 @@ export function createResults(app) {
   function drawLegend(byLoad) {
     $("#legend").hidden = !segments;
     $("#loadScale").hidden = !byLoad;
+    // Several tools have no load in common, only shares of their own highest.
+    const several = histograms.length > 1;
+    const top = histograms[0]?.bins.at(-1).to ?? 0;
+    $("#middleLoad").textContent = several ? "50%" : fixed(top / 2, 0);
+    $("#maxLoad").textContent = several ? "100%" : fixed(top, 0);
+    $("#scaleNote").textContent = several ? "of the highest load of the same tool" : "mm³/min, red is the highest of this program";
     const swatches = [...(byLoad ? [[RAPID_CUT, "Cut by G0"]] : [[CUT, "Cut"]]), [WOOD, "Untouched stock"]];
     $("#swatches").replaceChildren(...swatches.map(([color, text]) => {
       const box = el("i");
@@ -143,7 +152,8 @@ export function createResults(app) {
     const line = segments.line[i];
     select(line, true);
     highlight(segment, segment);
-    $("#pickInfo").textContent = `Segment ${segment}, line ${line + 1}: ${segments.rapid[i] ? "G0" : segments.class[i].toLowerCase()}, load ${fixed(segments.load[i], 0)} mm³/min`;
+    const kind = segments.rapid[i] ? "G0" : segments.class[i].toLowerCase();
+    $("#pickInfo").textContent = `Segment ${segment}, line ${line + 1}, T${segments.tool[i]}: ${kind}, load ${fixed(segments.load[i], 0)} mm³/min`;
   }
 
   // Gcode list: only the rows in sight are there.
@@ -244,15 +254,25 @@ export function createResults(app) {
     $("#summary").replaceChildren(...parts);
   }
 
-  function drawHistogram(newBins) {
-    bins = newBins;
-    $("#histogramBox").hidden = !bins.length;
+  function drawHistogram(tools) {
+    histograms = tools;
+    highest = Object.fromEntries(tools.map((t) => [t.tool, t.bins.at(-1).to]));
+    $("#histogramBox").hidden = !tools.length;
+    $("#toolRow").hidden = tools.length < 2;
+    $("#toolRow").replaceChildren(...tools.map(({ tool }) =>
+      el("button", { onclick: () => chooseTool(tool) }, `T${tool}`)));
+    chooseTool(tools.some((t) => t.tool === chosen) ? chosen : tools[0]?.tool);
+  }
+
+  function chooseTool(tool) {
+    chosen = tool;
+    bins = histograms.find((t) => t.tool === tool)?.bins ?? [];
+    maxLoad = highest[tool] ?? 0;
+    marked = new Set();
     $("#histLines").replaceChildren();
+    drawLines();
     const most = Math.max(...bins.map((b) => b.minutes));
-    maxLoad = bins.at(-1)?.to ?? 0;
     $("#highest").textContent = `${fixed(maxLoad, 0)} mm³/min`;
-    $("#middleLoad").textContent = fixed(maxLoad / 2, 0);
-    $("#maxLoad").textContent = fixed(maxLoad, 0);
     const bars = bins.map((bin) => {
       const text = `Load ${fixed(bin.from, 0)} to ${fixed(bin.to, 0)} mm³/min: ${fixed(bin.minutes, 3)} min`;
       const bar = el("button", { title: text, ariaLabel: text, ariaPressed: "false" }, el("i"));
@@ -262,17 +282,30 @@ export function createResults(app) {
       return bar;
     });
     $("#histogram").replaceChildren(...bars);
-    drawLimit();
+    // The limit's controls are this tool's, and setting them draws the limit.
+    app.toolChosen();
+  }
+
+  /// The names of the tools, and which have a limit.
+  function drawTools() {
+    histograms.forEach(({ tool }, i) => {
+      const button = $("#toolRow").children[i];
+      const limit = slowDown?.max_load[tool];
+      button.ariaPressed = String(tool === chosen);
+      button.classList.toggle("limited", limit !== undefined);
+      button.title = app.toolName(tool) + (limit === undefined ? "" : `, slowed above ${limit} mm³/min`);
+    });
+    $("#toolName").textContent = chosen === undefined ? "" : app.toolName(chosen);
   }
 
   /// The load limit on the histogram, and what it will cost. A bin counts as
   /// above it when its middle is.
   function drawLimit() {
-    const limit = slowDown?.max_load;
+    const limit = slowDown?.max_load[chosen];
     const range = $("#slowRange");
     const line = $("#limitLine");
-    range.hidden = $("#slowExpect").hidden = !slowDown;
-    line.hidden = !slowDown || !(limit <= maxLoad);
+    range.hidden = $("#slowExpect").hidden = limit === undefined;
+    line.hidden = !(limit <= maxLoad);
     line.style.left = `${(100 * limit) / maxLoad}%`;
     let above = 0;
     let longer = 0;
@@ -285,7 +318,7 @@ export function createResults(app) {
         longer += bin.minutes * (middle / limit - 1);
       }
     });
-    if (!slowDown) return;
+    if (limit === undefined) return;
     // About 100 to 1000 steps, of a round size.
     range.step = 10 ** Math.floor(Math.log10(maxLoad / 100 || 1));
     range.max = maxLoad;
@@ -293,12 +326,13 @@ export function createResults(app) {
     const expect = above
       ? `About ${fixed(above)} min of cutting is above the limit, and will take about ${fixed(longer)} min longer.`
       : "No cutting is above the limit.";
-    $("#slowExpect").textContent = `${expect} One limit counts for all tools.`;
+    $("#slowExpect").textContent = expect;
   }
 
   /// The setting of the job, which setup.js edits.
   function setSlowDown(value) {
     slowDown = value;
+    drawTools();
     drawLimit();
     drawReport();
   }
@@ -307,8 +341,9 @@ export function createResults(app) {
     const number = simulation;
     for (const other of $("#histogram").children) other.ariaPressed = String(other === bar);
     try {
-      const answer = await getJson(`/api/result/lines?from=${bin.from}&to=${bin.to}`);
-      if (number !== simulation) return;
+      const tool = chosen;
+      const answer = await getJson(`/api/result/lines?tool=${tool}&from=${bin.from}&to=${bin.to}`);
+      if (number !== simulation || tool !== chosen) return;
       marked = new Set(answer.lines.map((l) => l.line));
       const count = answer.lines.length;
       $("#histLines").replaceChildren(
@@ -327,9 +362,9 @@ export function createResults(app) {
     const saved = report.minutes_before - report.minutes_after;
     // Slowing down can make the program longer. Less than shows is no change.
     const change = saved < -0.005 ? ["Longer by", `${fixed(-saved)} min`] : ["Saved", `${fixed(Math.max(saved, 0))} min`];
-    const loads = !slowDown ? [] : [
-      ["Highest load before", `${fixed(report.highest_load_before, 0)} mm³/min`],
-      ["Highest load after", `${fixed(report.highest_load_after, 0)} mm³/min`]];
+    const limited = Object.keys(slowDown?.max_load ?? {}).filter((t) => t in report.highest_loads_before);
+    const loads = limited.flatMap((t) => [["before", report.highest_loads_before], ["after", report.highest_loads_after]]
+      .map(([when, highest]) => [`Highest load of T${t} ${when}`, `${fixed(highest[t] ?? 0, 0)} mm³/min`]));
     const parts = [
       el("h2", {}, "Optimization"),
       el("p", { className: report.passed ? "good" : "bad" }, report.passed ? "Verification passed." : "Verification FAILED. Do not run this file without checking it."),
@@ -368,7 +403,7 @@ export function createResults(app) {
     slider.max = result.segments + 1;
     slider.value = slider.max;
     drawSummary(result);
-    drawHistogram(histogram.bins);
+    drawHistogram(histogram.tools);
     sliderText();
     colors();
     mesh();
@@ -441,5 +476,5 @@ export function createResults(app) {
   $("#colorLoad").onchange = colors;
   $("#fit").onclick = () => view?.fit();
 
-  return { show, setGcode, select, setSlowDown, highestLoad: () => maxLoad, passed: () => report?.passed === true };
+  return { show, setGcode, select, setSlowDown, chosenTool: () => chosen, highestLoad: () => maxLoad, passed: () => report?.passed === true };
 }

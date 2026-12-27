@@ -11,6 +11,8 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
@@ -1139,11 +1141,16 @@ fn loaded(program: &Program, loads: &[&[f64]], machine: &Machine) -> (Vec<Segmen
     (segments, analysis)
 }
 
+/// The same limit for every tool that the programs here have.
+fn limits(max_load: f64) -> BTreeMap<u32, f64> {
+    (0..8).map(|tool| (tool, max_load)).collect()
+}
+
 /// Limit 100, and no lead-in unless a case sets one.
 fn slowing() -> OptimizeSettings {
     OptimizeSettings {
         lead_in: 0.0,
-        slow_down: Some(SlowDown { max_load: 100.0, min_feed: 1.0 }),
+        slow_down: Some(SlowDown { max_load: limits(100.0), min_feed: 1.0 }),
         ..settings()
     }
 }
@@ -1296,7 +1303,7 @@ fn f_is_not_lowered_below_the_lowest_feed_and_no_move_gets_faster() {
         [(100.0, Some(f(7))), (300.0, Some(300.0)), (599.0, Some(599.0)), (600.0, None), (700.0, None)]
     {
         let settings = OptimizeSettings {
-            slow_down: Some(SlowDown { max_load: 100.0, min_feed }),
+            slow_down: Some(SlowDown { max_load: limits(100.0), min_feed }),
             ..slowing()
         };
         let plan = slow_plan_on(&program(LINE), &[&[200.0; 10]], &machine(), &settings);
@@ -1312,7 +1319,7 @@ fn a_move_that_an_axis_limit_slows_gets_an_f_that_slows_it_further() {
     let program = program("G1 Z-10 F3000\n");
     let plan = |min_feed| {
         let settings = OptimizeSettings {
-            slow_down: Some(SlowDown { max_load: 100.0, min_feed }),
+            slow_down: Some(SlowDown { max_load: limits(100.0), min_feed }),
             ..slowing()
         };
         slow_plan_on(&program, &[&[105.0; 10]], &machine(), &settings)
@@ -1418,14 +1425,43 @@ fn a_load_limit_and_lowest_feed_of_zero_or_less_are_errors() {
             [("the load limit", bad, 50.0), ("the lowest feed", 100.0, bad)]
         {
             let settings = OptimizeSettings {
-                slow_down: Some(SlowDown { max_load, min_feed }),
+                slow_down: Some(SlowDown { max_load: limits(max_load), min_feed }),
                 ..settings()
             };
             let result = plan(&program, &segments, &analysis, &machine(), &stock(), &settings);
             let error = result.expect_err(name).message;
             assert!(error.starts_with(name), "{error}");
+            assert!(name == "the lowest feed" || error.contains("T0"), "{error}");
         }
     }
+}
+
+/// The plan of a move of T1 and one of T2, both heavy, with these limits.
+fn two_tool_plan(max_load: &[(u32, f64)]) -> Plan {
+    let program = program("T1 M6\nG1 X10 F600\nT2 M6\nG1 X20\n");
+    let settings = OptimizeSettings {
+        slow_down: Some(SlowDown { max_load: max_load.iter().copied().collect(), min_feed: 1.0 }),
+        ..slowing()
+    };
+    let (mut segments, analysis) = loaded(&program, &[&[105.0; 5], &[105.0; 5]], &machine());
+    for s in &mut segments {
+        s.tool = s.move_id + 1;
+    }
+    plan(&program, &segments, &analysis, &machine(), &stock(), &settings).unwrap()
+}
+
+#[test]
+fn each_tool_is_slowed_by_its_own_limit() {
+    let first = slow((0, 0.0), (0, 1.0), f(1));
+    let second = slow((1, 0.0), (1, 1.0), f(1));
+    assert_plan(two_tool_plan(&[(1, 100.0)]), &[first.clone()]);
+    assert_plan(two_tool_plan(&[(2, 100.0)]), &[second.clone()]);
+    assert_plan(two_tool_plan(&[(1, 100.0), (2, 100.0)]), &[first.clone(), second.clone()]);
+    // 105 x 0.9 is above 90.
+    assert_plan(two_tool_plan(&[(1, 100.0), (2, 90.0)]), &[first, slow((1, 0.0), (1, 1.0), f(2))]);
+    // A limit for a tool that is not used does nothing.
+    assert_plan(two_tool_plan(&[(3, 1.0)]), &[]);
+    assert_plan(two_tool_plan(&[]), &[]);
 }
 
 // ---------------------------------------------------------------- random analyses
@@ -1574,12 +1610,12 @@ fn plan_random_analyses(seeds: std::ops::Range<u64>, programs: usize) {
                     s.minutes = minutes * (s.t1 - s.t0);
                 }
                 let slow_down =
-                    SlowDown { max_load: [30.0, 99.0, 100.0][random.below(3)], min_feed: 50.0 };
+                    SlowDown { max_load: limits([30.0, 99.0, 100.0][random.below(3)]), min_feed: 50.0 };
                 let slowing = OptimizeSettings {
                     lead_in: [0.0, 1.0, 7.0][random.below(3)],
                     ..settings()
                 };
-                let slowed = OptimizeSettings { slow_down: Some(slow_down), ..slowing.clone() };
+                let slowed = OptimizeSettings { slow_down: Some(slow_down.clone()), ..slowing.clone() };
                 let plan_with = |settings: &OptimizeSettings| {
                     plan_fn(&program, &timed, &analysis, &machine, &stock(), settings)
                         .unwrap_or_else(|e| panic!("{e} for {text}"))

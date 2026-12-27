@@ -857,7 +857,7 @@ fn a_change_of_only_the_optimize_settings_keeps_the_simulation() {
 
     let mut other = job(AIR);
     other["optimize"]["lead_in"] = json!(2.0);
-    other["optimize"]["slow_down"] = json!({"max_load": 1000.0, "min_feed": 50.0});
+    other["optimize"]["slow_down"] = json!({"max_load": {"1": 1000.0}, "min_feed": 50.0});
     server.start("optimize");
     events.done("optimize");
     put_keeps(&server, &mut events, &other, true);
@@ -898,14 +898,16 @@ fn any_other_change_of_the_job_discards_the_simulation() {
 fn the_slow_down_settings_are_kept_and_a_wrong_one_is_refused() {
     let server = Server::new();
     let mut slow = job(SLOT);
-    slow["optimize"]["slow_down"] = json!({"max_load": 1234.5, "min_feed": 50.0});
+    slow["optimize"]["slow_down"] = json!({"max_load": {"1": 1234.5, "7": 5.0}, "min_feed": 50.0});
     server.set_job(&slow);
     assert_eq!(server.fetch("/api/job"), slow);
 
     for wrong in [
-        json!({"max_load": 1.0, "min_feed": 1.0, "max_feed": 1.0}),
-        json!({"max_load": 1.0}),
-        json!({"max_load": "high", "min_feed": 1.0}),
+        json!({"max_load": {}, "min_feed": 1.0, "max_feed": 1.0}),
+        json!({"max_load": {"1": 1.0}}),
+        json!({"max_load": {"1": "high"}, "min_feed": 1.0}),
+        json!({"max_load": {"T1": 1.0}, "min_feed": 1.0}),
+        json!({"max_load": 1.0, "min_feed": 1.0}),
         json!(1.0),
     ] {
         let mut bad = job(SLOT);
@@ -926,7 +928,7 @@ fn a_result_that_no_run_has_made_is_409() {
     let server = Server::new();
     server.set_job(&job(SLOT));
     let results = [
-        "/api/result", "/api/result/histogram", "/api/result/lines?from=0&to=1",
+        "/api/result", "/api/result/histogram", "/api/result/lines?tool=1&from=0&to=1",
         "/api/result/segments", "/api/result/mesh",
     ];
     let optimized = [
@@ -1071,7 +1073,11 @@ fn the_result_splits_the_time_and_the_histogram_weighs_it() {
     assert_eq!(result["warnings"], json!([]));
 
     let histogram = server.fetch("/api/result/histogram");
-    let bins = histogram["bins"].as_array().unwrap();
+    assert_keys(&histogram, &["tools"]);
+    assert_eq!(histogram["tools"].as_array().unwrap().len(), 1, "{histogram}");
+    assert_keys(&histogram["tools"][0], &["tool", "bins"]);
+    assert_eq!(histogram["tools"][0]["tool"], 1);
+    let bins = histogram["tools"][0]["bins"].as_array().unwrap();
     assert_eq!(bins.len(), 50);
     // The highest load is 4 mm3 in 1/600 min.
     for (i, bin) in bins.iter().enumerate() {
@@ -1090,7 +1096,7 @@ fn the_result_splits_the_time_and_the_histogram_weighs_it() {
     assert_keys(&warnings[0], &["line", "message"]);
     assert_eq!(warnings[0]["line"], 1);
     // Nothing cuts at a feed.
-    assert_eq!(server.fetch("/api/result/histogram"), json!({"bins": []}));
+    assert_eq!(server.fetch("/api/result/histogram"), json!({"tools": []}));
 }
 
 #[test]
@@ -1098,7 +1104,7 @@ fn every_segment_has_its_line_load_and_class() {
     let server = Server::new();
     server.simulate(&job(AIR));
     let segments = server.fetch("/api/result/segments");
-    assert_keys(&segments, &["line", "load", "class", "rapid"]);
+    assert_keys(&segments, &["line", "load", "class", "rapid", "tool"]);
     let runs = |parts: &[(Value, usize)]| -> Value {
         parts.iter().flat_map(|(value, count)| vec![value.clone(); *count]).collect()
     };
@@ -1106,6 +1112,7 @@ fn every_segment_has_its_line_load_and_class() {
     assert_eq!(segments["line"], runs(&line));
     let rapid = [(json!(true), 22), (json!(false), 38), (json!(true), 6)];
     assert_eq!(segments["rapid"], runs(&rapid));
+    assert_eq!(segments["tool"], runs(&[(json!(1), 66)]));
     // A G0 that cuts nothing is air.
     let [cutting, contact, air] = ["Cutting", "Contact", "Air"].map(|class| json!(class));
     let class = [(air.clone(), 34), (contact.clone(), 1), (cutting, 21), (contact, 4), (air, 6)];
@@ -1125,17 +1132,64 @@ fn every_segment_has_its_line_load_and_class() {
 fn lines_are_found_by_load() {
     let server = Server::new();
     server.simulate(&job(AIR));
-    let found = server.fetch("/api/result/lines?from=2000&to=3000");
+    let found = server.fetch("/api/result/lines?tool=1&from=2000&to=3000");
     assert_keys(&found, &["lines"]);
     let lines = found["lines"].as_array().unwrap();
     assert_eq!(lines.len(), 1, "{found}");
     assert_keys(&lines[0], &["line", "load"]);
     assert_eq!(lines[0]["line"], 4);
     close(&lines[0]["load"], 2400.0);
-    assert_eq!(server.fetch("/api/result/lines?from=2500&to=9000"), json!({"lines": []}));
-    for query in ["", "?from=0", "?to=1", "?from=a&to=1", "?from=NaN&to=1"] {
+    assert_eq!(server.fetch("/api/result/lines?tool=1&from=2500&to=9000"), json!({"lines": []}));
+    assert_eq!(server.fetch("/api/result/lines?tool=2&from=0&to=9000"), json!({"lines": []}));
+    for query in [
+        "", "?tool=1&from=0", "?tool=1&to=1", "?tool=1&from=a&to=1", "?tool=1&from=NaN&to=1",
+        "?from=0&to=1", "?tool=&from=0&to=1", "?tool=T1&from=0&to=1", "?tool=-1&from=0&to=1",
+    ] {
         server.get(&format!("/api/result/lines{query}")).error(400);
     }
+}
+
+#[test]
+fn loads_of_different_tools_are_apart() {
+    let server = Server::new();
+    // A slot with a flat 4 at F600, and a shallower one beside it with a flat 2
+    // at F100.
+    let mut two = job("T1 M6\nG0 X-3 Y2 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\n\
+        T2 M6\nG0 X-3 Y-2 Z5\nG0 Z-0.5\nG1 X23 F100\nG0 Z5\n");
+    two["tools"]["2"] = tool("flat2", 2.0);
+    two["optimize"]["slow_down"] = json!({"max_load": {"2": 50.0}, "min_feed": 1.0});
+    let mut events = server.optimize(&two);
+    let histogram = server.fetch("/api/result/histogram");
+    let tools = histogram["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 2, "{histogram}");
+    let highest: Vec<f64> = (0..2)
+        .map(|i| {
+            assert_eq!(tools[i]["tool"], i + 1);
+            let bins = tools[i]["bins"].as_array().unwrap();
+            assert_eq!(bins.len(), 50);
+            bins[49]["to"].as_f64().unwrap()
+        })
+        .collect();
+    assert!(highest[0] > 5.0 * highest[1], "{highest:?}");
+    for (tool, line) in [(1, 3), (2, 8)] {
+        let found = server.fetch(&format!("/api/result/lines?tool={tool}&from=0&to=100000"));
+        assert_eq!(found["lines"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found["lines"][0]["line"], line, "{found}");
+    }
+    let report = &server.fetch("/api/optimized")["report"];
+    for (i, key) in ["1", "2"].into_iter().enumerate() {
+        close(&report["highest_loads_before"][key], highest[i]);
+    }
+    close(&report["highest_loads_after"]["1"], highest[0]);
+    assert!(report["highest_loads_after"]["2"].as_f64().unwrap() < 0.7 * highest[1], "{report}");
+
+    // A bad limit fails the run and says whose it is.
+    two["optimize"]["slow_down"] = json!({"max_load": {"2": 0.0}, "min_feed": 1.0});
+    server.set_job(&two);
+    events.expect("state");
+    server.start("optimize");
+    let failure = events.failed("optimize");
+    assert!(failure["message"].as_str().unwrap().contains("T2"), "{failure}");
 }
 
 #[test]
@@ -1192,7 +1246,7 @@ fn optimize_removes_the_air_and_nothing_else() {
         report,
         &["passed", "surface_differences", "surface_voxels", "deep_differences",
           "largest_cluster", "new_rapid_cuts", "minutes_before", "minutes_after",
-          "highest_load_before", "highest_load_after"],
+          "highest_loads_before", "highest_loads_after"],
     );
     assert_eq!(report["passed"], true);
     assert_eq!(report["surface_differences"], 0);
@@ -1203,8 +1257,8 @@ fn optimize_removes_the_air_and_nothing_else() {
     close(&report["minutes_before"], 103.0 / 1200.0);
     close(&report["minutes_after"], 92.0 / 1200.0);
     // No cut changes, only air.
-    close(&report["highest_load_before"], 2400.0);
-    close(&report["highest_load_after"], 2400.0);
+    close(&report["highest_loads_before"]["1"], 2400.0);
+    close(&report["highest_loads_after"]["1"], 2400.0);
 
     let file = server.get("/api/optimized/gcode");
     assert_eq!(file.status, 200);

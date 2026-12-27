@@ -1,10 +1,10 @@
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use camulator::analysis::{
-    analyze, highest_load, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
+    analyze, highest_loads, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
     SegmentResult, Settings, Tally, Totals,
 };
 use camulator::geom::{LineId, SegmentId, Vec3};
@@ -408,7 +408,7 @@ fn total(bins: &[Bin]) -> f64 {
 #[test]
 fn histogram_is_weighted_by_time() {
     let (a, s) = four_loads();
-    let bins = histogram(&a, &s, 2);
+    let bins = histogram(&a, &s, 1, 2);
     assert_eq!(bins.len(), 2);
     // 1 + 4 and 2 + 8
     assert_close(bins[0].minutes, 5.0);
@@ -424,13 +424,13 @@ fn histogram_counts_only_cutting_feed_segments() {
         (3, Class::Cutting, 0.0, 8.0, true),
         (4, Class::Air, 0.0, 16.0, true),
     ]);
-    assert_close(total(&histogram(&a, &s, 4)), 1.0);
+    assert_close(total(&histogram(&a, &s, 1, 4)), 1.0);
 }
 
 #[test]
 fn histogram_bins_are_equal_contiguous_and_cover_the_range() {
     let (a, s) = four_loads();
-    let bins = histogram(&a, &s, 7);
+    let bins = histogram(&a, &s, 1, 7);
     assert_eq!(bins.len(), 7);
     assert_eq!(bins[0].from, 0.0);
     assert_close(bins[6].to, 100.0);
@@ -447,7 +447,7 @@ fn histogram_bins_are_equal_contiguous_and_cover_the_range() {
 #[test]
 fn histogram_puts_the_highest_load_in_the_last_bin() {
     let (a, s) = made(&[cutting(0, 1.0, 1.0), cutting(1, 100.0, 2.0)]);
-    let bins = histogram(&a, &s, 10);
+    let bins = histogram(&a, &s, 1, 10);
     assert_close(bins[9].minutes, 2.0);
 }
 
@@ -455,7 +455,7 @@ fn histogram_puts_the_highest_load_in_the_last_bin() {
 fn histogram_ends_at_the_highest_load_also_when_that_is_below_1() {
     // A light finishing pass removes less than 1 mm3 a minute.
     let (a, s) = made(&[cutting(0, 0.125, 1.0), cutting(1, 0.5, 2.0)]);
-    let bins = histogram(&a, &s, 2);
+    let bins = histogram(&a, &s, 1, 2);
     assert_eq!(bins[1].to, 0.5);
     assert_close(bins[0].minutes, 1.0);
     assert_close(bins[1].minutes, 2.0);
@@ -467,7 +467,7 @@ fn histogram_keeps_the_total_minutes() {
         (0..100).map(|i| cutting(i, 0.1 + 0.7 * f64::from(i), 0.001 * f64::from(i + 1))).collect();
     let (a, s) = made(&rows);
     for n in [1, 3, 17, 1000] {
-        let bins = histogram(&a, &s, n);
+        let bins = histogram(&a, &s, 1, n);
         assert_eq!(bins.len(), n);
         // 0.001 * (1 + 2 + ... + 100)
         assert_close(total(&bins), 5.05);
@@ -477,15 +477,15 @@ fn histogram_keeps_the_total_minutes() {
 #[test]
 fn histogram_without_any_cutting_is_empty() {
     let (a, s) = made(&[(0, Class::Air, 0.0, 1.0, false), (1, Class::Contact, 0.0, 1.0, false)]);
-    assert!(histogram(&a, &s, 4).is_empty());
+    assert!(histogram(&a, &s, 1, 4).is_empty());
     let (a, s) = made(&[]);
-    assert!(histogram(&a, &s, 4).is_empty());
+    assert!(histogram(&a, &s, 1, 4).is_empty());
 }
 
 #[test]
 fn histogram_of_equal_loads_has_them_all_in_the_last_bin() {
     let (a, s) = made(&[cutting(0, 40.0, 1.0), cutting(1, 40.0, 2.0)]);
-    let bins = histogram(&a, &s, 5);
+    let bins = histogram(&a, &s, 1, 5);
     let last = bins.last().expect("a bin");
     assert_close(last.minutes, 3.0);
     assert_close(total(&bins), 3.0);
@@ -498,24 +498,63 @@ fn histogram_of_equal_loads_has_them_all_in_the_last_bin() {
 #[test]
 fn histogram_with_0_bins_is_empty() {
     let (a, s) = four_loads();
-    assert!(histogram(&a, &s, 0).is_empty());
+    assert!(histogram(&a, &s, 1, 0).is_empty());
 }
 
 #[test]
-fn the_highest_load_is_that_of_the_cutting_feeds_or_0() {
+fn the_highest_loads_are_those_of_the_cutting_feeds() {
     let (a, s) = four_loads();
-    assert_eq!(highest_load(&a, &s), 100.0);
+    assert_eq!(highest_loads(&a, &s), BTreeMap::from([(1, 100.0)]));
     let (a, s) = made(&[(0, Class::Cutting, 50.0, 1.0, true), (1, Class::Air, 0.0, 1.0, false)]);
-    assert_eq!(highest_load(&a, &s), 0.0);
+    assert!(highest_loads(&a, &s).is_empty());
     let (a, s) = made(&[]);
-    assert_eq!(highest_load(&a, &s), 0.0);
+    assert!(highest_loads(&a, &s).is_empty());
+}
+
+/// Tool 1 cuts 10 and 20, tool 2 1000 and 4000. Line 2 has a segment of each,
+/// and tool 3 only moves through air.
+fn two_tools() -> (Analysis, Vec<Segment>) {
+    let (a, mut s) = made(&[
+        cutting(0, 10.0, 1.0),
+        cutting(2, 20.0, 2.0),
+        cutting(2, 1000.0, 4.0),
+        cutting(3, 4000.0, 8.0),
+        (4, Class::Air, 0.0, 16.0, false),
+    ]);
+    for (segment, tool) in s.iter_mut().zip([1, 1, 2, 2, 3]) {
+        segment.tool = tool;
+    }
+    (a, s)
+}
+
+#[test]
+fn each_tool_has_its_own_bins_and_scale() {
+    let (a, s) = two_tools();
+    assert_eq!(highest_loads(&a, &s), BTreeMap::from([(1, 20.0), (2, 4000.0)]));
+    for (tool, highest, minutes) in [(1, 20.0, [0.0, 3.0]), (2, 4000.0, [4.0, 8.0])] {
+        let bins = histogram(&a, &s, tool, 2);
+        assert_eq!(bins[1].to, highest, "T{tool}");
+        assert_close(bins[0].minutes, minutes[0]);
+        assert_close(bins[1].minutes, minutes[1]);
+    }
+    assert!(histogram(&a, &s, 3, 2).is_empty());
+    assert!(histogram(&a, &s, 9, 2).is_empty());
+}
+
+#[test]
+fn lines_in_range_are_those_of_one_tool() {
+    let (a, s) = two_tools();
+    assert_eq!(lines_in_range(&a, &s, 1, 0.0, 5000.0), [(2, 20.0), (0, 10.0)]);
+    assert_eq!(lines_in_range(&a, &s, 2, 0.0, 5000.0), [(3, 4000.0), (2, 1000.0)]);
+    assert!(lines_in_range(&a, &s, 1, 100.0, 5000.0).is_empty());
+    assert!(lines_in_range(&a, &s, 9, 0.0, 5000.0).is_empty());
 }
 
 #[test]
 fn lines_are_listed_highest_load_first() {
     let (a, s) = four_loads();
     assert_eq!(
-        lines_in_range(&a, &s, 0.0, 1000.0),
+        lines_in_range(&a, &s, 1, 0.0, 1000.0),
         [(3, 100.0), (1, 90.0), (2, 20.0), (0, 10.0)]
     );
 }
@@ -523,7 +562,7 @@ fn lines_are_listed_highest_load_first() {
 #[test]
 fn lines_in_range_includes_both_ends() {
     let (a, s) = four_loads();
-    assert_eq!(lines_in_range(&a, &s, 20.0, 90.0), [(1, 90.0), (2, 20.0)]);
+    assert_eq!(lines_in_range(&a, &s, 1, 20.0, 90.0), [(1, 90.0), (2, 20.0)]);
 }
 
 #[test]
@@ -534,7 +573,7 @@ fn a_line_is_listed_once_with_its_highest_load_inside_the_range() {
         cutting(5, 90.0, 1.0),
         cutting(6, 30.0, 1.0),
     ]);
-    assert_eq!(lines_in_range(&a, &s, 0.0, 60.0), [(5, 50.0), (6, 30.0)]);
+    assert_eq!(lines_in_range(&a, &s, 1, 0.0, 60.0), [(5, 50.0), (6, 30.0)]);
 }
 
 #[test]
@@ -545,21 +584,21 @@ fn lines_in_range_lists_only_cutting_feed_segments() {
         (2, Class::Cutting, 0.0, 1.0, true),
         cutting(3, 5.0, 1.0),
     ]);
-    assert_eq!(lines_in_range(&a, &s, 0.0, 10.0), [(3, 5.0)]);
+    assert_eq!(lines_in_range(&a, &s, 1, 0.0, 10.0), [(3, 5.0)]);
 }
 
 #[test]
 fn lines_in_an_empty_part_of_the_range_are_none() {
     let (a, s) = four_loads();
-    assert!(lines_in_range(&a, &s, 30.0, 80.0).is_empty());
+    assert!(lines_in_range(&a, &s, 1, 30.0, 80.0).is_empty());
 }
 
 #[test]
 fn every_line_in_a_histogram_bin_can_be_listed() {
     let (a, s) = four_loads();
-    let upper = histogram(&a, &s, 2)[1];
+    let upper = histogram(&a, &s, 1, 2)[1];
     let lines: BTreeSet<LineId> =
-        lines_in_range(&a, &s, upper.from, upper.to).into_iter().map(|(line, _)| line).collect();
+        lines_in_range(&a, &s, 1, upper.from, upper.to).into_iter().map(|(line, _)| line).collect();
     assert_eq!(lines, BTreeSet::from([1, 3]));
 }
 

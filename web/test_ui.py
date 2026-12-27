@@ -221,15 +221,15 @@ def slow_down(b):
     assert disabled(b, "#slowLimit") and disabled(b, "#slowFeed")
     assert b.js("document.querySelector('#slowRange').hidden && document.querySelector('#limitLine').hidden")
     assert server_job(b)["optimize"]["slow_down"] is None and over(b) == 0
-    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.bins.at(-1).to)")
+    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools[0].bins.at(-1).to)")
     b.requests.clear()
 
     # On: half the highest load. The simulation and what shows it stay.
     b.click("#slowOn")
     half = float(f"{highest / 2:.2g}")
-    wait_slow(b, {"max_load": half, "min_feed": 50})
+    wait_slow(b, {"max_load": {"1": half}, "min_feed": 50})
     assert float(value(b, "#slowLimit")) == half and value(b, "#slowFeed") == "50"
-    assert over(b) > 0 and "min longer" in text(b, "#slowExpect") and "all tools" in text(b, "#slowExpect")
+    assert over(b) > 0 and "min longer" in text(b, "#slowExpect") and "all tools" not in text(b, "#slowExpect")
     assert b.js("!!document.querySelector('#summary table') && !document.querySelector('#report table')")
     assert disabled(b, "#save")
 
@@ -240,7 +240,7 @@ def slow_down(b):
     b.key("ArrowRight", 39)
     after = float(value(b, "#slowLimit"))
     assert 0 < after - before <= 1.5 * step, (before, after, step)
-    wait_slow(b, {"max_load": after, "min_feed": 50})
+    wait_slow(b, {"max_load": {"1": after}, "min_feed": 50})
     assert b.js("document.activeElement.id") == "slowRange", "the range lost the focus"
 
     # A drag, with a pause in which the job is sent.
@@ -257,13 +257,13 @@ def slow_down(b):
     assert abs(limit / highest - 0.75) < 0.02, (limit, highest)
     line = b.rect("#limitLine")
     assert abs(line[0] + 1 - (x + width * limit / highest)) < 1.5, (line, x, width)
-    wait_slow(b, {"max_load": limit, "min_feed": 50})
+    wait_slow(b, {"max_load": {"1": limit}, "min_feed": 50})
     assert b.js("document.activeElement.id") == "slowRange"
 
     # The number inputs. A bad value blocks Optimize and is not sent.
     b.enter("#slowLimit", 100)
     b.enter("#slowFeed", 80)
-    wait_slow(b, {"max_load": 100, "min_feed": 80})
+    wait_slow(b, {"max_load": {"1": 100}, "min_feed": 80})
     assert float(value(b, "#slowRange")) == 100
     for selector, good in (("#slowLimit", 100), ("#slowFeed", 80)):
         for bad in ("", "0", "-5"):
@@ -279,7 +279,7 @@ def slow_down(b):
     # The simulation was never loaded again.
     b.requests.clear()
     b.enter("#slowLimit", 120)
-    wait_slow(b, {"max_load": 120, "min_feed": 80})
+    wait_slow(b, {"max_load": {"1": 120}, "min_feed": 80})
     loads = [u for _, u in b.requests if u.endswith(("/api/result", "/histogram", "/segments"))]
     assert not loads, loads
 
@@ -301,7 +301,7 @@ def slow_down(b):
 
     # A limit above the highest load is kept and shown, also after a reload.
     b.enter("#slowLimit", 1000000)
-    wait_slow(b, {"max_load": 1000000, "min_feed": 80})
+    wait_slow(b, {"max_load": {"1": 1000000}, "min_feed": 80})
     b.call("Page.reload")
     b.sleep(0.5)
     status(b, "Simulated")
@@ -312,7 +312,7 @@ def slow_down(b):
 
     # The server does not slow anything here, so the page is told it did.
     b.enter("#slowLimit", 100)
-    wait_slow(b, {"max_load": 100, "min_feed": 80})
+    wait_slow(b, {"max_load": {"1": 100}, "min_feed": 80})
     b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
         const answer = await real(url, options);
         if (url !== "/api/optimized") return answer;
@@ -332,13 +332,13 @@ def slow_down(b):
     assert text(b, "#line6 i") == "slow"
     report = " ".join(text(b, "#report").split())
     assert "Longer by 1.50 min" in report and "Saved" not in report, report
-    assert "Highest load before" in report and "Highest load after" in report, report
+    assert "Highest load of T1 before" in report and "Highest load of T1 after" in report, report
     b.shot("slow_report")
     b.call("Page.reload")
     b.sleep(0.5)
     status(b, "Optimized")
     b.wait("document.querySelector('#report table') && document.querySelector('#slowOn').checked")
-    b.wait("document.querySelector('#report').textContent.includes('Highest load after')")
+    b.wait("document.querySelector('#report').textContent.includes('Highest load of T1 after')")
     assert value(b, "#slowLimit") == "100"
     # The marks of the lines come back too.
     b.sleep(1)
@@ -352,6 +352,139 @@ def slow_down(b):
     status(b, "Optimized")
     b.wait("document.querySelector('#report table')")
     assert "Highest load" not in text(b, "#report")
+
+
+# Two slots: T1 deep and fast, T2 shallow and slow, so their loads differ a lot.
+TWO_TOOLS = """G21 G90
+T1 M6
+G0 X-10 Y-6 Z5
+G0 Z-2
+G1 X50 F600
+G0 Z5
+G0 X-10 Y6
+G0 Z-1
+G1 X50 F600
+G0 Z5
+T2 M6
+G0 X-5 Y0 Z5
+G0 Z-0.5
+G1 X45 F100
+G0 Z5
+"""
+
+
+def pressed(b):
+    """The labels of the pressed tool buttons."""
+    return b.js("[...document.querySelectorAll('#toolRow button[aria-pressed=true]')].map((e) => e.innerText)")
+
+
+def limited(b):
+    return b.js("[...document.querySelectorAll('#toolRow button.limited')].map((e) => e.innerText)")
+
+
+def bar_titles(b):
+    return b.js("[...document.querySelectorAll('#histogram button')].map((e) => e.title)")
+
+
+def two_tools(b, work):
+    """Each tool has its own histogram and limit. T1 is "Flat 6", T2 "Ball 3"."""
+    program = work / "two_tools.nc"
+    program.write_text(TWO_TOOLS)
+    b.files("#file", program)
+    b.enter("#shape", "Box", "change")
+    b.enter("#zzero", "Surface", "change")
+    for name, number in (("stock.shape.Box.x", 40), ("stock.shape.Box.y", 30), ("stock.shape.Box.z", 10),
+                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 30),
+                        ("voxel", 0.25), ("analysis.air_margin", 0.25)):
+        b.enter(path(name), number)
+    b.wait("document.querySelector('#fileInfo').textContent.includes('two_tools')")
+    b.wait("document.querySelector('#tool2') !== null")
+    b.enter("#tool1", "0", "change")
+    b.enter("#tool2", "1", "change")
+    b.wait("!document.querySelector('#simulate').disabled")
+    b.click("#simulate")
+    status(b, "Simulated")
+    b.wait("document.querySelectorAll('#toolRow button').length === 2")
+    assert not b.js("document.querySelector('#toolRow').hidden")
+    assert pressed(b) == ["T1"] and text(b, "#toolName") == "Flat 6"
+    assert b.js("[...document.querySelectorAll('#toolRow button')].map((e) => e.title)") == ["Flat 6", "Ball 3"]
+    legend = " ".join(text(b, "#legend").split())
+    assert "50%" in legend and "100%" in legend and "of the highest load of the same tool" in legend, legend
+    assert "mm³" not in legend, legend
+    first, scale = bar_titles(b), text(b, "#highest")
+    b.shot("tools_first", "#histogramBox")
+    b.click("#histogram button:last-child")
+    b.wait("document.querySelector('#histLines button') && document.querySelector('.row.marked')")
+
+    b.click("#toolRow button:last-child")
+    assert pressed(b) == ["T2"] and text(b, "#toolName") == "Ball 3"
+    assert bar_titles(b) != first
+    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools.map((t) => t.bins.at(-1).to))")
+    assert highest[0] > 5 * highest[1], highest
+    assert text(b, "#highest") != scale and text(b, "#highest").startswith(f"{highest[1]:.0f} "), highest
+    assert not b.js("document.querySelector('#histLines button, .row.marked')"), "the list of lines stayed"
+    b.shot("tools_second", "#histogramBox")
+
+    # A limit on T2 only.
+    half = float(f"{highest[1] / 2:.2g}")
+    b.click("#slowOn")
+    wait_slow(b, {"max_load": {"2": half}, "min_feed": 50})
+    assert limited(b) == ["T2"] and over(b) > 0
+    assert float(value(b, "#slowRange")) == half and float(b.js("document.querySelector('#slowRange').max")) == highest[1]
+    b.shot("tools_limit", "#histogramBox")
+    b.click("#toolRow button:first-child")
+    assert not b.js("document.querySelector('#slowOn').checked") and over(b) == 0
+    assert value(b, "#slowLimit") == "" and disabled(b, "#slowLimit")
+    assert value(b, "#slowFeed") == "50" and not disabled(b, "#slowFeed")
+    assert b.js("document.querySelector('#slowRange').hidden && document.querySelector('#limitLine').hidden")
+    assert b.js("document.querySelector('#slowExpect').hidden") and limited(b) == ["T2"]
+    # A limit of its own, and off again.
+    b.click("#slowOn")
+    both = {"1": float(f"{highest[0] / 2:.2g}"), "2": half}
+    wait_slow(b, {"max_load": both, "min_feed": 50})
+    assert limited(b) == ["T1", "T2"]
+    b.click("#slowOn")
+    wait_slow(b, {"max_load": {"2": half}, "min_feed": 50})
+
+    b.click("#optimize")
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table')")
+    report = " ".join(text(b, "#report").split())
+    assert "Highest load of T2 before" in report and "Highest load of T2 after" in report, report
+    assert "of T1" not in report, report
+    b.shot("tools_report")
+
+    b.call("Page.reload")
+    b.sleep(0.5)
+    status(b, "Optimized")
+    b.wait("document.querySelector('#toolRow button.limited') && document.querySelector('#report table')")
+    assert server_job(b)["optimize"]["slow_down"] == {"max_load": {"2": half}, "min_feed": 50}
+    assert limited(b) == ["T2"] and pressed(b) == ["T1"]
+    b.click("#toolRow button:last-child")
+    assert b.js("document.querySelector('#slowOn').checked") and float(value(b, "#slowLimit")) == half
+
+    # A new simulation keeps the chosen tool.
+    b.enter(path("stock.shape.Box.z"), 11)
+    status(b, "Ready")
+    b.wait("!document.querySelector('#simulate').disabled")
+    b.click("#simulate")
+    status(b, "Simulated")
+    b.wait("document.querySelector('#histogram button')")
+    assert pressed(b) == ["T2"] and b.js("document.querySelector('#slowOn').checked")
+
+    # A picked segment says whose it is.
+    b.click("#fit")
+    b.sleep(1)
+    b.click("#view")
+    b.wait("/^(Segment [0-9]+, line [0-9]+, T[12]:|Untouched)/.test(document.querySelector('#pickInfo').textContent)")
+    for scheme in ("light", "dark"):
+        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        b.sleep(0.5)
+        b.shot(f"tools_{scheme}")
+    b.call("Emulation.setEmulatedMedia", features=[])
+    b.click("#slowOn")
+    wait_slow(b, None)
+    assert limited(b) == []
 
 
 def flow(b, url, work, server_box):
@@ -392,11 +525,13 @@ def flow(b, url, work, server_box):
     b.wait("!document.querySelector('#viewNote').textContent")
     assert "Chuck and clamps are not checked." in text(b, "#results")
 
+    assert b.js("document.querySelector('#toolRow').hidden") and text(b, "#toolName") == "Flat 6"
+
     # Slider, colors, histogram, links.
     assert not b.js("document.querySelector('#legend').hidden")
     # The legend says what the colors mean, also without the load.
     legend = " ".join(text(b, "#legend").split())
-    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.bins.at(-1).to)")
+    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools[0].bins.at(-1).to)")
     assert f"{highest:.0f}" in legend and "Load" in legend and "Cut by G0" in legend and "Untouched stock" in legend, legend
     b.shot("legend_load", "#canvasBox")
     b.click("#colorLoad")
@@ -590,6 +725,8 @@ def flow(b, url, work, server_box):
     b.js("document.querySelector('#setup').scrollTop = 1000")
     b.sleep(0.5)
     b.shot("dark")
+
+    two_tools(b, work)
 
     errors = list(b.errors)
 

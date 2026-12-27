@@ -188,7 +188,11 @@ pub fn job(seed: u64) -> Job {
             clearance: 1.0,
             plunge_gap: 0.5,
             plunge_feed: 100.0,
-            slow_down: r.chance(3).then_some(SlowDown { max_load: 100.0, min_feed: 10.0 }),
+            slow_down: r.chance(3).then(|| SlowDown {
+                // Some of the tools, or none; 3 is not one of them.
+                max_load: (0..4).filter(|_| r.chance(2)).map(|n| (n, 100.0)).collect(),
+                min_feed: 10.0,
+            }),
         },
     }
 }

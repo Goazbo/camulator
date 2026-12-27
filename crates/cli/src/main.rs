@@ -1,5 +1,6 @@
 //! The command line program. See "command line" in interfaces.txt.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use camulator::analysis::{highest_load, histogram, rapid_cut_lines, totals};
+use camulator::analysis::{highest_loads, histogram, rapid_cut_lines, totals};
 use camulator::geom::LineId;
 use camulator::job::{save_gcode, Job, Optimized, Simulation};
 use camulator::optimize::Replacement;
@@ -120,11 +121,12 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
             }
             let optimized = with_progress("optimizing", |p| job.optimize(&before, p))?;
             // Loads are reported only when they are to be slowed down.
-            let load_before = job
+            let loads_before = job
                 .optimize
                 .slow_down
-                .map(|_| highest_load(&before.analysis, &before.segments));
-            finish(&optimized, load_before, &path, override_check, out, err)?;
+                .as_ref()
+                .map(|_| highest_loads(&before.analysis, &before.segments));
+            finish(&optimized, loads_before, &path, override_check, out, err)?;
         }
         Command::Serve { address } => {
             let config = ServerConfig { address, data_dir: camulator_server::data_dir()? };
@@ -186,8 +188,11 @@ fn report_analysis(simulation: &Simulation, bins: bool, out: &mut dyn Write) -> 
         writeln!(out, "G0 cuts material in lines {}", list(&lines))?;
     }
     if bins {
-        for bin in histogram(analysis, segments, 10) {
-            writeln!(out, "{:.1} to {:.1} mm3/min: {:.2} min", bin.from, bin.to, bin.minutes)?;
+        for tool in highest_loads(analysis, segments).into_keys() {
+            for bin in histogram(analysis, segments, tool, 10) {
+                let (from, to, minutes) = (bin.from, bin.to, bin.minutes);
+                writeln!(out, "T{tool} {from:.1} to {to:.1} mm3/min: {minutes:.2} min")?;
+            }
         }
     }
     Ok(())
@@ -196,7 +201,7 @@ fn report_analysis(simulation: &Simulation, bins: bool, out: &mut dyn Write) -> 
 /// What follows Job::optimize: decide, write, report.
 fn finish(
     optimized: &Optimized,
-    load_before: Option<f64>,
+    loads_before: Option<BTreeMap<u32, f64>>,
     path: &Path,
     override_check: bool,
     out: &mut dyn Write,
@@ -223,12 +228,15 @@ fn finish(
         writeln!(out, "rapid edits: {}", count(|r| matches!(r, Replacement::Rapid)))?;
         writeln!(out, "relink edits: {}", count(|r| matches!(r, Replacement::Relink { .. })))?;
     }
-    if let Some(load_before) = load_before {
+    if let Some(loads_before) = loads_before {
         let after = &optimized.simulation;
         writeln!(out, "slow edits: {}", count(|r| matches!(r, Replacement::Slow { .. })))?;
-        writeln!(out, "highest load before {load_before:.1} mm3/min")?;
-        let load_after = highest_load(&after.analysis, &after.segments);
-        writeln!(out, "highest load after {load_after:.1} mm3/min")?;
+        let loads_after = highest_loads(&after.analysis, &after.segments);
+        for (tool, before) in loads_before {
+            let after = loads_after.get(&tool).copied().unwrap_or(0.0);
+            writeln!(out, "highest load of T{tool} before {before:.1} mm3/min")?;
+            writeln!(out, "highest load of T{tool} after {after:.1} mm3/min")?;
+        }
     }
     writeln!(out, "Chuck and clamps are not checked.")?;
     Ok(())
