@@ -863,7 +863,7 @@ def check(tools, args, job, jobtext, name="case"):
     if limit:
         # a line that was too long before may have its A word rewritten
         bare = lambda line: re.sub(r"(?i)A[-+]?[\d.]+", "A", line)
-        long = {bare(line): len(line) for line in had}
+        long = {bare(line): len(line) for line in sorted(had, key=len)}  # the longest
         for line in output.splitlines():
             if len(line) > max(limit, long.get(bare(line), 0)):
                 result.problems["line too long"] = line
