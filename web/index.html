@@ -93,6 +93,8 @@
       <button id="after" aria-pressed="false" disabled>After</button>
     </span>
     <label><input id="colorLoad" type="checkbox" checked> Color by load</label>
+    <label title="Every move that cuts, as a line of the tool tip"><input id="paths" type="checkbox"> Tool paths</label>
+    <span id="percentiles" role="group" aria-label="Load percentile from which tool paths are shown" title="99 shows the heaviest 1% of each tool's cutting time" hidden></span>
     <button id="fit">Fit view</button>
   </div>
   <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p id="viewNote">Simulate to see the stock.</p>
@@ -104,6 +106,7 @@
         <span id="scaleNote" class="note"></span>
       </div>
       <div id="swatches"></div>
+      <div id="pathLoads" class="note"></div>
     </div>
   </div>
   <div class="bar">

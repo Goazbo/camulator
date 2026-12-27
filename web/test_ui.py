@@ -11,6 +11,7 @@ import base64
 import fcntl
 import json
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -653,6 +654,44 @@ def flow(b, url, work, server_box):
     print("shades from above:", shades)
     assert shades > 6, shades  # 4 without the depth: two colors, the marked line and its edge
     b.click("#colorLoad")
+
+    # The tool paths: every move that cuts, as far as the slider.
+    picture = """new Promise((done) => {
+        document.querySelector("#fit").click();
+        requestAnimationFrame(() => {
+          const from = document.querySelector("#view"), copy = document.createElement("canvas");
+          copy.width = from.width; copy.height = from.height;
+          const c = copy.getContext("2d");
+          c.drawImage(from, 0, 0);
+          done(c.getImageData(0, 0, copy.width, copy.height).data.reduce((a, v) => (a * 31 + v) | 0, 0));
+        });
+      })"""
+    without = b.js(picture)
+    b.click("#paths")
+    b.sleep(1)
+    b.shot("paths", "#canvasBox")
+    whole = b.js(picture)
+    b.enter("#slider", 100, "change")
+    b.sleep(1)
+    b.shot("paths_part", "#canvasBox")
+    b.enter("#slider", b.js("document.querySelector('#slider').max"), "change")
+    b.sleep(1)
+    assert without != whole and b.js(picture) == whole
+    # Only the heaviest.
+    assert b.js("[...document.querySelectorAll('#percentiles button')].map((e) => e.innerText)") == ["All", "90", "95", "99", "99.5", "99.9"]
+    b.click("#percentiles button:nth-child(4)")
+    least = b.js("""fetch("/api/result/segments").then((r) => r.json()).then((s) => {
+        const loads = s.load.filter((l, i) => s.class[i] === "Cutting" && !s.rapid[i]);
+        return [Math.min(...loads), Math.max(...loads)]; })""")
+    shown = float(re.search(r"from ([0-9.]+) mm", text(b, "#pathLoads")).group(1))
+    assert least[0] < shown <= least[1] + 1, (least, shown)
+    b.shot("paths_heavy")
+    assert b.js(picture) not in (whole, without)
+    b.click("#percentiles button:first-child")
+    assert b.js(picture) == whole and not text(b, "#pathLoads")
+    b.click("#paths")
+    b.sleep(0.5)
+    assert b.js(picture) == without
 
     # Optimize, save.
     b.click("#optimize")

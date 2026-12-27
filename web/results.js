@@ -90,6 +90,63 @@ export function createResults(app) {
     loading = false;
   }
 
+  // The tool paths, loaded when they are first asked for.
+
+  let percentile = 0; // of the load, from which paths are shown
+  let pathsOf = null; // the simulation whose paths the view has
+
+  async function paths() {
+    const box = $("#paths");
+    box.disabled = after;
+    if (!view) return;
+    const number = simulation;
+    if (!segments) {
+      pathsOf = null;
+      view.setPaths(null);
+    } else if (box.checked && !after && pathsOf !== number) {
+      pathsOf = number;
+      try {
+        const buffer = await (await request("GET", "/api/result/paths")).arrayBuffer();
+        if (number !== simulation) return;
+        view.setPaths(buffer);
+      } catch (error) {
+        if (pathsOf === number) pathsOf = null;
+        if (error.status !== 409) app.message(error.message);
+      }
+    }
+    showPaths();
+  }
+
+  /// Those before the slider's segment, as in the stock, from the percentile up.
+  function showPaths() {
+    const visible = Boolean($("#paths").checked && !after && segments);
+    $("#percentiles").hidden = $("#pathLoads").hidden = !visible;
+    for (const button of $("#percentiles").children) {
+      button.ariaPressed = String(Number(button.dataset.percentile) === percentile);
+    }
+    const least = visible && percentile ? leastLoads(percentile / 100) : {};
+    $("#pathLoads").replaceChildren(...Object.entries(least)
+      .map(([tool, load]) => el("div", {}, `Paths of T${tool} from ${fixed(load, 0)} mm³/min`)));
+    const end = Number($("#slider").value);
+    // A G0 that cuts is always worth seeing.
+    view?.showPaths((id) => visible && id < end
+      && (segments.rapid[id - 1] || !(segments.load[id - 1] < least[segments.tool[id - 1]])));
+  }
+
+  /// The load of each tool that it stays below for this share of its cutting time.
+  function leastLoads(share) {
+    const cuts = {};
+    segments.load.forEach((load, i) => {
+      if (segments.class[i] === "Cutting" && !segments.rapid[i]) (cuts[segments.tool[i]] ??= []).push(i);
+    });
+    return Object.fromEntries(Object.entries(cuts).map(([tool, ids]) => {
+      ids.sort((a, b) => segments.load[b] - segments.load[a]);
+      let left = (1 - share) * ids.reduce((sum, i) => sum + segments.minutes[i], 0);
+      const at = ids.find((i) => (left -= segments.minutes[i]) <= 0);
+      return [tool, segments.load[at ?? ids.at(-1)]];
+    }));
+  }
+
   // Colors and highlight
 
   function colors() {
@@ -202,6 +259,7 @@ export function createResults(app) {
       $("#slider").value = last[selected] + 1;
       sliderText();
       mesh();
+      paths();
     }
   }
 
@@ -411,6 +469,7 @@ export function createResults(app) {
     sliderText();
     colors();
     mesh();
+    paths();
   }
 
   async function loadOptimized() {
@@ -434,6 +493,7 @@ export function createResults(app) {
     sliderText();
     colors();
     mesh();
+    paths();
   }
 
   /// Brings the display to what the server has; loads only what is new.
@@ -461,6 +521,7 @@ export function createResults(app) {
       sliderText();
       colors();
       mesh();
+      paths();
       drawLines();
     }
     if (simulated && !haveSimulation) {
@@ -474,11 +535,17 @@ export function createResults(app) {
   }
 
   const slider = $("#slider");
-  slider.oninput = () => { dragging = true; sliderText(); mesh(); };
-  slider.onchange = () => { dragging = false; sliderText(); mesh(); };
+  slider.oninput = () => { dragging = true; sliderText(); mesh(); paths(); };
+  slider.onchange = () => { dragging = false; sliderText(); mesh(); paths(); };
   $("#before").onclick = () => setWhich(false);
   $("#after").onclick = () => setWhich(true);
   $("#colorLoad").onchange = colors;
+  $("#paths").onchange = paths;
+  $("#percentiles").replaceChildren(...[0, 90, 95, 99, 99.5, 99.9].map((value) => {
+    const button = el("button", { onclick: () => { percentile = value; showPaths(); } }, value ? String(value) : "All");
+    button.dataset.percentile = value;
+    return button;
+  }));
   $("#fit").onclick = () => view?.fit();
 
   return { show, setGcode, select, setSlowDown, chosenTool: () => chosen, highestLoad: () => maxLoad, passed: () => report?.passed === true };

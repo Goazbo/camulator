@@ -84,6 +84,7 @@ fn route(server: &Arc<Server>, head: &Head, body: &[u8]) -> Answer {
         "/api/result/segments" => only("GET", method, || segments(server)),
         "/api/result/lines" => only("GET", method, || lines(server, head)),
         "/api/result/mesh" => only("GET", method, || result_mesh(server, head)),
+        "/api/result/paths" => only("GET", method, || paths(server)),
         "/api/optimized" => only("GET", method, || optimized(server)),
         "/api/optimized/gcode" => only("GET", method, || optimized_gcode(server, head)),
         path => file(method, path),
@@ -322,6 +323,11 @@ fn result_mesh(server: &Server, head: &Head) -> Answer {
         mesh::build(&simulation(server)?.grid, at, step)
     };
     Ok(Response::new(200, "application/octet-stream", results::mesh(&mesh)))
+}
+
+fn paths(server: &Server) -> Answer {
+    let bytes = results::paths(&*simulation(server)?);
+    Ok(Response::new(200, "application/octet-stream", bytes))
 }
 
 // optimized

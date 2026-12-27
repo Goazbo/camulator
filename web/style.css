@@ -37,7 +37,7 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 310px minma
 }
 /* The bar takes a second row rather than squeezing its buttons. */
 #center .bar { flex-wrap: wrap; }
-#center .bar button, #which { white-space: nowrap; }
+#center .bar button, #which, #percentiles { white-space: nowrap; }
 #setup { overflow-y: auto; padding: 0 10px 20px; border-right: 1px solid var(--line); }
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 #setup label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 3px 0; }

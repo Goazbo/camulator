@@ -4,6 +4,7 @@
 // raised by `pitch`, and one CSS pixel is `scale` mm. Z is up.
 
 const MAGIC = 0x48534D43; // "CMSH"
+const PATHS_MAGIC = 0x54504D43; // "CMPT"
 const NOTHING = 0xFFFFFFFF; // what picking reads where there is no stock
 const COLOR_ROW = 2048; // texels, at least
 
@@ -13,11 +14,13 @@ layout(location = 1) in uint owner;
 uniform mat4 matrix;
 uniform highp sampler2D colors;
 uniform uint colorCount, first, last;
+uniform float lift; // towards the viewer
 out vec3 world;
 flat out vec3 color;
 flat out uint id;
 void main() {
   gl_Position = matrix * vec4(position, 1);
+  gl_Position.z -= lift;
   world = position;
   id = owner;
   color = vec3(0.66, 0.69, 0.73);
@@ -60,6 +63,12 @@ void main() {
   result = vec4(color * lit * (1.0 - 0.5 * far) * (1.0 - 0.05 * below), 1);
 }`;
 
+const PATH = `#version 300 es
+precision mediump float;
+flat in vec3 color;
+out vec4 result;
+void main() { result = vec4(color, 1); }`;
+
 const DEPTH = `#version 300 es
 void main() {}`;
 
@@ -97,6 +106,10 @@ export function createView(canvas, onPick) {
   let colors = null;
   let highlight = [0, 0];
   let indexCount = 0;
+  let paths = null; // {ends, ids}, two of each a line
+  let isShown = () => false; // whether to draw the path of a segment id
+  let shownEnds = 0;
+  let faceSize = 0; // of the mesh, mm
   let bounds = null; // {min, max} of the mesh, null without one
   let needFit = false;
   let frame = 0;
@@ -117,7 +130,7 @@ export function createView(canvas, onPick) {
     }
     const uniforms = {};
     for (const name of ['matrix', 'colors', 'colorCount', 'first', 'last', 'light', 'color',
-      'depths', 'range', 'steep', 'reach']) {
+      'depths', 'range', 'steep', 'reach', 'lift']) {
       uniforms[name] = gl.getUniformLocation(program, name);
     }
     return { program, uniforms };
@@ -128,11 +141,16 @@ export function createView(canvas, onPick) {
       shade: createProgram(VERTEX, SHADE),
       pick: createProgram(VERTEX, PICK),
       depth: createProgram(VERTEX, DEPTH),
+      path: createProgram(VERTEX, PATH),
       line: createProgram(LINE_VERTEX, LINE_COLOR),
       mesh: gl.createVertexArray(),
       positions: gl.createBuffer(),
       indices: gl.createBuffer(),
       owners: gl.createBuffer(),
+      paths: gl.createVertexArray(),
+      pathEnds: gl.createBuffer(),
+      pathIds: gl.createBuffer(),
+      shownEnds: gl.createBuffer(),
       lines: gl.createVertexArray(),
       linePoints: gl.createBuffer(),
       colors: gl.createTexture(),
@@ -141,14 +159,19 @@ export function createView(canvas, onPick) {
       depthTarget: gl.createFramebuffer(),
       depthSize: [0, 0],
     };
-    gl.bindVertexArray(gpu.mesh);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.positions);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.owners);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+    for (const [array, positions, owners] of
+      [[gpu.paths, gpu.pathEnds, gpu.pathIds], [gpu.mesh, gpu.positions, gpu.owners]]) {
+      gl.bindVertexArray(array);
+      gl.bindBuffer(gl.ARRAY_BUFFER, positions);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, owners);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+    }
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.indices);
+    gl.bindVertexArray(gpu.paths);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.shownEnds);
     gl.bindVertexArray(gpu.lines);
     gl.bindBuffer(gl.ARRAY_BUFFER, gpu.linePoints);
     gl.enableVertexAttribArray(0);
@@ -210,6 +233,36 @@ export function createView(canvas, onPick) {
       throw new Error('Not enough graphics memory for this mesh. Try a larger voxel size.');
     }
     indexCount = mesh ? mesh.indices.length : 0;
+  }
+
+  function uploadPaths() {
+    if (gl.isContextLost()) return;
+    gl.getError(); // forget older errors
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.pathEnds);
+    gl.bufferData(gl.ARRAY_BUFFER, paths ? paths.ends : 0, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.pathIds);
+    gl.bufferData(gl.ARRAY_BUFFER, paths ? paths.ids : 0, gl.STATIC_DRAW);
+    if (gl.getError() === gl.OUT_OF_MEMORY) {
+      paths = null;
+      throw new Error('Not enough graphics memory for the tool paths.');
+    }
+    uploadShown();
+  }
+
+  // The ends of the paths to draw.
+  function uploadShown() {
+    if (gl.isContextLost()) return;
+    const ids = paths ? paths.ids : [];
+    const ends = new Uint32Array(ids.length);
+    shownEnds = 0;
+    for (let i = 0; i < ids.length; i += 2) {
+      if (!isShown(ids[i])) continue;
+      ends[shownEnds++] = i;
+      ends[shownEnds++] = i + 1;
+    }
+    gl.bindVertexArray(gpu.paths);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ends.subarray(0, shownEnds), gl.DYNAMIC_DRAW);
+    gl.bindVertexArray(null);
   }
 
   // The colors fill a 2D texture row by row.
@@ -275,8 +328,9 @@ export function createView(canvas, onPick) {
     gl.bindTexture(gl.TEXTURE_2D, gpu.depths);
   }
 
-  // Sets everything a mesh program needs and draws the mesh.
-  function drawMesh({ program, uniforms }) {
+  // Sets everything a mesh program needs and draws the mesh, or with `lines`
+  // that many ends of the tool paths.
+  function drawMesh({ program, uniforms }, lines = 0) {
     const [right, up, forward] = basis();
     const t = camera.target;
     const center = bounds.min.map((v, i) => (v + bounds.max[i]) / 2);
@@ -313,8 +367,11 @@ export function createView(canvas, onPick) {
     gl.uniform1ui(uniforms.last, highlight[1]);
     gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.CULL_FACE);
-    gl.bindVertexArray(gpu.mesh);
-    gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
+    // The tip runs along the surface it cuts, so its path is drawn a bit above.
+    gl.uniform1f(uniforms.lift, lines ? 1.5 * faceSize * z : 0);
+    gl.bindVertexArray(lines ? gpu.paths : gpu.mesh);
+    if (lines) gl.drawElements(gl.LINES, lines, gl.UNSIGNED_INT, 0);
+    else gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
     gl.bindVertexArray(null);
   }
 
@@ -356,6 +413,7 @@ export function createView(canvas, onPick) {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (indexCount) drawMesh(gpu.shade);
+    if (indexCount && shownEnds) drawMesh(gpu.path, shownEnds);
     drawAxes();
   }
 
@@ -460,6 +518,7 @@ export function createView(canvas, onPick) {
     init();
     uploadMesh(buffer && parseMesh(buffer));
     uploadColors();
+    uploadPaths();
     redraw();
   });
 
@@ -479,6 +538,8 @@ export function createView(canvas, onPick) {
       uploadMesh(mesh);
       buffer = data;
       bounds = mesh && findBounds(mesh.positions);
+      const p = mesh ? mesh.positions : [];
+      faceSize = p.length ? Math.hypot(p[3] - p[0], p[4] - p[1], p[5] - p[2]) : 0;
       if (hadNone && bounds) {
         needFit = true;
         fitNow(); // or at the next draw, if the canvas has no size yet
@@ -487,6 +548,25 @@ export function createView(canvas, onPick) {
     setColors(data) {
       colors = data;
       uploadColors();
+      redraw();
+    },
+    /// The tool paths as the server gives them, or null.
+    setPaths(data) {
+      const [magic, count] = data ? new Uint32Array(data, 0, 2) : [PATHS_MAGIC, 0];
+      if (magic !== PATHS_MAGIC || (data && data.byteLength !== 8 + 32 * count)) {
+        throw new Error('The server sent tool paths that cannot be read.');
+      }
+      paths = data && {
+        ends: new Float32Array(data, 8, 6 * count),
+        ids: new Uint32Array(data, 8 + 24 * count, 2 * count),
+      };
+      redraw();
+      uploadPaths();
+    },
+    /// Draws the paths of the segments whose id `test` accepts.
+    showPaths(test) {
+      isShown = test;
+      uploadShown();
       redraw();
     },
     setHighlight(first, last) {
