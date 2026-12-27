@@ -25,6 +25,7 @@ export function createResults(app) {
   let bins = [];        // of that histogram
   let maxLoad = 0;      // its highest load
   let report = null;
+  let warnings = [];  // of the optimization
   let slowDown = null;  // of the job: {max_load: {tool: load}, min_feed} or null
   let after = false;
   let lastOwner = 0;  // of the mesh shown, for the optimized stock
@@ -377,6 +378,9 @@ export function createResults(app) {
         ["Deep voxels that differ", String(report.deep_differences)],
         ["Largest cluster of differences", `${report.largest_cluster} voxels`]]));
     }
+    for (const warning of warnings) {
+      parts.push(el("p", { className: "warn" }, "Warning: ", lineButton(warning.line), ` ${warning.message}`));
+    }
     // These lines are of the new program, so they are not links.
     if (report.new_rapid_cuts.length) {
       const where = report.new_rapid_cuts.slice(0, LISTED).map((l) => l + 1).join(", ");
@@ -414,6 +418,7 @@ export function createResults(app) {
     const answer = await getJson("/api/optimized");
     if (number !== optimization) return;
     report = answer.report;
+    warnings = answer.warnings;
     fates = answer.fates;
     $("#before").disabled = $("#after").disabled = false;
     drawReport();

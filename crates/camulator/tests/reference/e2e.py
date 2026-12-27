@@ -175,6 +175,7 @@ def seconds(canon, machine):
     rate, rule = machine["max_rate"], machine["rotary"]["feed_rule"]
     pos, feed, unit, plane, total, first = [0.0] * 4, 0.0, 1.0, (0, 1), 0.0, True
     inverse = False
+    rapid = 0.0  # the speed of G0, where it has its own
     with open(canon) as f:
         for line in f:
             m = re.match(r".*?\b([A-Z0-9_]+)\((.*)\)\s*$", line)
@@ -183,6 +184,8 @@ def seconds(canon, machine):
             name, args = m[1], m[2]
             if name == "COMMENT" and "feed mode set to" in args:
                 inverse = "inverse time" in args
+            elif name == "COMMENT" and re.match(r'"rapid [\d.]+"$', args):
+                rapid = float(args[7:-1])
             elif name == "USE_LENGTH_UNITS":
                 unit = 25.4 if "INCHES" in args else 1.0
             elif name == "SELECT_PLANE":
@@ -220,9 +223,57 @@ def seconds(canon, machine):
                     if name != "STRAIGHT_TRAVERSE":
                         limits.append(feed_minutes("Path" if inverse else rule,
                                                    pos, end, path, feed, unit))
+                    elif rapid:
+                        limits.append(feed_minutes(rule, pos, end, path, rapid * unit, unit))
                     total += max(limits)
                 pos, first = end, False
     return total * 60
+
+
+# ----------------------------------------------- a G0 with a speed of its own
+
+WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
+
+
+def rapid_lines(text):
+    """(line, its parts with the comments apart, whether it is a bare F, the
+    motion in effect and the speed of G0 once it has run, 0 before it has one) of a program for a machine
+    whose G0 has a speed of its own: there F on a G0 line sets that speed, and a
+    line with only an F means G1."""
+    motion, speed = None, 0.0
+    for line in text.split("\n"):
+        parts = re.split(r"(\([^)]*\)?|;.*)", line.rstrip("\r"))
+        code = "".join(s for s in parts if not s.startswith(("(", ";")))
+        words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
+        for k, v in words:
+            if k == "G" and v in (0, 1, 2, 3):
+                motion = v
+        letters = {k for k, _ in words} - {"N"}
+        bare = letters == {"F"}
+        if bare:
+            motion = 1
+        elif motion == 0:
+            speed = dict(words).get("F", speed)
+        yield line, parts, bare, motion, speed
+
+
+def own_rapid_feed(text):
+    """The program as rs274 understands it, which does not know that speed: an F
+    on a G0 line is left out, a line with only an F says its G1, and a comment
+    says each new speed of G0, for seconds()."""
+    out, said = [], 0.0
+    for line, parts, bare, motion, speed in rapid_lines(text):
+        if bare:
+            line = "G1 " + re.sub(r"^\s*[Nn]\d+", "", line)
+        if speed != said:
+            out.append(f"(rapid {speed:.6f})" + ("\r" if line.endswith("\r") else ""))
+            said = speed
+        # what sets the speed of G0 has no other use for its F
+        if not bare and motion == 0:
+            line = "".join(s if s.startswith(("(", ";")) else re.sub(r"(?i)F\s*[\d.]+", "", s)
+                           for s in parts) + ("\r" if line.endswith("\r") else "")
+        out.append(line)
+    return "\n".join(out)
 
 
 # ------------------------------------------------------------- the reference
@@ -240,6 +291,8 @@ class Checker:
         """rs274 and refsim on one program."""
         with open(program, newline="") as f:
             text = f.read()
+        if machine["dialect"]["rapid_has_own_feed"]:
+            text = own_rapid_feed(text)
         # rs274 assumes it starts at 0 0 0, which may be inside the stock. A
         # move before the program puts it where camulator was told it starts;
         # refsim takes the first move as positioning only.

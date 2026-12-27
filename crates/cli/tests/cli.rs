@@ -419,6 +419,13 @@ fn parser_warnings_go_to_stderr() {
     assert!(!run.stdout.to_lowercase().contains("warning"), "{run:?}");
 }
 
+#[test]
+fn a_cut_from_a_guessed_place_is_a_warning() {
+    let run = setup("T1 M6\nG91\nG1 Z-12 F60\nG1 X10\n").run(&["optimize", "a.job", "-o", "out.nc"]).ok();
+    let wanted = "warning: line 3 cuts where X, Y, Z or A was never stated, so nothing after it was made faster";
+    assert!(run.stderr.lines().any(|l| l == wanted), "{run:?}");
+}
+
 // errors
 
 #[test]

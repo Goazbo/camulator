@@ -24,6 +24,7 @@ pub struct Step {
     pub from: Axes,
     pub to: Axes,
     pub arc: Option<Arc>,
+    /// Of a G0 the speed it was given, 0 for the machine's own.
     pub feed: f64,
     /// G93: F is one over the minutes of the line.
     pub inverse: bool,
@@ -85,7 +86,7 @@ impl Step {
             let fastest = (0..axes)
                 .map(|k| (to[k] - from[k]).abs() / machine.max_rate[k])
                 .fold(0.0, f64::max);
-            if self.rapid {
+            if self.rapid && self.feed <= 0.0 {
                 total += fastest;
                 continue;
             }
@@ -129,6 +130,8 @@ pub struct After {
     pub absolute: bool,
     /// 0 in G93, where it holds for its own line only.
     pub feed: f64,
+    /// Of G0 where that has its own, 0 before the program gives it one.
+    pub rapid_feed: f64,
     pub inverse: bool,
     pub shift: Axes,
 }
@@ -176,6 +179,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         plane: 17,
         absolute: true,
         feed: 0.0,
+        rapid_feed: 0.0,
         inverse: false,
         shift: [0.0; 4],
     };
@@ -218,7 +222,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     from,
                     to: s.at,
                     arc: None,
-                    feed: s.feed,
+                    feed: s.rapid_feed,
                     inverse: false,
                     tool: loaded,
                     known_way: certain[3] || from[3] == s.at[3],
@@ -275,7 +279,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
             if code.is_none() && !has_axes {
                 s.motion = Some(1);
             } else if s.motion == Some(0) {
-                feed = None;
+                s.rapid_feed = feed.take().unwrap_or(0.0);
             }
         }
         if inverse.is_some_and(|inverse| inverse != s.inverse) {
@@ -346,8 +350,8 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     from,
                     to,
                     arc,
-                    feed: line_feed,
-                    inverse: s.inverse,
+                    feed: if mode == 0 { s.rapid_feed } else { line_feed },
+                    inverse: s.inverse && mode != 0,
                     tool: loaded,
                     known_way: arc.is_some() || !(0..4).any(unknown),
                     certain: (0..4).all(|k| certain[k] || k == 3 && !mentions_a),

@@ -324,7 +324,8 @@ impl<'a> Writer<'a> {
             words.insert(0, "G93".to_string());
         }
         let needs_f = code == 1 && (self.inverse || self.r.chance(8));
-        if needs_f || code == 0 && self.r.chance(25) {
+        // Where G0 has its own speed, it is often given one.
+        if needs_f || code == 0 && self.r.chance(if self.own_feed { 3 } else { 25 }) {
             words.push(self.line_feed());
         }
         // A move line with another command is never edited.
@@ -825,7 +826,12 @@ impl<'a> Writer<'a> {
             }
             "G0" => {
                 self.motion = Some(0);
-                self.raw(line);
+                if self.own_feed && self.r.chance(2) {
+                    let feed = self.feed();
+                    self.raw(&format!("G0 {feed}"));
+                } else {
+                    self.raw(line);
+                }
             }
             "G1" => {
                 self.motion = Some(1);

@@ -150,8 +150,9 @@ export function createSetup(app) {
   function drawMachines() {
     const list = $("#machine");
     list.replaceChildren(...machines.map((m, i) => el("option", { value: i }, m.name)));
-    const index = machines.findIndex((m) => m.name === job?.machine.name);
-    if (index < 0 && job) list.append(el("option", { value: -1 }, `${job.machine.name} (from the job)`));
+    // The job's machine may differ from the profile of its name.
+    const index = machines.findIndex((m) => job && same(m, job.machine));
+    if (index < 0 && job) list.append(el("option", { value: -1 }, `${job.machine.name} (as in the job)`));
     list.value = index;
   }
 
@@ -318,9 +319,9 @@ const sizes = (shape) => {
     (value.angle === undefined ? "" : ` ${value.angle}°`);
 };
 const describe = (tool) => `${tool.name || tool.id} (${sizes(tool.shape)})`;
-const same = (a, b) => a.id === b.id && a.name === b.name &&
-  Object.keys(a.shape)[0] === Object.keys(b.shape)[0] &&
-  Object.entries(Object.values(a.shape)[0]).every(([k, v]) => Object.values(b.shape)[0][k] === v);
+/// Equal in all of their values, whatever the order of the keys.
+const same = (a, b) => typeof a !== "object" || a === null || b === null ? a === b
+  : Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => same(a[k], b[k]));
 
 /// Edits a copy of the library, and sends it as a whole.
 function libraryDialog(current, savedAs) {

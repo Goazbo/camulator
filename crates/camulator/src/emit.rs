@@ -112,6 +112,8 @@ struct Writer<'a> {
     drift: Axes,
     /// The last new move, with the turns taken off.
     last: MotionLine,
+    /// See Program::fastest_rapid.
+    fastest_rapid: Option<f64>,
 }
 
 /// The whole turns of A by which the output is behind the input, after relinks
@@ -137,6 +139,7 @@ impl<'a> Writer<'a> {
                 absolute: true,
                 inverse_time: false,
                 feed: None,
+                rapid_feed: None,
             },
             source: 0,
             newline: if newline.is_empty() { "\n" } else { newline },
@@ -145,7 +148,8 @@ impl<'a> Writer<'a> {
             turns: Turns::default(),
             ended: false,
             drift: [0.0; 4],
-            last: MotionLine::rapid([0.0; 4], [0.0; 4], NONE),
+            last: MotionLine::rapid([0.0; 4], [0.0; 4], NONE, None),
+            fastest_rapid: program.fastest_rapid(),
         }
     }
 
@@ -312,7 +316,8 @@ impl<'a> Writer<'a> {
         match edit.replacement {
             Replacement::Rapid => {
                 let stated = self.stated_of(first);
-                if self.motion_line(MotionLine::rapid(start, end, stated))? {
+                let speed = self.new_rapid(first.line);
+                if self.motion_line(MotionLine::rapid(start, end, stated, speed))? {
                     self.stated_written = Some(first.id);
                 }
             }
@@ -332,9 +337,10 @@ impl<'a> Writer<'a> {
                     relink_path(start, end, turns, clear_z, plunge_from_z);
                 let only_z = [false, false, stated[2], false];
                 let but_z = [stated[0], stated[1], false, stated[3]];
-                self.motion_line(MotionLine::rapid(start, up, only_z))?;
-                self.motion_line(MotionLine::rapid(up, over, but_z))?;
-                self.motion_line(MotionLine::rapid(over, down, NONE))?;
+                let speed = self.new_rapid(first.line);
+                self.motion_line(MotionLine::rapid(start, up, only_z, speed))?;
+                self.motion_line(MotionLine::rapid(up, over, but_z, speed))?;
+                self.motion_line(MotionLine::rapid(over, down, NONE, speed))?;
                 self.motion_line(MotionLine {
                     motion: Motion::Linear,
                     from: down,
@@ -348,6 +354,12 @@ impl<'a> Writer<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The speed of a new G0 that replaces the line, as the planner timed it.
+    fn new_rapid(&self, line: LineId) -> Option<Feed> {
+        let known = self.program.lines[line as usize].state_after.rapid_feed;
+        known.and(self.fastest_rapid).map(Feed::Speed)
     }
 
     /// The axes the move's line states, unless a new line has had them already.
@@ -442,7 +454,7 @@ impl<'a> Writer<'a> {
                 self.modes.plane = plane;
             }
         }
-        let feed = self.feed_word(line.feed, own_f)?;
+        let feed = self.feed_word(line.feed, own_f, code)?;
         self.begin_wrap()?;
         self.modes.motion = Some(code);
         self.push_with_feed(words, feed)?;
@@ -505,7 +517,7 @@ impl<'a> Writer<'a> {
         // Also after a kept line that went back to G91.
         for line in lines {
             self.begin_wrap()?;
-            let feed = self.feed_word(feed, own_f.clone())?;
+            let feed = self.feed_word(feed, own_f.clone(), code)?;
             self.modes.motion = Some(code);
             self.push_with_feed(line, feed)?;
         }
@@ -524,15 +536,23 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// The feed as written, if the controller does not have it already.
-    fn changed_feed(&self, feed: f64) -> Option<String> {
-        let text = self.number(feed);
-        let same = self.modes.feed.is_some_and(|current| self.number(current) == text);
-        (!same).then_some(text)
+    /// What the controller has for the speed of G0, or of the other moves.
+    fn current_feed(&mut self, code: u8) -> &mut Option<f64> {
+        if code == 0 && self.machine.dialect.rapid_has_own_feed {
+            &mut self.modes.rapid_feed
+        } else {
+            &mut self.modes.feed
+        }
     }
 
-    /// The F word, if one is needed, after the line that sets its feed mode.
-    fn feed_word(&mut self, feed: Option<Feed>, own_f: Option<String>) -> Result<Option<String>> {
+    /// The F word of a line with the G code `code`, if one is needed, after the
+    /// line that sets its feed mode.
+    fn feed_word(
+        &mut self,
+        feed: Option<Feed>,
+        own_f: Option<String>,
+        code: u8,
+    ) -> Result<Option<String>> {
         let Some(feed) = feed else {
             return Ok(None);
         };
@@ -540,12 +560,14 @@ impl<'a> Writer<'a> {
         let Feed::Speed(speed) = feed else {
             return Ok(own_f);
         };
-        let Some(text) = self.changed_feed(speed) else {
+        let text = self.number(speed);
+        let current = *self.current_feed(code);
+        if current.is_some_and(|current| self.number(current) == text) {
             return Ok(None);
-        };
+        }
         match text.parse::<f64>() {
             Ok(value) if value > 0.0 => {
-                self.modes.feed = Some(value);
+                *self.current_feed(code) = Some(value);
                 Ok(Some(format!("F{text}")))
             }
             _ => Err(Error::at(self.source, "a feed rate rounds to zero")),
@@ -597,12 +619,16 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A move line. In G94, F goes on a line of its own before it if need be.
+    /// A move line. In G94, F goes on a line of its own before it if need be,
+    /// that of a G0 with its G code: a bare F would be that of G1.
     fn push_with_feed(&mut self, mut words: Vec<String>, feed: Option<String>) -> Result<()> {
         if let Some(feed) = feed {
             words.push(feed);
             if !self.modes.inverse_time && fitted(&words, self.machine).is_none() {
-                let feed = words.split_off(words.len() - 1);
+                let mut feed = words.split_off(words.len() - 1);
+                if self.modes.motion == Some(0) && self.machine.dialect.rapid_has_own_feed {
+                    feed.insert(0, "G0".to_string());
+                }
                 self.push_words(&feed)?;
             }
         }
@@ -621,10 +647,19 @@ impl<'a> Writer<'a> {
 
     /// Sets what the replaced lines had set. G2 and G3 are left to the next line
     /// that relies on them, and so is G1 in G93, where it may not stand without
-    /// its own F. F is never on a line with G0, see Dialect.
+    /// its own F. F is never on a line with G0, except to set the speed of G0
+    /// where that has its own, see Dialect. A kept line then finds the speed it
+    /// had.
     fn restore(&mut self, target: &ControllerState, states_motion: bool) -> Result<()> {
         let mut words = Vec::new();
         self.set_feed_mode(target.inverse_time)?;
+        // Known wherever a new G0 has set it.
+        if let Some(speed) = target.rapid_feed.filter(|&f| self.modes.rapid_feed != Some(f)) {
+            let text = number(speed, 6);
+            self.modes.rapid_feed = text.parse().ok();
+            self.push_words(&["G0".to_string(), format!("F{text}")])?;
+            self.modes.motion = Some(0);
+        }
         // The kept lines get the very feed they had.
         let mut feed = target
             .feed
@@ -654,6 +689,13 @@ impl<'a> Writer<'a> {
         if self.modes.absolute != target.absolute {
             words.push(if target.absolute { "G90" } else { "G91" }.to_string());
             self.modes.absolute = target.absolute;
+        }
+        // With more words behind it, a line that begins with F is refused.
+        let own = self.machine.dialect.rapid_has_own_feed;
+        if own && words.len() > 1 && words[0].starts_with('F') {
+            let feed = words.remove(0);
+            self.push_words(&[feed])?;
+            self.modes.motion = None;
         }
         if words.is_empty() {
             Ok(())

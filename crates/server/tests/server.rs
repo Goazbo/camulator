@@ -1239,7 +1239,8 @@ fn optimize_removes_the_air_and_nothing_else() {
     let server = Server::new();
     server.optimize(&job(AIR));
     let optimized = server.fetch("/api/optimized");
-    assert_keys(&optimized, &["report", "fates"]);
+    assert_keys(&optimized, &["report", "fates", "warnings"]);
+    assert_eq!(optimized["warnings"], json!([]));
     assert_eq!(optimized["fates"], json!(["Kept", "Kept", "Kept", "Kept", "Split", "Kept"]));
     let report = &optimized["report"];
     assert_keys(
@@ -1282,4 +1283,10 @@ fn optimize_removes_the_air_and_nothing_else() {
     server.get("/api/optimized/gcode?override=maybe").error(400);
     let optimized = server.fetch("/api/optimized");
     assert_eq!(optimized["fates"], json!(vec!["Kept"; 9]));
+
+    // It cuts before the program says where the tool is.
+    server.optimize(&job("T1 M6\nG91\nG1 Z-12 F600\nG1 X10\n"));
+    let warnings = &server.fetch("/api/optimized")["warnings"];
+    assert_eq!(warnings[0]["line"], 2, "{warnings}");
+    assert!(warnings[0]["message"].as_str().unwrap().contains("never stated"), "{warnings}");
 }

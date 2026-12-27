@@ -25,6 +25,9 @@ pub use pipeline::{estimate_bytes, Limits};
 /// The least clearance, plunge gap and lead-in, in mm.
 const MIN_GAP: f64 = 0.5;
 
+/// The most threads of a run, whatever the job states.
+const MAX_WORKERS: usize = 64;
+
 /// Everything the user enters. Saved as one file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,10 +123,12 @@ impl Job {
     /// The analysis settings as used: the air margin is at least one voxel,
     /// whatever the job states. Voxel centers stand for material up to most of
     /// a voxel away, so less would call thin cuts air, which the check on the
-    /// same grid cannot see.
-    fn used_analysis(&self) -> Settings {
+    /// same grid cannot see. And there are never too many threads to start.
+    #[doc(hidden)]
+    pub fn used_analysis(&self) -> Settings {
         let air_margin = self.analysis.air_margin.max(self.voxel);
-        Settings { air_margin, ..self.analysis.clone() }
+        let workers = self.analysis.workers.min(MAX_WORKERS);
+        Settings { air_margin, workers }
     }
 
     /// Refuses gaps so small that a G0 could touch a stock that is a little off.

@@ -85,6 +85,11 @@ both conventions; the self-test confirms refsim's half of this. V and tapered
 angles are included angles in camulator, half angle for refsim's taper.
 start_tool becomes tool 0. Voxel 0.25 mm (--voxel), air margin one voxel.
 
+A speed of G0. Where the machine has rapid_has_own_feed, F on a G0 line sets
+the speed of G0, which rs274 does not know: e2e.py takes it out of the text
+before rs274 reads it, leaves a comment that says it, and times G0 with it.
+fuzz.py also checks that a G0 line that is kept runs at the speed it had.
+
 Start position. rs274 assumes a start at 0 0 0. A G0 to X0 Y0 A0, 30 mm above
 the stock, is put in front of each program, and camulator's job has the same
 start.

@@ -329,6 +329,18 @@ struct Wanted {
     /// The F of a plunge.
     plunge: Option<f64>,
     new: bool,
+    /// Of a G0.
+    speed: Speed,
+}
+
+/// What speed a G0 must run at, 0 being the machine's own.
+#[derive(Clone, Copy)]
+enum Speed {
+    /// That of the input's G0.
+    Kept(f64),
+    /// A new one: none unless the input has one there, and then one, but no
+    /// faster than the input's fastest.
+    New { known: bool, fastest: f64 },
 }
 
 fn part(job: &Job, step: &Step, a: f64, b: f64, rapid: bool, slow: bool) -> Wanted {
@@ -344,6 +356,7 @@ fn part(job: &Job, step: &Step, a: f64, b: f64, rapid: bool, slow: bool) -> Want
         inverse: step.inverse,
         plunge: None,
         new: false,
+        speed: Speed::Kept(if step.rapid { step.feed } else { 0.0 }),
     }
 }
 
@@ -360,8 +373,10 @@ fn paths(
     // What becomes of the input: the pieces of every step, and the relinks.
     let mut wanted = Vec::new();
     let mut edits = done.plan.edits.iter().peekable();
-    // Where a relink that is under way started.
-    let mut relinking: Option<[f64; 4]> = None;
+    // Where a relink that is under way started, and whether G0 had a speed.
+    let mut relinking: Option<([f64; 4], bool)> = None;
+    let fastest = input.iter().map(|l| l.after.rapid_feed).fold(0.0, f64::max);
+    let known = |step: &Step| input[step.line].after.rapid_feed > 0.0;
     let zero = job.stock.program_zero();
     let rotates = input.iter().filter_map(|l| l.step).any(|s| s.from[3] != 0.0 || s.to[3] != 0.0);
     let top = match &job.machine.rotary {
@@ -392,15 +407,16 @@ fn paths(
                     if !job.machine.rapid_is_straight && changed > 1 {
                         return Err(format!("crooked G0: input line {}", step.line + 1));
                     }
-                    wanted.push(Wanted { new: true, ..new });
+                    let speed = Speed::New { known: known(&step), fastest };
+                    wanted.push(Wanted { new: true, speed, ..new });
                 }
                 Replacement::Slow { .. } => wanted.push(part(job, &step, a, b, false, true)),
                 Replacement::Relink { clear_z, plunge_from_z, plunge_feed, turns } => {
                     if starts {
-                        relinking = Some(step.at(a));
+                        relinking = Some((step.at(a), known(&step)));
                     }
                     if ends {
-                        let start = relinking.take().unwrap_or(step.from);
+                        let (start, known) = relinking.take().unwrap_or((step.from, false));
                         let mut end = step.at(b);
                         end[3] -= 360.0 * f64::from(turns);
                         let safe = clear.max(start[2]).max(step.at(b)[2]);
@@ -429,6 +445,7 @@ fn paths(
                                 inverse: false,
                                 plunge: (!rapid).then_some(plunge_feed),
                                 new: true,
+                                speed: Speed::New { known, fastest },
                             });
                         }
                     }
@@ -503,6 +520,19 @@ fn compare(job: &Job, w: &Wanted, s: &Step, tol: f64) -> Option<String> {
         return Some("G93 and G94 mixed up".into());
     }
     let resolution = 0.51 * 10f64.powi(-i32::from(job.machine.decimals));
+    if w.rapid {
+        let resolution = 10f64.powi(-i32::from(job.machine.decimals));
+        let right = match w.speed {
+            // Emit scales the F of a piece whose radius changes.
+            Speed::Kept(speed) => (s.feed - speed).abs() <= resolution + 0.013 * speed,
+            Speed::New { known, fastest } => {
+                (s.feed > 0.0) == known && s.feed <= fastest + resolution
+            }
+        };
+        if !right {
+            return Some(format!("G0 speed F{}", s.feed));
+        }
+    }
     if w.plunge.is_some_and(|plunge| (s.feed - plunge).abs() > resolution) {
         return Some(format!("plunges at F{}", s.feed));
     }
@@ -633,7 +663,8 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
         let motion = matches!((a.motion, b.motion), (Some(0), Some(1)))
             || matches!((a.motion, b.motion), (Some(1), Some(0))) && !inverse;
         let moved = (0..3).any(|k| a.at[k] != b.at[k] && (a.at[k] - b.at[k]).abs() > 2e-6);
-        if a.absolute != b.absolute || a.plane != b.plane || feed || motion || moved {
+        let rapid = (a.rapid_feed - b.rapid_feed).abs() > step.max(a.rapid_feed * 0.001);
+        if a.absolute != b.absolute || a.plane != b.plane || feed || rapid || motion || moved {
             return Err(format!("modes at the end: input {a:?}, output {b:?}"));
         }
     }

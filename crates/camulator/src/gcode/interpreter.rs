@@ -9,6 +9,9 @@ use super::{
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Feed;
 
+/// The most lines of one program. Each takes a few hundred bytes.
+const MAX_LINES: usize = 5_000_000;
+
 /// Interprets the whole text, from the machine at `start`.
 pub(super) fn run(
     text: &str,
@@ -17,6 +20,10 @@ pub(super) fn run(
     return_a: Option<DropTurns>,
     rapid_has_own_feed: bool,
 ) -> Result<Program> {
+    // Counted first: each line takes memory.
+    if text.split_inclusive('\n').nth(MAX_LINES).is_some() {
+        return Err(Error::new(format!("the program has more than {MAX_LINES} lines")));
+    }
     let mentioned = mentioned_axes(text, drop_turns.as_ref(), return_a.as_ref());
     let mut interpreter = Interpreter::new(start, mentioned, drop_turns, rapid_has_own_feed);
     interpreter.return_a = return_a;
@@ -63,6 +70,8 @@ impl Interpreter {
                 inverse_time: false,
                 feed: None,
                 written_feed: None,
+                rapid_feed: None,
+                written_rapid_feed: None,
                 selected_tool: 0,
                 loaded_tool: 0,
                 position: start.map(Some),
@@ -115,7 +124,7 @@ impl Interpreter {
             if unclosed_comment {
                 self.warn(id, "unclosed comment".into());
             }
-            return Ok(self.return_a_to_zero(id));
+            return self.return_a_to_zero(id);
         }
         let block = Block::read(code)?;
         if self.rapid_has_own_feed {
@@ -199,6 +208,7 @@ impl Interpreter {
             absolute: state.absolute,
             inverse_time: state.inverse_time,
             feed: None,
+            rapid_feed: None,
         };
         modes.apply(block, self.rapid_has_own_feed);
         if state.inverse_time != modes.inverse_time {
@@ -213,6 +223,10 @@ impl Interpreter {
         if let Some(feed) = modes.feed {
             state.written_feed = Some(feed);
             state.feed = Some(state.mm(feed));
+        }
+        if let Some(feed) = modes.rapid_feed {
+            state.written_rapid_feed = Some(feed);
+            state.rapid_feed = Some(state.mm(feed));
         }
         state.selected_tool = block.tool.unwrap_or(state.selected_tool);
         if block.change_tool {
@@ -290,7 +304,7 @@ impl Interpreter {
 
     /// Whole turns are dropped by the shift alone, then A goes to the
     /// program's zero as a G0 would, which no edit may touch.
-    fn return_a_to_zero(&mut self, line: LineId) -> LineContent {
+    fn return_a_to_zero(&mut self, line: LineId) -> LineResult<LineContent> {
         match self.state.position[3] {
             Some(position) => {
                 self.state.shift[3] = position - after_return_a(position - self.state.shift[3]);
@@ -307,8 +321,9 @@ impl Interpreter {
         self.certain[3] = true;
         self.lost[3] = false;
         let (Some(start), Some(end)) = ends else {
-            return LineContent::Barrier;
+            return Ok(LineContent::Barrier);
         };
+        let feed = self.rapid_speed(&start, &end)?;
         let id = self.program.moves.len() as MoveId;
         self.program.moves.push(Move {
             id,
@@ -316,13 +331,13 @@ impl Interpreter {
             motion: Motion::Rapid,
             start,
             end,
-            feed: None,
+            feed,
             tool: self.state.loaded_tool,
             stated: [false, false, false, true],
             certain,
             states_motion: false,
         });
-        LineContent::Move { id, has_other_commands: true }
+        Ok(LineContent::Move { id, has_other_commands: true })
     }
 
     /// A written axis word in mm or degrees. Rotary words are degrees in
@@ -369,7 +384,7 @@ impl Interpreter {
             _ => arc::motion(block, &self.state, mode == 3, &start, &end)?,
         };
         let feed = match motion {
-            Motion::Rapid => None,
+            Motion::Rapid => self.rapid_speed(&start, &end)?,
             _ if self.state.inverse_time => Some(inverse_time(block)?),
             _ => Some(Feed::Speed(self.speed(motion, &start, &end)?)),
         };
@@ -390,17 +405,27 @@ impl Interpreter {
         Ok(Some(id))
     }
 
+    /// The feed of a G0, None while the program has not given it a speed.
+    fn rapid_speed(&self, start: &Axes, end: &Axes) -> LineResult<Option<Feed>> {
+        if self.state.rapid_feed.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Feed::Speed(self.speed(Motion::Rapid, start, end)?)))
+    }
+
     fn speed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
         // Unit conversions leave a restated position a hair off.
         let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
-        let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && goes(3);
-        let feed = if only_rotary {
-            self.state.written_feed
-        } else {
-            self.state.feed
+        let straight = matches!(motion, Motion::Rapid | Motion::Linear);
+        let only_rotary = straight && !(0..3).any(goes) && goes(3);
+        let state = &self.state;
+        let (feed, written) = match motion {
+            Motion::Rapid => (state.rapid_feed, state.written_rapid_feed),
+            _ => (state.feed, state.written_feed),
         };
-        match feed {
+        match if only_rotary { written } else { feed } {
             Some(feed) if feed > 0.0 => Ok(feed),
+            _ if motion == Motion::Rapid => Err("G0 at F0".into()),
             _ => Err("feed move without a feed rate".into()),
         }
     }

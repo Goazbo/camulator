@@ -84,8 +84,9 @@ Segment ids are given in program order, so comparing ids compares time.
 
 A program may have at most 10 million segments (a real one of a million lines
 needs a few million, and ten million take gigabytes). They are counted, and a
-program with more is refused, before any memory is taken. Segmenting can be
-cancelled.
+program with more is refused, before any memory is taken. So are more than 5
+million lines. Segmenting can be cancelled. A job's worker count above 64
+counts as 64.
 
 A stock thinner than 2 voxels in any direction is refused: it would have few or
 no voxel centers, so all would be air and nothing verified.
@@ -99,12 +100,14 @@ A and arc together, however long segments may be: the 5 poses of 3.2 would be to
 far apart to describe its path.
 
 The machine's position before the program, and after M6, G28, G30 or G53, is not
-known. The start position the user sets only gives those moves a time, and G91
-moves a place. When a line states in G90 where an axis goes, and no line had
+known. The start position the user sets gives those moves a time, and G91 moves
+and arcs a place: what they cut from there is simulated, although it is a guess,
+and the optimizer makes nothing faster after it (6.1). When a line states in G90 where an axis goes, and no line had
 stated where it was (it is not "certain", see 6.1), the way there is unknown:
 its segments cut nothing, except that the end of the move counts if X, Y and Z
-are certain there. So nothing is cut or reported on the strength of a guess, and
-a G0 or plunge that ends in the stock is still seen. Arcs are taken as they are.
+are certain there. So such a way is not cut or reported on the strength of a
+guess, and a G0 or plunge that ends in the stock is still seen. Arcs are taken as
+they are.
 
 3.2 Curved movement
 
@@ -260,13 +263,19 @@ firmware: G0 is straight, because it runs as a G1 does, only faster.
 Controllers differ in what F on a G0 line does. Usually F is one setting for all
 moves. In Smoothieware G0 has a speed of its own, which such an F sets, and a
 line with only an F means G1. "rapid_has_own_feed" says which it is. New lines
-are right for both: F is never written with G0. Smoothieware also cuts a line up
+are right for both: F is never written with G0 where G0 has no speed of its own.
+
+Where it has one, F on a G0 line, with or without axes, sets it for every later
+G0, by the same speed rule as for feed moves, up to the axis limits. Before the
+program sets it, the controller's default holds, which is taken to be the axis
+limits. G0 moves are timed by it, and F0 refuses the next G0 as it does a feed
+move. A new G0 gets the highest speed that the program gives any G0, and none
+while the program has given none there. Smoothieware also cuts a line up
 into commands at its G, M and T words, and drops words that their command has no
 use for: the X10 of "G17 X10" or "G1 M8 X10", the F300 of "G90 F300". Makera's
 firmware ignores lower case letters, what follows a ( ) comment, and lines that
 begin with a line number and a code (read in GcodeDispatch.cpp). With this
-setting such lines are refused. The time of a G0 is always that
-of the speed limits; an F that slows it down is not counted.
+setting such lines are refused.
 
 In G93, inverse time feed, F says how long a G1, G2 or G3 takes: 1/F minutes
 for the whole move, whatever the F rule, and never converted from inches. No
@@ -282,7 +291,8 @@ Conventions [ASSUMED]:
   - A positive angle turns the tool relative to the stock by the right-hand
     rule about X, so the stock itself turns the other way. "reversed" flips the
     sign. The whole pose (tip and direction) turns about the center.
-  - G0 time is the slowest axis at its speed limit. Feed time follows the F
+  - G0 time is the slowest axis at its speed limit, or longer where G0 has a
+    speed of its own (5). Feed time follows the F
     rule, but is never faster than any axis's limit allows.
   - Clearance on rotary jobs is measured from the rotary center, as the stock's
     largest radius plus the distance of that center from the stock centerline.
@@ -426,7 +436,10 @@ Lead-in: when the next segment in the program after the run is a feed segment,
 whole segments are given back from the end of the run until they add up to at
 least the lead-in length, so the tool does not arrive at the material at rapid
 speed. A barrier in between, such as M8, or a move that is a barrier itself,
-changes nothing about this. If giving back reaches a G0, it stops there.
+changes nothing about this. If giving back reaches a G0, it stops there. The
+length is how far the tool tip travels relative to the stock: near the axis a
+turn moves it less than the segment's length (3.1), and where it does not move at
+all, more is given back.
 
 A job with a lead-in, clearance or plunge gap (6.2) below 0.5 mm is refused: a G0
 would touch a stock or tool that is a little off. 0.5 mm is also the default.
@@ -439,6 +452,11 @@ table of the controller. Normally the first positioning lines take care of this.
 What counts as air was judged from these positions, so X, Y and Z must all be
 certain at the start of a relink's first move and of each move made a G0 or
 slowed, whatever the move changes, and A too if the program ever turns it.
+
+A feed move that is not certain in this way and cuts was simulated at a guessed
+place, and what it removed there may make later moves look like air. So from the
+first such segment on nothing is made a G0 or relinked, and the plan names its
+line, which is shown as a warning. Slowing may go on.
 
 A relink goes from the start of the run's first segment to the end of its last.
 G0 in place has one edit for each move, over the part of the move in the run.
@@ -581,9 +599,13 @@ Settings that are not finite, or not more than zero, are errors.
     The plunge of a relink is written in G94. G93 and G94 are written on lines
     of their own where the mode changes, also before a mode line that stays
     inside an edit, so that it is read in the mode it had.
+  - Where G0 has a speed of its own, a G0 line gets an F when the controller's
+    G0 speed is not the one it should have: new G0, pieces of the original ones
+    and correction lines. Where the F does not fit, a line "G0 F.." goes before
+    it, never a bare F, which is G1.
   - After an edit, whatever the replaced lines had set and the new ones did not
-    is restored: G93 or G94, then on one line F (in G94), plane, G90/G91, and
-    motion G0 or G1. Nothing is written when nothing differs. A G1 is not
+    is restored: G93 or G94, then the speed of G0 with a line "G0 F..", then on
+    one line F (in G94), plane, G90/G91, and motion G0 or G1. Nothing is written when nothing differs. A G1 is not
     restored in G93, where it may not stand without an F: the next move line
     that relies on it gets it, as below. The motion code is left out when the
     next line is a move line with its own G code.

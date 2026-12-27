@@ -67,6 +67,7 @@ impl Job {
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };
 
+        let settings = self.used_analysis();
         let stages = slabs.len() * if original.is_some() { 3 } else { 2 };
         let mut started = 0;
         let mut stage = || {
@@ -75,11 +76,10 @@ impl Job {
         };
         let simulate = |loaded: Range<usize>, segments: &[Segment], progress: Stage| {
             let grid = create_layers(&self.stock, self.voxel, loaded)?;
-            sim::run(&grid, segments, tools, self.analysis.workers, &progress)?;
+            sim::run(&grid, segments, tools, settings.workers, &progress)?;
             Ok::<_, Error>(grid)
         };
 
-        let settings = self.used_analysis();
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
         let mut view = None;
@@ -93,7 +93,7 @@ impl Job {
             let grid = simulate(loaded.clone(), &segments, stage())?;
             tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
             if let Some((original, beside)) = beside {
-                comparison.add(&beside, &grid, counted, original, &segments, tools)?;
+                comparison.add(&beside, &grid, counted, original, &segments, tools, progress)?;
             }
             // The first slab starts where the whole grid does.
             let view = match &mut view {

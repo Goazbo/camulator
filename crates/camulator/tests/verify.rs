@@ -5,7 +5,7 @@ use std::ops::Range;
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::geom::{LineId, Pose, SegmentId};
 use camulator::segment::{Path, Segment};
-use camulator::sim::ToolMap;
+use camulator::sim::{Progress, ToolMap};
 use camulator::stock::StockShape;
 use camulator::tool::CutterShape;
 use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
@@ -96,7 +96,7 @@ impl Run {
 }
 
 fn report(before: &Run, after: &Run) -> Report {
-    compare(&before.simulated(), &after.simulated(), &ToolMap::new()).expect("a report")
+    compare(&before.simulated(), &after.simulated(), &ToolMap::new(), &common::recorder()).expect("a report")
 }
 
 /// The voxels in a box of indices.
@@ -158,7 +158,7 @@ fn left_in_the_middle(off: f64) -> Report {
     let before = run(cube(8), &[(segment.clone(), &block)]);
     let after = run(grid, &[(segment, &rest)]);
     let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 2.0 })]);
-    compare(&before.simulated(), &after.simulated(), &tools).unwrap()
+    compare(&before.simulated(), &after.simulated(), &tools, &common::recorder()).unwrap()
 }
 
 #[test]
@@ -183,7 +183,7 @@ fn first_by_a_g0(off: f64) -> Report {
     let before = run(cube(8), &[(segment.clone(), &[middle]), (g0.clone(), &[])]);
     let after = run(grid, &[(segment, &[]), (g0, &[middle])]);
     let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 2.0 })]);
-    compare(&before.simulated(), &after.simulated(), &tools).unwrap()
+    compare(&before.simulated(), &after.simulated(), &tools, &common::recorder()).unwrap()
 }
 
 #[test]
@@ -471,8 +471,8 @@ fn grids_that_do_not_match_are_an_error() {
         ("only the voxel size", blank(2.0, [4, 4, 4], [0.5, -1.5, -1.5]).unwrap()),
     ] {
         let (a, b) = (one_cut(cube(4), &[]), one_cut(other, &[]));
-        assert!(compare(&a.simulated(), &b.simulated(), &ToolMap::new()).is_err(), "{name}");
-        assert!(compare(&b.simulated(), &a.simulated(), &ToolMap::new()).is_err(), "{name}, swapped");
+        assert!(compare(&a.simulated(), &b.simulated(), &ToolMap::new(), &common::recorder()).is_err(), "{name}");
+        assert!(compare(&b.simulated(), &a.simulated(), &ToolMap::new(), &common::recorder()).is_err(), "{name}, swapped");
     }
 }
 
@@ -496,7 +496,7 @@ fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
         });
         let local = core.start - loaded.start..core.end - loaded.start;
         comparison
-            .add(&a, &b, local, &before.segments, &after.segments, &ToolMap::new())
+            .add(&a, &b, local, &before.segments, &after.segments, &ToolMap::new(), &common::recorder())
             .unwrap();
     }
     comparison.report(&before.segments, &after.segments)
@@ -541,4 +541,17 @@ fn random_results_are_the_same_in_slabs() {
         });
         assert_same_in_slabs(&before, &after);
     }
+}
+
+#[test]
+fn the_looks_at_the_segments_can_be_cancelled() {
+    // A voxel in the middle that only one program cuts has to be looked at.
+    let before = run(cube(9), &[(feed(0), &[])]);
+    let after = run(cube(9), &[(feed(0), &[[4, 4, 4]])]);
+    let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 1.0 })]);
+    let compared = |progress: &dyn Progress| {
+        compare(&before.simulated(), &after.simulated(), &tools, progress).map(|_| ())
+    };
+    compared(&common::recorder()).expect("a report");
+    assert!(compared(&common::Limited::new(0)).is_err());
 }

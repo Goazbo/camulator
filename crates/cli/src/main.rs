@@ -23,6 +23,10 @@ const USAGE: &str = "usage:
   camulator serve    [--address ADDR]
   camulator --help";
 
+/// After the number of the line in Plan::stopped_at.
+const STOPPED: &str =
+    "cuts where X, Y, Z or A was never stated, so nothing after it was made faster";
+
 const DEFAULT_ADDRESS: &str = "127.0.0.1:8137";
 
 type Outcome<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -126,6 +130,9 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
                 .slow_down
                 .as_ref()
                 .map(|_| highest_loads(&before.analysis, &before.segments));
+            if let Some(line) = optimized.plan.stopped_at {
+                let _ = writeln!(err, "warning: line {} {STOPPED}", u64::from(line) + 1);
+            }
             finish(&optimized, loads_before, &path, override_check, out, err)?;
         }
         Command::Serve { address } => {

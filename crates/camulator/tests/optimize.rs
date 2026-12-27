@@ -99,8 +99,9 @@ fn analysed(program: &Program, classes: &[&str]) -> (Vec<Segment>, Analysis) {
         for (i, letter) in letters.chars().enumerate() {
             let id = segments.len() as u32 + 1;
             let (t0, t1) = (i as f64 / count as f64, (i + 1) as f64 / count as f64);
-            let pose = Pose {
-                tip: [0.0; 3],
+            // The tip travels the whole of it.
+            let pose = |t: f64| Pose {
+                tip: [travel * t, 0.0, 0.0],
                 axis: [0.0, 0.0, 1.0],
             };
             let rapid = m.motion == Motion::Rapid;
@@ -111,8 +112,8 @@ fn analysed(program: &Program, classes: &[&str]) -> (Vec<Segment>, Analysis) {
                 t0,
                 t1,
                 path: Path::Straight {
-                    start: pose,
-                    end: pose,
+                    start: pose(t0),
+                    end: pose(t1),
                 },
                 rapid,
                 tool: m.tool,
@@ -1007,7 +1008,7 @@ fn line_fates_say_what_becomes_of_every_line() {
          one_move, &[rapid((0, 0.0), (0, 0.25)), rapid((0, 0.5), (0, 1.0))], &[Split]),
     ];
     for (name, text, edits, expected) in cases {
-        let plan = Plan { edits: edits.to_vec() };
+        let plan = Plan { edits: edits.to_vec(), ..Plan::default() };
         assert_eq!(line_fates(&program(text), &plan), expected, "{name}");
     }
 }
@@ -1429,7 +1430,7 @@ fn a_line_with_a_slow_edit_is_slowed() {
         slow((0, 0.5), (0, 0.75), 100.0),
         slow((1, 0.0), (1, 1.0), 100.0),
     ];
-    let fates = line_fates(&program, &Plan { edits });
+    let fates = line_fates(&program, &Plan { edits, ..Plan::default() });
     assert_eq!(fates, [LineFate::Slowed, LineFate::Slowed]);
 }
 
@@ -1724,4 +1725,53 @@ fn a_program_that_needs_its_turns_keeps_them() {
         let text = format!("G1 X30 A200 F600\n{rest}");
         assert_eq!(turns_of(&text, &[&long]), [0], "{rest}");
     }
+}
+
+/// A turn that hardly moves the tip is not counted as distance before the
+/// material: the tool would arrive too fast, much closer than the lead-in.
+#[test]
+fn the_lead_in_is_measured_at_the_tip() {
+    let program = program("G1 X10 F600\nG1 X20\n");
+    let (mut segments, analysis) = analysed(&program, &[AIR10, "cccccccccc"]);
+    // The tip travels 0.1 mm in each of the last five, whatever their length.
+    for (i, segment) in segments.iter_mut().enumerate().take(10).skip(5) {
+        let pose = |x: f64| Pose { tip: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0] };
+        let x = (i - 5) as f64 * 0.1;
+        segment.path = Path::Straight { start: pose(x), end: pose(x + 0.1) };
+    }
+    for i in 0..5 {
+        let pose = |x: f64| Pose { tip: [x, 0.0, 0.0], axis: [0.0, 0.0, 1.0] };
+        segments[i].path = Path::Straight { start: pose(i as f64), end: pose(i as f64 + 1.0) };
+    }
+    let settings = OptimizeSettings { lead_in: 0.6, min_air_run: 0.0, ..settings() };
+    let plan = plan(&program, &segments, &analysis, &machine(), &stock(), &settings).unwrap();
+    // 0.5 mm of the short ones and one long one are given back.
+    let end = plan.edits.last().expect("an edit").to;
+    assert!((end.t - 0.4).abs() < 1e-9, "{plan:?}");
+}
+
+/// Planning must take time in proportion to the program. With a look at all
+/// moves for each run, this takes minutes.
+#[test]
+fn a_million_short_air_moves_are_planned_in_time() {
+    const COUNT: usize = 200_000;
+    let mut text = String::from("G0 X0 Y0 Z4\n");
+    for i in 0..COUNT {
+        text.push_str(if i % 2 == 0 { "G1 X1 F600\n" } else { "G1 X0 F600\n" });
+    }
+    let mut program = program(&text);
+    // A has not been stated: whether the program turns it matters.
+    program.moves.iter_mut().for_each(|m| m.certain[3] = false);
+    let mut classes = vec!["a"; program.moves.len()];
+    // A run of five moves, then a cut.
+    for class in classes.iter_mut().step_by(6) {
+        *class = "c";
+    }
+    let (segments, analysis) = analysed(&program, &classes);
+    let settings = OptimizeSettings { lead_in: 0.5, min_air_run: 0.0, ..settings() };
+    let start = std::time::Instant::now();
+    let plan = plan(&program, &segments, &analysis, &machine(), &stock(), &settings).unwrap();
+    let took = start.elapsed();
+    assert!(plan.edits.len() > COUNT / 8);
+    assert!(took.as_secs() < 20, "{took:?}");
 }

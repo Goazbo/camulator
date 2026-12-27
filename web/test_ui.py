@@ -528,6 +528,29 @@ def inverse_time(b, work):
     b.wait("document.querySelector('#report table')")
 
 
+def edited_machine(b):
+    """A job whose machine is not the profile of its name, as after an edit of
+    the file, shows it as its own."""
+    chosen = "document.querySelector('#machine').selectedOptions[0].text"
+    name = server_job(b)["machine"]["name"]
+    assert b.js(chosen) == name
+    b.js("""(async () => { const job = await (await fetch('/api/job')).json();
+        job.machine.max_rate[0] += 1;
+        await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
+    b.call("Page.reload")
+    b.sleep(0.5)
+    status(b, "Ready")
+    b.wait(f"{chosen} === {json.dumps(name + ' (as in the job)')}")
+    # The profile can be chosen again.
+    profile = b.js(f"[...document.querySelector('#machine').options].find(o => o.text === {json.dumps(name)}).value")
+    old = server_job(b)["machine"]["max_rate"][0]
+    b.enter("#machine", profile, "change")
+    end = time.time() + 10
+    while server_job(b)["machine"]["max_rate"][0] != old - 1:
+        assert time.time() < end, server_job(b)["machine"]
+        b.sleep(0.1)
+
+
 def flow(b, url, work, server_box):
     b.call("Page.navigate", url=url)
     status(b, "Ready")
@@ -769,6 +792,8 @@ def flow(b, url, work, server_box):
 
     two_tools(b, work)
     inverse_time(b, work)
+
+    edited_machine(b)
 
     errors = list(b.errors)
 

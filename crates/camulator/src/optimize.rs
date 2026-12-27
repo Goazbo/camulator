@@ -6,9 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{Motion, Move, Program};
-use crate::geom::{positive, zero_or_more, Axes, Error, LineId, MoveId, Result};
+use crate::geom::{positive, zero_or_more, Axes, Error, LineId, MoveId, Result, Vec3};
 use crate::machine::{Feed, Machine};
-use crate::segment::Segment;
+use crate::segment::{Path, Segment};
 use crate::stock::Stock;
 
 mod slow;
@@ -69,6 +69,10 @@ pub struct Edit {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub edits: Vec<Edit>,
+    /// The line that cuts from a place the program has not stated. What it
+    /// removes there may be wrong, so nothing from it on is made G0 or
+    /// relinked.
+    pub stopped_at: Option<LineId>,
 }
 
 /// The points a relink from `start` to `end` goes through: up, over, down and,
@@ -121,7 +125,7 @@ pub fn plan(
     if analysis.results.len() != segments.len() {
         return Err(Error::new("the analysis does not belong to these segments"));
     }
-    let planner = Planner {
+    let mut planner = Planner {
         program,
         segments,
         machine,
@@ -129,7 +133,10 @@ pub fn plan(
         joinable: joinable(program, segments, analysis),
         blocked_before: blocked_before(program),
         clear_z: machine.clearance_z(stock, settings.clearance, program.rotates()),
+        turns: program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]),
+        fastest_rapid: program.fastest_rapid(),
     };
+    let stopped_at = planner.stop_at_a_guessed_cut(analysis)?;
     let mut edits = Vec::new();
     let mut at = 0;
     while at < segments.len() {
@@ -156,7 +163,7 @@ pub fn plan(
             (a.from.move_id.cmp(&b.from.move_id)).then(a.from.t.total_cmp(&b.from.t))
         });
     }
-    Ok(Plan { edits })
+    Ok(Plan { edits, stopped_at })
 }
 
 /// Only programs in mm throughout are optimized.
@@ -225,9 +232,47 @@ struct Planner<'a> {
     blocked_before: Vec<usize>,
     /// The clearance plane, in program coordinates.
     clear_z: f64,
+    /// Whether the program ever turns A, or states it.
+    turns: bool,
+    /// See Program::fastest_rapid.
+    fastest_rapid: Option<f64>,
 }
 
 impl Planner<'_> {
+    /// Ends all runs before the first feed segment that cuts from a guessed
+    /// place, and gives its line.
+    fn stop_at_a_guessed_cut(&mut self, analysis: &Analysis) -> Result<Option<LineId>> {
+        for (i, (segment, result)) in self.segments.iter().zip(&analysis.results).enumerate() {
+            if segment.rapid || result.class != Class::Cutting {
+                continue;
+            }
+            let moves = self.moves(segment.move_id, segment.move_id)?;
+            if !self.is_certain(&moves[0]) {
+                self.joinable[i..].fill(false);
+                return Ok(Some(segment.line));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The speed a new G0 gets where the line `line` of the program is. None
+    /// while the program has given G0 none.
+    fn new_rapid(&self, line: LineId) -> Option<Feed> {
+        let known = self.program.lines.get(line as usize)?.state_after.rapid_feed;
+        known.and(self.fastest_rapid).map(Feed::Speed)
+    }
+
+    /// The minutes of a new G0.
+    fn rapid_minutes(&self, from: &Axes, to: &Axes, feed: Option<Feed>) -> f64 {
+        let mut path = (to[0] - from[0]).hypot(to[1] - from[1]).hypot(to[2] - from[2]);
+        // As the written line reads: a hair is no travel, and a turn without
+        // travel takes its degrees at the speed.
+        if path <= SAME {
+            path = 0.0;
+        }
+        self.machine.duration(from, to, path, feed)
+    }
+
     /// The first segment after the run that starts at `from`.
     fn run_end(&self, from: usize) -> usize {
         let mut end = from + 1;
@@ -245,7 +290,8 @@ impl Planner<'_> {
         next > last + 1 && self.blocked_before[next] > self.blocked_before[last + 1]
     }
 
-    /// The end of the run once the lead-in has been given back.
+    /// The end of the run once the lead-in has been given back, measured by how
+    /// far the tip travels.
     fn lead_in(&self, from: usize, end: usize) -> usize {
         if !self.segments.get(end).is_some_and(|next| !next.rapid) {
             return end;
@@ -254,7 +300,7 @@ impl Planner<'_> {
         let mut length = 0.0;
         while end > from && length + SAME < self.settings.lead_in && !self.segments[end - 1].rapid {
             end -= 1;
-            length += self.segments[end].length;
+            length += tip_travel(&self.segments[end]);
         }
         end
     }
@@ -293,8 +339,7 @@ impl Planner<'_> {
     /// starts? If not, what counts as air may be a cut. An A that the program
     /// never turns is where the user said.
     fn is_certain(&self, m: &Move) -> bool {
-        let turns = || self.program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]);
-        m.certain[..3] == [true; 3] && (m.certain[3] || !turns())
+        m.certain[..3] == [true; 3] && (m.certain[3] || !self.turns)
     }
 
     /// G0 along the path, for each feed move of the run where that is possible
@@ -317,7 +362,7 @@ impl Planner<'_> {
                 continue;
             }
             let minutes: f64 = part.iter().map(|s| s.minutes).sum();
-            let rapid = self.machine.duration(&start, &end, 0.0, None);
+            let rapid = self.rapid_minutes(&start, &end, self.new_rapid(m.line));
             if rapid + SAME < minutes {
                 saved += minutes - rapid;
                 edits.push(Edit {
@@ -352,7 +397,8 @@ impl Planner<'_> {
         let turns = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
 
         let [up, over, down, end] = relink_path(start, end, turns, clear_z, plunge_from_z);
-        let g0 = |from: &Axes, to: &Axes| self.machine.duration(from, to, 0.0, None);
+        let speed = self.new_rapid(first.line);
+        let g0 = |from: &Axes, to: &Axes| self.rapid_minutes(from, to, speed);
         let plunge = plunge_from_z - end[2];
         let after = g0(&start, &up)
             + g0(&up, &over)
@@ -392,6 +438,18 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
         positive("the lowest feed", slow_down.min_feed)?;
     }
     Ok(())
+}
+
+/// How far the tool tip goes, relative to the stock. A turn near the axis
+/// moves it far less than the segment's length.
+fn tip_travel(segment: &Segment) -> f64 {
+    let between = |a: Vec3, b: Vec3| (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+    match &segment.path {
+        Path::Straight { start, end } => between(start.tip, end.tip),
+        // Chords fall short of a curve: then a little more is given back.
+        Path::Curved(poses) => poses.windows(2).map(|p| between(p[0].tip, p[1].tip)).sum(),
+        Path::Unknown => segment.length,
+    }
 }
 
 /// How many blocking lines come before each line.

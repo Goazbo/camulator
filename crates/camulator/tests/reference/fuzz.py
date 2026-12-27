@@ -67,8 +67,11 @@ class Program:
     """Lines of gcode, and where the machine is after them, as the program
     states it: without the G92 shift."""
 
-    def __init__(self, rng, box, safe, rotary):
+    def __init__(self, rng, box, safe, rotary, own_feed):
         self.rng, self.safe, self.rotary = rng, safe, rotary
+        # G0 has a speed of its own, and Smoothieware ignores numbered and lower
+        # case lines: refused for it.
+        self.own_feed = own_feed
         self.x0, self.x1, self.y0, self.y1, self.z0, self.z1 = box
         self.lines = []
         self.pos = {"X": 0.0, "Y": 0.0, "Z": self.z1 + 30, "A": 0.0}
@@ -91,15 +94,15 @@ class Program:
         if feed is not None and g == 1:
             words.append(f"F{feed}")
             self.feed = feed
-        if g == 0 and rng.random() < 0.05:
+        if g == 0 and rng.random() < (0.3 if self.own_feed else 0.05):
             # for G1 too, unless this machine's G0 has a speed of its own
             words.append(f"F{self.new_feed()}")
         line = " ".join(words)
-        if rng.random() < 0.05:
+        if rng.random() < 0.05 and not self.own_feed:
             line = line.lower()
         if rng.random() < 0.05:
             line = line.replace(" ", "")
-        if rng.random() < 0.04:
+        if rng.random() < 0.04 and not self.own_feed:
             line = f"N{rng.randrange(1, 9999)} {line}"
         if rng.random() < 0.04:
             line += " (cut)" if rng.random() < 0.5 else " ; cut"
@@ -129,6 +132,8 @@ class Program:
     def sometimes_between(self):
         """Lines that are not moves, between moves."""
         r = self.rng
+        if self.own_feed and r.random() < 0.02:
+            self.add(f"G0 F{self.new_feed()}")
         if r.random() < 0.06:
             self.add(r.choice(("M8", "M9", "G4 P0.1", "M3 S9000", "", "(layer)", "G40",
                                f"F{self.new_feed()}", "S8000")))
@@ -485,7 +490,7 @@ def generate(seed, base_machine):
                           "max_line_length": r.choice((None, None, 63, 48)),
                           "rapid_has_own_feed": r.random() < 0.5}
 
-    p = Program(r, box, safe, turning)
+    p = Program(r, box, safe, turning, machine["dialect"]["rapid_has_own_feed"])
     p.add("G21 G90 G17 G94")
     p.add("T1 M6")
     p.add(f"G0 Z{safe}")
@@ -521,6 +526,8 @@ def generate(seed, base_machine):
     # It ignores G93 too.
     if not machine["dialect"]["rapid_has_own_feed"] and r.random() < 0.6:
         p.lines = inverse_time(r, p.lines, header)
+    if machine["dialect"]["rapid_has_own_feed"]:
+        p.lines = tagged(p.lines, machine["dialect"]["max_line_length"])
     ending = "\r\n" if r.random() < 0.15 else "\n"
     gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
 
@@ -533,6 +540,48 @@ def generate(seed, base_machine):
     job = make_job(r, refjob, gcode, machine, voxel)
     job["_header"] = header
     return job, job_text(refjob), notes
+
+
+def tagged(lines, limit):
+    """The G0 lines get a comment of their own, by which check() finds those
+    that the output keeps and compares the speed they run at."""
+    out = []
+    rows = e2e.rapid_lines("\n".join(lines))
+    for number, (line, parts, _, motion, _) in enumerate(rows):
+        code = "".join(s for s in parts if not s.startswith(("(", ";")))
+        if motion == 0 and re.search(r"(?i)[XYZA]", code):
+            tag = f"(k{number})"
+            at = line.find(";") if ";" in line else len(line)
+            longer = f"{line[:at]} {tag}{line[at:]}"
+            if not limit or len(longer) <= limit:
+                line = longer
+        out.append(line)
+    return out
+
+
+def wrong_rapids(job, output):
+    """The speed of G0, where it has its own: a G0 line that is kept runs at the
+    input's, none is faster than the input's fastest, and the program leaves the
+    input's behind."""
+    def read(text):
+        rows = list(e2e.rapid_lines(text.rstrip("\r\n")))
+        tags = {}
+        for line, _, _, _, speed in rows:
+            for tag in re.findall(r"\(k\d+\)", line):
+                tags[tag] = speed
+        speeds = [row[4] for row in rows]
+        return tags, max(speeds, default=0.0), speeds[-1] if speeds else 0.0
+
+    had, fastest, last = read(job["gcode"])
+    has, its_fastest, its_last = read(output)
+    for tag, speed in has.items():
+        if abs(speed - had.get(tag, speed)) > 0.001:
+            return f"the kept line {tag} runs at {speed}, not {had[tag]}"
+    if its_fastest > fastest + 0.001:
+        return f"a G0 at {its_fastest}, above the input's {fastest}"
+    if abs(its_last - last) > 0.001:
+        return f"the program ends with G0 at {its_last}, not {last}"
+    return None
 
 
 def inverse_time(r, lines, start):
@@ -651,7 +700,7 @@ def refjob_of(job):
 
 # ----------------------------------------------- what rs274 refuses, worked out
 
-WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
+WORD = e2e.WORD
 
 
 def without_g92(text, start):
@@ -707,28 +756,6 @@ def without_g92(text, start):
             out.append(line)
             continue
         out.append(end)
-    return "\n".join(out)
-
-
-def own_rapid_feed(text):
-    """For a machine whose G0 has a speed of its own, which rs274 does not know:
-    an F on a G0 line is left out, and a line with only an F says its G1."""
-    motion, out = None, []
-    for line in text.split("\n"):
-        parts = re.split(r"(\([^)]*\)?|;.*)", line.rstrip("\r"))
-        code = "".join(s for s in parts if not s.startswith(("(", ";")))
-        words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
-        for k, v in words:
-            if k == "G" and v in (0, 1, 2, 3):
-                motion = v
-        letters = {k for k, _ in words} - {"N"}
-        if letters == {"F"}:
-            motion = 1
-            line = "G1 " + re.sub(r"^\s*[Nn]\d+", "", line)
-        elif motion == 0 and "F" in letters:
-            line = "".join(s if s.startswith(("(", ";")) else re.sub(r"(?i)F\s*[\d.]+", "", s)
-                           for s in parts)
-        out.append(line)
     return "\n".join(out)
 
 
@@ -899,6 +926,11 @@ def check(tools, args, job, jobtext, name="case"):
     if output == job["gcode"]:
         result.seen["output is the input"] += 1
         return result
+    if job["machine"]["dialect"]["rapid_has_own_feed"]:
+        result.seen["edited with a speed of G0 of its own"] += 1
+        wrong = wrong_rapids(job, output)
+        if wrong:
+            result.problems["G0 speed"] = wrong
     had = set(job["gcode"].splitlines())
     new = [line for line in output.splitlines() if line not in had]
     if any(re.match(r"G0?[23] ", line) for line in new):
@@ -926,8 +958,6 @@ def check(tools, args, job, jobtext, name="case"):
     sims = []
     for tag, text in (("orig", job["gcode"]), ("opt", output)):
         flat = base + f".{tag}.flat.nc"
-        if job["machine"]["dialect"]["rapid_has_own_feed"]:
-            text = own_rapid_feed(text)
         with open(flat, "w", newline="") as f:
             f.write(without_g92(text, start))
         try:

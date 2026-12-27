@@ -822,6 +822,8 @@ fn state_before_any_command_is_the_default() {
         inverse_time: false,
         feed: None,
         written_feed: None,
+        rapid_feed: None,
+        written_rapid_feed: None,
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
@@ -841,6 +843,8 @@ fn state_after_each_line_records_every_field() {
         inverse_time: false,
         feed: Some(200.0),
         written_feed: Some(200.0),
+        rapid_feed: None,
+        written_rapid_feed: None,
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
@@ -1609,7 +1613,7 @@ fn f_on_a_g0_line_is_the_feed_of_g1_only_if_they_share_it() {
     // The G0 is in effect on the third line, though not written there.
     let text = "G1 X1 F500\nG0 X2 F3000\nX3 F2000\nG1 X4\n";
     assert_eq!(feeds_if(text, false), [Some(500.0), None, None, Some(2000.0)]);
-    assert_eq!(feeds_if(text, true), [Some(500.0), None, None, Some(500.0)]);
+    assert_eq!(feeds_if(text, true), [Some(500.0), Some(3000.0), Some(2000.0), Some(500.0)]);
 }
 
 #[test]
@@ -1617,6 +1621,9 @@ fn a_line_with_only_f_means_g1_if_g0_has_its_own_feed() {
     let text = "G1 X1 F500\nG0 X2\nF600\nX3\n";
     assert_eq!(feeds_if(text, false), [Some(500.0), None, None]);
     assert_eq!(feeds_if(text, true), [Some(500.0), None, Some(600.0)]);
+    // Without axes too, and it holds for every later G0, in mm also in inches.
+    let text = "G0 F800\nG1 X1 F500\nG0 X2\nG20\nG0 X1\nG0 A90 F60\n";
+    assert_eq!(feeds_if(text, true), [Some(500.0), Some(800.0), Some(800.0), Some(60.0)]);
 }
 
 #[test]

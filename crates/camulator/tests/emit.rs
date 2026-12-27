@@ -75,6 +75,7 @@ fn relink(text: &str, from: (u32, f64), to: (u32, f64)) -> Edit {
 fn emitted_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
     let program = program_on(text, machine);
     let plan = Plan {
+        stopped_at: None,
         edits: edits.to_vec(),
     };
     emit(&program, &plan, machine).unwrap_or_else(|e| panic!("{e} for {text:?}"))
@@ -158,6 +159,14 @@ impl Want {
 /// The moves of the output, as the original program and the plan require.
 fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
     let mut want = Vec::new();
+    // Where G0 has its own speed, new ones get the fastest that the program
+    // gives it, once it has given one.
+    let speeds = program.lines.iter().filter_map(|line| line.state_after.rapid_feed);
+    let fastest = speeds.reduce(f64::max);
+    let new_rapid = |m: &Move| {
+        let known = program.lines[m.line as usize].state_after.rapid_feed;
+        known.and(fastest).map(Feed::Speed)
+    };
     for m in &program.moves {
         let mut done = 0.0;
         for e in edits
@@ -186,7 +195,7 @@ fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
                 })
             };
             match e.replacement {
-                Replacement::Rapid => step(Motion::Rapid, start, end, None),
+                Replacement::Rapid => step(Motion::Rapid, start, end, new_rapid(m)),
                 // The same path, at its own F.
                 Replacement::Slow { feed } => {
                     want.push(Want {
@@ -209,9 +218,10 @@ fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
                     over[2] = clear_z;
                     let mut down = end;
                     down[2] = plunge_from_z;
-                    step(Motion::Rapid, start, up, None);
-                    step(Motion::Rapid, up, over, None);
-                    step(Motion::Rapid, over, down, None);
+                    let speed = new_rapid(&program.moves[e.from.move_id as usize]);
+                    step(Motion::Rapid, start, up, speed);
+                    step(Motion::Rapid, up, over, speed);
+                    step(Motion::Rapid, over, down, speed);
                     step(Motion::Linear, down, end, Some(Feed::Speed(plunge_feed)));
                 }
             }
@@ -1014,6 +1024,7 @@ fn the_f_of_a_kept_g0_line_is_not_taken_for_the_feed_of_g1() {
 fn a_plan_for_a_program_with_an_inch_line_is_an_error_that_names_the_first() {
     let program = program("G1 X10 F600\nG1 X20\nG20\nG1 X1\nG21\n");
     let plan = Plan {
+        stopped_at: None,
         edits: vec![rapid((0, 0.0), (0, 1.0))],
     };
     let error = emit(&program, &plan, &machine()).expect_err("an inch line");
@@ -1728,7 +1739,7 @@ const THREE: &str = "G1 X10 F600\nG1 X20\nG1 X30\n";
 #[track_caller]
 fn assert_refused_on(text: &str, edits: Vec<Edit>, machine: &Machine) {
     let program = program_on(text, machine);
-    let plan = Plan { edits };
+    let plan = Plan { edits, ..Plan::default() };
     match emit(&program, &plan, machine) {
         Ok(out) => panic!("accepted {:?}:\n{out}", plan.edits),
         Err(e) => assert!(!e.message.is_empty()),
@@ -2439,7 +2450,7 @@ fn return_a_turns_the_same_way_after_skipped_turns() {
     for (a, turns) in [(10, 1), (-10, -1), (370, 1), (10, 0)] {
         let text = format!("F600\nG1 X0 Y0 Z10 A0\nG0 A{a}\nG91\nG1\nG92.4 A0 R0\nX1\nG90\nG0 A5\n");
         let program = program_on(&text, &machine);
-        let plan = Plan { edits: vec![skipping(1, 1, turns)] };
+        let plan = Plan { edits: vec![skipping(1, 1, turns)], ..Plan::default() };
         let out = emit(&program, &plan, &machine).unwrap();
         let got = program_on(&out, &machine);
         // What the return and the lines after it turn: the last two.
@@ -2460,7 +2471,7 @@ fn assert_turned(cases: &[(&str, &str)], machine: &Machine) {
     for &(rest, out) in cases {
         let text = format!("{ONE_TURN}{rest}");
         let program = program_on(&text, machine);
-        let plan = Plan { edits: vec![skipping(1, 1, 1)] };
+        let plan = Plan { edits: vec![skipping(1, 1, 1)], ..Plan::default() };
         let got = emit(&program, &plan, machine).unwrap_or_else(|e| panic!("{e} for {rest:?}"));
         assert_eq!(got, format!("{ONE_TURN_OUT}{out}"), "{rest:?}");
     }
@@ -2542,7 +2553,7 @@ fn drop_turns_leaves_what_is_left_of_each() {
 fn turns_of_several_relinks_add_up() {
     let text = format!("{ONE_TURN}G1 X20 A370 M8\nG1 X30 A1090\nG1 X40 A1100\n");
     let program = program(&text);
-    let plan = Plan { edits: vec![skipping(1, 1, 1), skipping(3, 3, 2)] };
+    let plan = Plan { edits: vec![skipping(1, 1, 1), skipping(3, 3, 2)], ..Plan::default() };
     let out = emit(&program, &plan, &machine()).unwrap();
     let rest = "G1 X20 A10 M8\nG0 Z10\nG0 X30 A10\nG0 Z1\nG1 Z0 F150\nF600\nG1 X40 A20\n";
     assert_eq!(out, format!("{ONE_TURN_OUT}{rest}"));
@@ -2554,7 +2565,7 @@ fn new_pieces_after_a_skip_are_written_less_the_turns() {
     let slow = edit((2, 0.5), (2, 1.0), Replacement::Slow { feed: Feed::Speed(100.0) });
     let program = program(&text);
     for last in [slow, rapid((2, 0.5), (2, 1.0))] {
-        let plan = Plan { edits: vec![skipping(1, 1, 1), last] };
+        let plan = Plan { edits: vec![skipping(1, 1, 1), last], ..Plan::default() };
         let out = emit(&program, &plan, &machine()).unwrap();
         assert!(out.contains("X20 A180"), "{out}");
         assert!(out.contains("X30 A360"), "{out}");

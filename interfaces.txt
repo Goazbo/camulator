@@ -36,7 +36,8 @@ errors, to catch typing mistakes.
     feed. plunge_feed and min_feed are speeds also then.
     air_margin: less than one voxel is used as one voxel. voxel: at most half
     the thinnest side of the stock, and in practice at most half the thinnest
-    pass. A program may have at most 10 million segments.
+    pass. A program may have at most 5 million lines and 10 million segments.
+    workers: more than 64 count as 64.
     clearance is above the stock. plunge_gap: how far above the end of the way
     down G0 ends and plunge_feed begins. lead_in: how far before material a G0
     along the path ends. All three are at least 0.5 mm. slow_down lowers the F of
@@ -231,7 +232,10 @@ Optimized result: 409 while there is none.
                       "new_rapid_cuts": [line of the new program],
                       "minutes_before", "minutes_after",
                       "highest_loads_before", "highest_loads_after"},
-           "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted" | "Slowed"]}
+           "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted" | "Slowed"],
+           "warnings": [{"line": number, "message"}]}
+      warnings: that nothing was made faster after a line that cuts from a
+      place the program has not stated; else [].
       highest_loads_*: {"<T number>": mm3/min}, one for each tool that cuts.
       fates: one per original line.
   GET /api/optimized/gcode?override=true|false
@@ -274,6 +278,8 @@ optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
            With slow_down also "slow edits: N", and for each tool that cuts
            "highest load of T1 before X mm3/min",
            "highest load of T1 after X mm3/min", one decimal.
+           A warning if nothing was made faster after some line, as it cuts where
+           X, Y, Z or A was never stated.
            A reminder that chuck and clamps are not checked. Original G0 moves
            that cut are warnings.
 

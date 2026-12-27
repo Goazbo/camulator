@@ -7,7 +7,7 @@ use crate::analysis::Analysis;
 use crate::cut::{touches, CURVE_TOLERANCE};
 use crate::geom::{Error, LineId, Result};
 use crate::segment::Segment;
-use crate::sim::ToolMap;
+use crate::sim::{Progress, ToolMap};
 use crate::voxel::{blank, VoxelGrid, MATERIAL};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,12 +47,20 @@ const SAME_SURFACE: f64 = 2.0 * CURVE_TOLERANCE;
 /// Voxels looked at this closely, at most, as each look takes every segment.
 /// Those after them count.
 const MAX_LOOKS: u32 = 100;
+/// How many segments are looked at between two checks for cancelling.
+const CANCEL_EVERY: usize = 4096;
 
 /// Grids of different size or position are an error.
-pub fn compare(before: &Simulated, after: &Simulated, tools: &ToolMap) -> Result<Report> {
+pub fn compare(
+    before: &Simulated,
+    after: &Simulated,
+    tools: &ToolMap,
+    progress: &dyn Progress,
+) -> Result<Report> {
     let mut comparison = Comparison::default();
     let layers = 0..before.grid.dims()[0];
-    comparison.add(before.grid, after.grid, layers, before.segments, after.segments, tools)?;
+    let (a, b) = (before.segments, after.segments);
+    comparison.add(before.grid, after.grid, layers, a, b, tools, progress)?;
     Ok(comparison.report(before.segments, after.segments))
 }
 
@@ -72,7 +80,8 @@ pub struct Comparison {
 
 impl Comparison {
     /// Takes in the X layers `layers` of the two grids, which hold `HALO` more
-    /// on each side unless the whole grid ends there.
+    /// on each side unless the whole grid ends there. An error when cancelled.
+    #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
         before: &VoxelGrid,
@@ -81,6 +90,7 @@ impl Comparison {
         before_segments: &[Segment],
         after_segments: &[Segment],
         tools: &ToolMap,
+        progress: &dyn Progress,
     ) -> Result<()> {
         let (a, b) = (before, after);
         if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
@@ -120,7 +130,7 @@ impl Comparison {
                         } else {
                             // By the program that left it.
                             let other = if material { before_segments } else { after_segments };
-                            if !self.reaches(a, [x, y, z], other, tools)? {
+                            if !self.reaches(a, [x, y, z], other, tools, progress)? {
                                 self.deep_differences += 1;
                             }
                         }
@@ -133,7 +143,7 @@ impl Comparison {
                             // this G0 all but cuts it now.
                             let feeds = &after_segments[..is as usize - 1];
                             let cut_before = was != MATERIAL
-                                && self.reaches(a, [x, y, z], feeds, tools)?;
+                                && self.reaches(a, [x, y, z], feeds, tools, progress)?;
                             if !cut_before {
                                 self.rapid_lines.insert(segment.line);
                             }
@@ -159,6 +169,7 @@ impl Comparison {
         [x, y, z]: [usize; 3],
         segments: &[Segment],
         tools: &ToolMap,
+        progress: &dyn Progress,
     ) -> Result<bool> {
         if self.looks == MAX_LOOKS {
             return Ok(false);
@@ -168,10 +179,19 @@ impl Comparison {
         let center = [0, 1, 2].map(|i| grid.origin()[i] + at[i] as f64 * grid.size());
         // A grid of this voxel alone.
         let alone = blank(grid.size(), [1; 3], center)?;
-        Ok(segments.iter().filter(|s| !s.rapid).any(|segment| {
-            let cutter = tools.get(&segment.tool);
-            cutter.is_some_and(|c| touches(&alone, segment, c, SAME_SURFACE))
-        }))
+        for part in segments.chunks(CANCEL_EVERY) {
+            if progress.cancelled() {
+                return Err(Error::new("cancelled"));
+            }
+            let found = part.iter().filter(|s| !s.rapid).any(|segment| {
+                let cutter = tools.get(&segment.tool);
+                cutter.is_some_and(|c| touches(&alone, segment, c, SAME_SURFACE))
+            });
+            if found {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report {

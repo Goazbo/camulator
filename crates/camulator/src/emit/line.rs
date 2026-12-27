@@ -22,13 +22,13 @@ pub(super) struct MotionLine {
 }
 
 impl MotionLine {
-    pub(super) fn rapid(from: Axes, to: Axes, stated: [bool; 4]) -> Self {
+    pub(super) fn rapid(from: Axes, to: Axes, stated: [bool; 4], feed: Option<Feed>) -> Self {
         MotionLine {
             motion: Motion::Rapid,
             from,
             to,
             stated,
-            feed: None,
+            feed,
         }
     }
 

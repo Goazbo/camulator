@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
-use camulator::gcode::{parse, LineContent};
+use camulator::gcode::{parse, LineContent, Motion};
 use camulator::geom::Axes;
 use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
 use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
@@ -1238,4 +1238,198 @@ fn a_program_and_its_translation_to_g93_simulate_and_optimize_alike() {
             assert_eq!(differences(&done_a.simulation.grid, &done_b.simulation.grid), 0);
         }
     }
+}
+
+// the speed of G0, on a machine that keeps it
+
+/// The Z1 Pro, a cylinder of 40 x 20 with Z0 on its axis, a flat cutter of 4.
+fn z1_job(gcode: &str) -> Job {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines/makera-z1-pro.json");
+    let mut job = job(gcode);
+    job.machine = Machine::load(&path).expect("the profile");
+    job.stock = Stock {
+        shape: StockShape::Cylinder { length: 40.0, diameter: 20.0 },
+        z_zero: ZZero::Centerline,
+        xy_zero: [0.0, 0.0],
+    };
+    job.tools = BTreeMap::from([(0, flat(4.0))]);
+    job
+}
+
+/// The speeds that the G0 moves of a program run at.
+fn g0_speeds(text: &str, job: &Job) -> Vec<Option<Feed>> {
+    let program = parse(text, job.start, &job.machine.dialect).expect("readable");
+    program.moves.iter().filter(|m| m.motion == Motion::Rapid).map(|m| m.feed).collect()
+}
+
+#[test]
+fn kept_g0_run_at_the_speed_that_a_replaced_line_set() {
+    for [first, deleted] in [["1200", "60"], ["60", "1200"]] {
+        let job = z1_job(&format!(
+            "G90 G21\nG0 X0 Y0 Z15 A0 F{first}\nG1 Z8 F300\nG1 X10\nG1 Z12\nG0 Z15 F{deleted}\n\
+             G1 X25 F300\nG1 Z8\nG1 X30\nG0 Z15\nG0 X0\nM30\n"
+        ));
+        let (_, done) = optimize(&job);
+        assert_passed(&done);
+        assert!(!done.plan.edits.is_empty(), "{}", done.gcode);
+        let speeds = g0_speeds(&done.gcode, &job);
+        let wanted = Some(Feed::Speed(deleted.parse().unwrap()));
+        assert_eq!(speeds[speeds.len() - 2..], [wanted, wanted], "{}", done.gcode);
+        // No new G0 is faster than the program's fastest, or without a speed.
+        for speed in speeds {
+            assert!(matches!(speed, Some(Feed::Speed(s)) if s <= 1200.0), "{speed:?}\n{}", done.gcode);
+        }
+    }
+}
+
+#[test]
+fn the_time_of_g0_counts_its_speed() {
+    let at = |f: &str| minutes(&simulate(&z1_job(&format!("G0 X0 Y0 Z15 A0\nG0 X30{f}\n"))));
+    let (fast, slow) = (at(""), at(" F60"));
+    assert!((slow - fast - (30.0 / 60.0 - 30.0 / 1200.0)).abs() < 1e-9, "{fast} {slow}");
+    // Also on a line without axes, and only for G0.
+    let modal = z1_job("G0 X0 Y0 Z15 A0\nG0 F60\nF600\nG0 X30\n");
+    assert!((minutes(&simulate(&modal)) - slow).abs() < 1e-9);
+    // Elsewhere F on a G0 line is the feed, and G0 runs at the limits.
+    let mut usual = z1_job("G0 X0 Y0 Z15 A0\nG0 X30 F60\n");
+    usual.machine.dialect.rapid_has_own_feed = false;
+    assert_eq!(minutes(&simulate(&usual)), fast);
+    assert_eq!(g0_speeds(&usual.gcode, &usual), [None, None]);
+}
+
+#[test]
+fn a_g0_at_f0_is_refused_as_a_feed_move_is() {
+    let error = z1_job("G0 X0 Y0 Z15 A0 F0\n").simulate(&Watch::default()).unwrap_err();
+    assert_eq!(error.line, Some(0), "{error}");
+}
+
+/// The end of a split move has a Y that is off by a hair. It is no travel: a
+/// turn at a G0 speed then takes its degrees at that speed, and here the relink
+/// would be slower than what it replaces.
+#[test]
+fn a_relink_that_is_slower_at_the_g0_speed_is_not_made() {
+    let mut job = z1_job(
+        "T1 M6\nG0 Z8.47109 F757\nX4.48645 Y-3.23555\nA0\nG1 Y-1.80842 F400\nG1 Y-3.23555 A-555\nZ-6.47109\n",
+    );
+    job.machine.rotary = Some(RotaryAxis {
+        center: [-1.6382925026118755, 1.050587061792612],
+        reversed: true,
+        feed_rule: FeedRule::Path,
+    });
+    job.machine.max_rate = [4442.0, 3601.0, 679.0, 13077.0];
+    job.stock = Stock {
+        shape: StockShape::Cylinder { length: 27.727859549224377, diameter: 6.471094615757465 },
+        z_zero: ZZero::Surface,
+        xy_zero: [13.863929774612188, 0.0],
+    };
+    job.tools = BTreeMap::from([(1, flat(4.307387074455619))]);
+    job.start = [5.0, 2.0, 15.0, 0.0];
+    job.voxel = 0.4184372928663341;
+    job.granularity = 0.7791225177235901;
+    job.analysis.air_margin = job.voxel;
+    job.optimize = OptimizeSettings {
+        min_air_run: 0.71,
+        lead_in: 0.5,
+        clearance: 0.5,
+        plunge_gap: 1.777262001298368,
+        plunge_feed: 455.0,
+        slow_down: None,
+    };
+    let (_, done) = optimize(&job);
+    let report = &done.report;
+    assert!(report.minutes_after <= report.minutes_before + 1e-9, "{report:?}\n{}", done.gcode);
+}
+
+/// Near the A axis a turn moves the tool much less than it moves the outside of
+/// the stock. The tool still stops the lead-in short of the flat that turns up
+/// into it.
+#[test]
+fn a_rapid_stops_the_lead_in_short_of_what_turns_up_to_the_tool() {
+    // A groove turned down to radius 3 and a flat at Z1 on it.
+    let mut job = z1_job(
+        "T0 M6\nG0 X0 Y0 Z35 A0\nG1 Z3 F300\nG1 A360 F3000\nG0 Z10\nG0 Y-6\nG1 Z1 F300\nG1 Y6\n\
+         G0 Z10\nG0 X-20 Y0\nG0 Z1.5\nG1 X0 F300\nG1 A400 F3000\nG0 Z35\nM30\n",
+    );
+    job.stock = Stock {
+        shape: StockShape::Cylinder { length: 3.0, diameter: 60.0 },
+        z_zero: ZZero::Centerline,
+        xy_zero: [1.5, 0.0],
+    };
+    job.start = [0.0, 0.0, 35.0, 0.0];
+    job.voxel = 0.1;
+    job.analysis.air_margin = 0.1;
+    job.optimize.lead_in = 0.5;
+    let (_, done) = optimize(&job);
+    let program = parse(&done.gcode, job.start, &job.machine.dialect).expect("readable");
+    // The last G0 before the turn of 40 degrees.
+    let turn = program
+        .moves
+        .iter()
+        .position(|m| m.motion != Motion::Rapid && (m.end[3] - 400.0).abs() < 1e-6)
+        .expect("the turn");
+    let rapid = program.moves[..turn].iter().rfind(|m| m.motion == Motion::Rapid).expect("a G0");
+    let [x, _, z, a] = rapid.end;
+    // The corner of the flat reaches the face of the tool after about 10.5 degrees.
+    let cut = (1..4000)
+        .map(|i| f64::from(i) * 0.01)
+        .find(|a| {
+            let (sin, cos) = a.to_radians().sin_cos();
+            8.0f64.sqrt() * sin + cos >= 1.5
+        })
+        .expect("it cuts");
+    // How far the tip still travels from the end of the G0 to the cut, relative
+    // to the stock.
+    let gap = (z - 1.5) - x + (360.0 + cut - a).to_radians() * 1.5;
+    assert!(gap >= 0.5, "gap {gap}\n{}", done.gcode);
+}
+
+// cutting from a guessed place
+
+/// The program never says where X, Y and Z are before it cuts with G91. The
+/// plunge after it looks like air in what that removed.
+#[test]
+fn after_a_cut_from_a_guessed_place_nothing_is_made_faster() {
+    let relative = |before: &str| {
+        let rows = "G1 X20\nG1 Y3\nG1 X-20\nG1 Y3\n".repeat(3) + "G1 X20\nG1 Y3\n";
+        format!("{before}G91\nG1 Z-3 F500\n{rows}G90\nG0 Z5\nG0 X10 Y10\nG1 Z-2 F100\nG1 X18 Y12\nG1 X2\nG0 Z5\nM30\n")
+    };
+    let cases = [
+        ("G21 G90\nG0 Z5\nG1 Z0 F500\n", 4),
+        ("G21 G90\nG0 X0 Y0 Z5\nT1 M6\nG1 Z0 F500\n", 5),
+    ];
+    for (before, line) in cases {
+        let mut job = job(&relative(before));
+        job.stock = box_stock(40.0, 40.0, 10.0, [0.0, 0.0]);
+        job.tools = BTreeMap::from([(0, flat(4.0)), (1, flat(4.0))]);
+        job.start = [0.0, 0.0, 10.0, 0.0];
+        let (_, done) = optimize(&job);
+        assert!(done.plan.edits.is_empty(), "{:?}\n{}", done.plan, done.gcode);
+        assert_eq!(done.plan.stopped_at, Some(line));
+        // With the place stated there is nothing to stop for.
+        let stated = job.gcode.replacen("G0 X0 Y0 Z5\n", "G0 Z5\n", 1).replacen("G0 Z5\n", "G0 X0 Y0 Z5\n", 1);
+        job.gcode = stated.replacen("T1 M6\n", "", 1);
+        let (_, done) = optimize(&job);
+        assert_eq!(done.plan.stopped_at, None, "{}", job.gcode);
+    }
+}
+
+// limits
+
+/// Threads are not counted here: hundreds of them need more address space
+/// than the tests have.
+#[test]
+fn a_million_workers_are_not_started() {
+    let mut job = job("T1 M6\nG0 X0 Y0 Z2\nG1 Z-1 F300\nG1 X10 F600\nG0 Z10\n");
+    job.analysis.workers = 1_000_000;
+    assert_eq!(job.used_analysis().workers, 64);
+    // So few segments that no more threads than segments are started.
+    let (_, done) = optimize(&job);
+    assert_passed(&done);
+}
+
+#[test]
+fn a_program_of_too_many_lines_is_refused() {
+    let gcode = "\n".repeat(5_000_001);
+    let error = parse(&gcode, [0.0; 4], &Dialect::default()).unwrap_err();
+    assert!(error.message.contains("5000000 lines"), "{error}");
 }

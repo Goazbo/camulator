@@ -35,7 +35,8 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// None for G0.
+    /// Of a G0 the speed it was given, see Dialect::rapid_has_own_feed. None
+    /// for a G0 at the machine's own.
     pub feed: Option<Feed>,
     /// T number in the spindle.
     pub tool: u32,
@@ -64,6 +65,10 @@ pub struct ControllerState {
     /// The F number as written, for moves where it means degrees/min. It was
     /// written in inches when it differs from `feed`.
     pub written_feed: Option<f64>,
+    /// The speed of G0, where it has one of its own: mm/min, and as written.
+    /// None before the program sets it, see Dialect::rapid_has_own_feed.
+    pub rapid_feed: Option<f64>,
+    pub written_rapid_feed: Option<f64>,
     /// Set by T. Not in the spindle until M6.
     pub selected_tool: u32,
     /// Set by M6.
@@ -200,6 +205,12 @@ impl Move {
 }
 
 impl Program {
+    /// The highest speed that the program gives G0.
+    pub(crate) fn fastest_rapid(&self) -> Option<f64> {
+        let speeds = self.lines.iter().filter_map(|line| line.state_after.rapid_feed);
+        speeds.reduce(f64::max)
+    }
+
     /// Tools with at least one feed move, ascending.
     pub fn tools_used(&self) -> Vec<u32> {
         let tools: BTreeSet<u32> = self
@@ -325,6 +336,8 @@ pub(crate) struct Modes {
     pub(crate) inverse_time: bool,
     /// As written. Stays unset in G93.
     pub(crate) feed: Option<f64>,
+    /// As written, of G0 where that has its own.
+    pub(crate) rapid_feed: Option<f64>,
 }
 
 impl Modes {
@@ -345,7 +358,7 @@ impl Modes {
             if block.motion.is_none() && !block.has_axes() {
                 self.motion = Some(1);
             } else if self.motion == Some(0) {
-                feed = None;
+                self.rapid_feed = feed.take();
             }
         }
         if !self.inverse_time {
