@@ -991,6 +991,18 @@ def read_dex(path):
             yield d, nu, u0, v0, c, columns
 
 
+def longest_difference(one, two):
+    """The longest piece that is in only one of two columns. Not the sum of the
+    pieces: a column can cross several films."""
+    ends = sorted({end for piece in one + two for end in piece})
+    longest = length = 0.0
+    for low, high in zip(ends, ends[1:]):
+        inside = [any(l <= low and high <= h for l, h in column) for column in (one, two)]
+        length = length + high - low if inside[0] != inside[1] else 0.0
+        longest = max(longest, length)
+    return longest
+
+
 def where(a, b):
     """((thickness, thickness seen), the column whose material differs by most).
     The thickness is the longest differing column of the grid where that is
@@ -1004,7 +1016,7 @@ def where(a, b):
                 continue
             sx = [struct.unpack_from("<ff", x, k) for k in range(0, len(x), 8)]
             sy = [struct.unpack_from("<ff", y, k) for k in range(0, len(y), 8)]
-            length = abs(sum(h - l for l, h in sx) - sum(h - l for l, h in sy))
+            length = longest_difference(sx, sy)
             longest[-1] = max(longest[-1], length)
             if length > worst[0]:
                 u, v = [("y", "z"), ("x", "z"), ("x", "y")][d]
