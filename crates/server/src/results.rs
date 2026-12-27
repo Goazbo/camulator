@@ -4,6 +4,7 @@ use camulator::analysis::{highest_loads, histogram as bins_of, lines_in_range, r
 use camulator::job::{Optimized, Simulation};
 use camulator::mesh::Mesh;
 use camulator::optimize::{line_fates, LineFate};
+use camulator::segment::Path;
 use serde_json::{json, Value};
 
 const HISTOGRAM_BINS: usize = 50;
@@ -57,6 +58,7 @@ pub(crate) fn segments(s: &Simulation) -> Value {
         "class": results.iter().map(|r| class(r.class)).collect::<Vec<_>>(),
         "rapid": s.segments.iter().map(|s| s.rapid).collect::<Vec<_>>(),
         "tool": s.segments.iter().map(|s| s.tool).collect::<Vec<_>>(),
+        "minutes": s.segments.iter().map(|s| s.minutes).collect::<Vec<_>>(),
     })
 }
 
@@ -80,6 +82,22 @@ pub(crate) fn mesh(mesh: &Mesh) -> Vec<u8> {
     }
     bytes.extend(mesh.positions.iter().flat_map(|v| v.to_le_bytes()));
     bytes.extend(mesh.indices.iter().chain(&mesh.owners).flat_map(|v| v.to_le_bytes()));
+    bytes
+}
+
+/// The moves that cut, in the binary format of interfaces.txt.
+pub(crate) fn paths(s: &Simulation) -> Vec<u8> {
+    let cutting = || {
+        let all = s.segments.iter().zip(&s.analysis.results);
+        all.filter(|(s, r)| r.class == Class::Cutting && s.path != Path::Unknown).map(|(s, _)| s)
+    };
+    let count = cutting().count();
+    let mut bytes = Vec::with_capacity(8 + 32 * count);
+    bytes.extend_from_slice(b"CMPT");
+    bytes.extend_from_slice(&(count as u32).to_le_bytes());
+    let ends = cutting().flat_map(|s| [s.path.at(0.0).tip, s.path.at(1.0).tip]);
+    bytes.extend(ends.flatten().flat_map(|v| (v as f32).to_le_bytes()));
+    bytes.extend(cutting().flat_map(|s| [s.id, s.id]).flat_map(|id| id.to_le_bytes()));
     bytes
 }
 

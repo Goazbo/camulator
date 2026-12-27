@@ -10,6 +10,21 @@ const RAMP = [[60, 90, 200], [40, 170, 160], [235, 200, 50], [210, 50, 40]];
 const WOOD = [185, 165, 135];
 const RAPID_CUT = [220, 40, 200];
 const CUT = [105, 160, 185]; // cut surfaces, when not colored by load
+const TABS = ["simulation", "load", "optimization"];
+
+// A comment, a word with its number, anything else.
+const TOKEN = /\([^)]*\)?|;.*|[A-Za-z][ \t]*[-+]?[0-9]*\.?[0-9]*|[^A-Za-z(;]+/g;
+const KINDS = { "(": "c", ";": "c", X: "x", Y: "y", Z: "z", A: "a", G: "g", M: "m",
+  F: "fs", S: "fs", T: "t", I: "ijk", J: "ijk", K: "ijk", R: "ijk", N: "n" };
+
+/// The line in parts, which together are exactly the line: spans for what is
+/// colored, strings for the rest. Text only, never markup.
+function highlighted(line) {
+  return (line.match(TOKEN) ?? []).map((token) => {
+    const kind = KINDS[token[0].toUpperCase()];
+    return kind ? el("span", { className: kind }, token) : token;
+  });
+}
 
 export function createResults(app) {
   let lines = [""];
@@ -25,6 +40,7 @@ export function createResults(app) {
   let bins = [];        // of that histogram
   let maxLoad = 0;      // its highest load
   let report = null;
+  let result = null;  // of the simulation, for its summary
   let warnings = [];  // of the optimization
   let slowDown = null;  // of the job: {max_load: {tool: load}, min_feed} or null
   let after = false;
@@ -88,6 +104,65 @@ export function createResults(app) {
       shown = url;
     }
     loading = false;
+  }
+
+  // The tool paths, loaded when they are first asked for.
+
+  let percentile = 0; // of the load, from which paths are shown
+  let pathsOf = null; // the simulation whose paths the view has
+
+  async function paths() {
+    const box = $("#paths");
+    box.disabled = after;
+    if (!view) return;
+    const number = simulation;
+    if (!segments) {
+      pathsOf = null;
+      view.setPaths(null);
+    } else if (box.checked && !after && pathsOf !== number) {
+      pathsOf = number;
+      try {
+        const buffer = await (await request("GET", "/api/result/paths")).arrayBuffer();
+        if (number !== simulation) return;
+        view.setPaths(buffer);
+      } catch (error) {
+        if (pathsOf === number) pathsOf = null;
+        if (error.status !== 409) app.message(error.message);
+      }
+    }
+    showPaths();
+  }
+
+  /// Those before the slider's segment, as in the stock, from the percentile up.
+  function showPaths() {
+    const visible = Boolean($("#paths").checked && !after && segments);
+    // Keeps its place when not shown, so that the bar keeps its height.
+    $("#percentiles").classList.toggle("off", !visible);
+    $("#pathLoads").hidden = !visible;
+    for (const button of $("#percentiles").children) {
+      button.ariaPressed = String(Number(button.dataset.percentile) === percentile);
+    }
+    const least = visible && percentile ? leastLoads(percentile / 100) : {};
+    $("#pathLoads").replaceChildren(...Object.entries(least)
+      .map(([tool, load]) => el("div", {}, `Paths of T${tool} from ${fixed(load, 0)} mm³/min`)));
+    const end = Number($("#slider").value);
+    // A G0 that cuts is always worth seeing.
+    view?.showPaths((id) => visible && id < end
+      && (segments.rapid[id - 1] || !(segments.load[id - 1] < least[segments.tool[id - 1]])));
+  }
+
+  /// The load of each tool that it stays below for this share of its cutting time.
+  function leastLoads(share) {
+    const cuts = {};
+    segments.load.forEach((load, i) => {
+      if (segments.class[i] === "Cutting" && !segments.rapid[i]) (cuts[segments.tool[i]] ??= []).push(i);
+    });
+    return Object.fromEntries(Object.entries(cuts).map(([tool, ids]) => {
+      ids.sort((a, b) => segments.load[b] - segments.load[a]);
+      let left = (1 - share) * ids.reduce((sum, i) => sum + segments.minutes[i], 0);
+      const at = ids.find((i) => (left -= segments.minutes[i]) <= 0);
+      return [tool, segments.load[at ?? ids.at(-1)]];
+    }));
   }
 
   // Colors and highlight
@@ -169,7 +244,7 @@ export function createResults(app) {
       const fate = fates[i] ?? "";
       const classes = ["row", fate, marked.has(i) ? "marked" : "", i === selected ? "selected" : ""];
       const row = el("div", { className: classes.join(" "), id: `line${i}`, role: "option", ariaSelected: i === selected },
-        el("b", {}, String(i + 1)), el("i", { title: fate }, MARKS[fate] ?? ""), el("span", {}, lines[i]));
+        el("b", {}, String(i + 1)), el("i", { title: fate }, MARKS[fate] ?? ""), el("span", {}, ...highlighted(lines[i])));
       row.style.top = `${i * ROW}px`;
       row.dataset.line = i;
       rows.push(row);
@@ -202,6 +277,7 @@ export function createResults(app) {
       $("#slider").value = last[selected] + 1;
       sliderText();
       mesh();
+      paths();
     }
   }
 
@@ -239,9 +315,55 @@ export function createResults(app) {
 
   const table = (rows) => el("table", {}, ...rows.map(([name, value]) => el("tr", {}, el("th", {}, name), el("td", {}, value))));
 
-  function drawSummary(result) {
+  // The tabs under the gcode.
+
+  function openTab(name) {
+    for (const tab of TABS) {
+      const button = $(`#tab-${tab}`);
+      button.ariaSelected = String(tab === name);
+      button.tabIndex = tab === name ? 0 : -1;
+      $(`#panel-${tab}`).hidden = tab !== name;
+    }
+  }
+  for (const tab of TABS) $(`#tab-${tab}`).onclick = () => openTab(tab);
+  $("#tabs").onkeydown = (event) => {
+    const at = TABS.indexOf(event.target.id.slice(4));
+    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const name = TABS.at(to % TABS.length);
+    openTab(name);
+    $(`#tab-${name}`).focus();
+  };
+
+  /// Marks a tab that holds something to see: "bad", "warn" or "".
+  function flag(name, level) {
+    const tab = $(`#tab-${name}`);
+    const mark = tab.querySelector("b");
+    mark.className = level;
+    mark.textContent = level ? "!" : "";
+    const what = level === "bad" ? ", has a failure" : level ? ", has a warning" : "";
+    tab.ariaLabel = what ? `${tab.firstChild.textContent}${what}` : null;
+  }
+
+  /// What must be seen whatever tab is open.
+  function drawSerious() {
+    const found = [];
+    const cuts = result?.rapid_cuts.length;
+    if (cuts) found.push(["simulation", `G0 cuts material, at ${cuts} line${cuts > 1 ? "s" : ""}.`]);
+    if (report && !report.passed) found.push(["optimization", "Verification FAILED. Do not run the optimized file without checking it."]);
+    if (report?.new_rapid_cuts.length) found.push(["optimization", "New G0 moves cut material."]);
+    if (report?.out_of_bounds.length) found.push(["optimization", "The new file goes where the original never went."]);
+    $("#serious").replaceChildren(...found.map(([tab, text]) =>
+      el("button", { type: "button", onclick: () => openTab(tab) }, text)));
+    flag("simulation", cuts ? "bad" : result?.warnings.length ? "warn" : "");
+    flag("optimization", report && (!report.passed || report.new_rapid_cuts.length || report.out_of_bounds.length) ? "bad"
+      : report && warnings.length ? "warn" : "");
+  }
+
+  function drawSummary() {
     const minutes = (value) => `${fixed(value)} min`;
-    const parts = [el("h2", {}, "Simulation"), table([
+    const parts = [table([
       ["Total", minutes(result.minutes)], ["G0", minutes(result.rapid_minutes)],
       ["Cutting", minutes(result.cutting_minutes)], ["Contact", minutes(result.contact_minutes)],
       ["Air", minutes(result.air_minutes)]])];
@@ -253,6 +375,7 @@ export function createResults(app) {
       parts.push(el("p", { className: "warn" }, "Warning: ", at, ` ${warning.message}`));
     }
     $("#summary").replaceChildren(...parts);
+    drawSerious();
   }
 
   function drawHistogram(tools) {
@@ -358,6 +481,7 @@ export function createResults(app) {
   }
 
   function drawReport() {
+    drawSerious();
     if (!report) return $("#report").replaceChildren();
     const same = fates.every((fate) => fate === "Kept");
     const saved = report.minutes_before - report.minutes_after;
@@ -367,7 +491,6 @@ export function createResults(app) {
     const loads = limited.flatMap((t) => [["before", report.highest_loads_before], ["after", report.highest_loads_after]]
       .map(([when, highest]) => [`Highest load of T${t} ${when}`, `${fixed(highest[t] ?? 0, 0)} mm³/min`]));
     const parts = [
-      el("h2", {}, "Optimization"),
       el("p", { className: report.passed ? "good" : "bad" }, report.passed ? "Verification passed." : "Verification FAILED. Do not run this file without checking it."),
       table([["Before", `${fixed(report.minutes_before)} min`], ["After", `${fixed(report.minutes_after)} min`], change, ...loads]),
     ];
@@ -397,9 +520,10 @@ export function createResults(app) {
 
   async function loadSimulation() {
     const number = simulation;
-    const [result, histogram, answer] = await Promise.all(
+    const [summary, histogram, answer] = await Promise.all(
       ["", "/histogram", "/segments"].map((path) => getJson(`/api/result${path}`)));
     if (number !== simulation) return;
+    result = summary;
     segments = answer;
     first = [];
     last = [];
@@ -410,11 +534,12 @@ export function createResults(app) {
     const slider = $("#slider");
     slider.max = result.segments + 1;
     slider.value = slider.max;
-    drawSummary(result);
+    drawSummary();
     drawHistogram(histogram.tools);
     sliderText();
     colors();
     mesh();
+    paths();
   }
 
   async function loadOptimized() {
@@ -438,6 +563,7 @@ export function createResults(app) {
     sliderText();
     colors();
     mesh();
+    paths();
   }
 
   /// Brings the display to what the server has; loads only what is new.
@@ -456,15 +582,17 @@ export function createResults(app) {
     if (!simulated && haveSimulation) {
       haveSimulation = false;
       simulation++;
-      segments = null;
+      segments = result = null;
       marked = new Set();
       $("#summary").replaceChildren();
+      drawSerious();
       $("#histogramBox").hidden = true;
       $("#pickInfo").textContent = "";
       highlight(0, 0);
       sliderText();
       colors();
       mesh();
+      paths();
       drawLines();
     }
     if (simulated && !haveSimulation) {
@@ -478,12 +606,18 @@ export function createResults(app) {
   }
 
   const slider = $("#slider");
-  slider.oninput = () => { dragging = true; sliderText(); mesh(); };
-  slider.onchange = () => { dragging = false; sliderText(); mesh(); };
+  slider.oninput = () => { dragging = true; sliderText(); mesh(); paths(); };
+  slider.onchange = () => { dragging = false; sliderText(); mesh(); paths(); };
   $("#before").onclick = () => setWhich(false);
   $("#after").onclick = () => setWhich(true);
   $("#colorLoad").onchange = colors;
+  $("#paths").onchange = paths;
+  $("#percentiles").replaceChildren(...[0, 90, 95, 99, 99.5, 99.9].map((value) => {
+    const button = el("button", { onclick: () => { percentile = value; showPaths(); } }, value ? String(value) : "All");
+    button.dataset.percentile = value;
+    return button;
+  }));
   $("#fit").onclick = () => view?.fit();
 
-  return { show, setGcode, select, setSlowDown, chosenTool: () => chosen, highestLoad: () => maxLoad, passed: () => report?.passed === true };
+  return { show, openTab, flag, setGcode, select, setSlowDown, chosenTool: () => chosen, highestLoad: () => maxLoad, passed: () => report?.passed === true };
 }

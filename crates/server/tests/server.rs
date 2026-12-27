@@ -932,7 +932,7 @@ fn a_result_that_no_run_has_made_is_409() {
     server.set_job(&job(SLOT));
     let results = [
         "/api/result", "/api/result/histogram", "/api/result/lines?tool=1&from=0&to=1",
-        "/api/result/segments", "/api/result/mesh",
+        "/api/result/segments", "/api/result/mesh", "/api/result/paths",
     ];
     let optimized = [
         "/api/result/mesh?which=after", "/api/optimized", "/api/optimized/gcode",
@@ -1107,7 +1107,7 @@ fn every_segment_has_its_line_load_and_class() {
     let server = Server::new();
     server.simulate(&job(AIR));
     let segments = server.fetch("/api/result/segments");
-    assert_keys(&segments, &["line", "load", "class", "rapid", "tool"]);
+    assert_keys(&segments, &["line", "load", "class", "rapid", "tool", "minutes"]);
     let runs = |parts: &[(Value, usize)]| -> Value {
         parts.iter().flat_map(|(value, count)| vec![value.clone(); *count]).collect()
     };
@@ -1127,6 +1127,7 @@ fn every_segment_has_its_line_load_and_class() {
     // The first cutting segment takes 20 voxels, the next 32.
     assert!((load[35] - 1500.0).abs() < 1e-6, "{}", load[35]);
     assert!((load[36] - 2400.0).abs() < 1e-6, "{}", load[36]);
+    close(&segments["minutes"][35], 1.0 / 600.0);
     // 80 mm3 in segments of 1/600 min.
     assert!((load.iter().sum::<f64>() - 48000.0).abs() < 1e-6);
 }
@@ -1233,6 +1234,28 @@ fn the_mesh_is_the_stock_just_before_a_segment() {
     assert!(middle.owners.iter().all(|&owner| owner < 46));
     assert_ne!(middle.positions, start.positions);
     assert_ne!(middle.positions, end.positions);
+}
+
+#[test]
+fn the_paths_are_the_segments_that_cut() {
+    let server = Server::new();
+    server.simulate(&job(AIR));
+    let body = server.get("/api/result/paths").body;
+    let words: Vec<[u8; 4]> = body.chunks_exact(4).map(|w| w.try_into().unwrap()).collect();
+    assert_eq!((&words[0], u32::from_le_bytes(words[1])), (b"CMPT", 21));
+    assert_eq!(body.len(), 8 + 32 * 21);
+    let (ends, ids) = words[2..].split_at(6 * 21);
+    let ids: Vec<u32> = ids.iter().map(|&w| u32::from_le_bytes(w)).collect();
+    assert_eq!(ids, (36..=56).flat_map(|id| [id, id]).collect::<Vec<u32>>());
+    let ends: Vec<f32> = ends.iter().map(|&w| f32::from_le_bytes(w)).collect();
+    let lines: Vec<&[f32]> = ends.chunks(6).collect();
+    for pair in lines.windows(2) {
+        assert_eq!(pair[0][3..], pair[1][..3], "each begins where the last one ended");
+    }
+    // The slot is straight along X, 1 mm at a time.
+    for line in &lines {
+        assert!((line[3] - line[0] - 1.0).abs() < 1e-4 && line[1..3] == line[4..], "{line:?}");
+    }
 }
 
 // optimized

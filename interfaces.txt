@@ -216,8 +216,8 @@ Results of the simulation: 409 while there is none.
   GET /api/result/segments
       200 {"line": [line], "load": [mm3/min],
            "class": ["Cutting" | "Contact" | "Air"], "rapid": [bool],
-           "tool": [T]}
-      Five arrays of "segments" elements; element i is segment id i + 1.
+           "tool": [T], "minutes": [minutes]}
+      Six arrays of "segments" elements; element i is segment id i + 1.
   GET /api/result/lines?tool=T&from=LOAD&to=LOAD
       All required. 200 {"lines": [{"line","load"}]}: where that tool has a load
       in the range, highest first.
@@ -237,6 +237,13 @@ to 4 bytes, coordinates in the stock frame (see Job). which = before
         f32 positions[3V]
         u32 indices[I]
         u32 owners[V]     segment id that made the surface, 0 untouched stock
+
+  GET /api/result/paths
+      The segments that cut, as straight lines of the tool tip.
+        u32 magic = 0x54504D43 ("CMPT")
+        u32 N     segments
+        f32 ends[6N]      x y z of the start, x y z of the end
+        u32 ids[2N]       segment id, twice, ascending
 
 
 Optimized result: 409 while there is none.
