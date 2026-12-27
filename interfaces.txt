@@ -144,7 +144,8 @@ and a machine that GET /api/machines lists (if there is no machines directory,
 it is created with a generic 3 axis profile).
 
 
-Tools and machines: read from data_dir at every request.
+Tools and machines: read from data_dir at every request. A file is replaced
+as a whole, so that a failed write leaves the old one.
 
   GET  /api/tools           200 {"tools": [Tool]}, in the order they were put.
                             This is also the form of data_dir/tools.json.
@@ -152,9 +153,22 @@ Tools and machines: read from data_dir at every request.
                             204, also while a run is going. Replaces the whole
                             list. 400 for an invalid shape or an empty or
                             repeated id.
-  GET  /api/machines        200 {"machines": [{"name", "machine": Machine}]}
-                            name: the file name without ".json"; sorted by it.
-                            Read only: the user edits data_dir/machines/*.json.
+  GET  /api/machines        200 {"machines": [{"name", "machine": Machine}],
+                                 "broken": [{"name", "message"}]}
+                            name: the file name without ".json"; both sorted by
+                            it. broken: files that cannot be read.
+  PUT  /api/machines/<name>   Machine
+                            204, also while a run is going. Writes
+                            data_dir/machines/<name>.json, new or replacing it.
+                            400 for an invalid machine or name.
+  DELETE /api/machines/<name>
+                            204, also while a run is going. 404 if there is no
+                            such file, 400 for an invalid name.
+                            <name> is percent encoded UTF-8. A new file: 1 to
+                            64 of A-Z a-z 0-9 - _ . A file that is there may
+                            have another name, but never with "/", "\\",
+                            "..", a control character, a leading dot, or a
+                            Windows device name such as CON.
   GET  /api/presets         200 {"machines": [Machine], "tools": [Tool]}
                             Come with the program: machines/ and tools/ of the
                             source. The UI offers them after the user's own. A

@@ -245,7 +245,7 @@ turning counts:
       only A:              degrees * min(P, rotary_only_max) / 360 / F
 
 Nothing about a specific machine is in the code. Each machine is a JSON file in
-machines/, which the user can edit or copy: axes, limits, and a
+machines/, which the user can edit or copy, in the page or by hand: axes, limits, and a
 "dialect" for gcode that only this controller has. Its notes field says where
 the numbers come from.
 
