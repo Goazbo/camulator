@@ -31,8 +31,14 @@
 // Build: g++ -O2 -std=c++17 -pthread refsim.cpp -o refsim
 //
 //   refsim sim     JOB PROG.canon OUT.dex [--cell C] [--step S] [--start X Y Z A]
+//                  [--three 1]   (dexels along X, Y and Z also without A moves)
 //   refsim stl     JOB IN.stl OUT.dex [--cell C]      (Z dexels, top surface)
-//   refsim compare A.dex B.dex [--tol T]              (exit 0 pass, 1 fail)
+//   refsim compare A.dex B.dex [--tol T] [--near N]   (exit 0 pass, 1 fail)
+//       A difference longer than T fails, but for the part within N (default T)
+//       of a step between neighboring columns, in both results. N of a cell is
+//       only for two simulators that work differently: any surface can then be
+//       off by that much. With dexels in three directions, a wall that has
+//       shifted shows in those that meet it square on.
 //   refsim render  JOB IN.dex OUT.png
 //
 // JOB file, one item per line, # starts a comment:
@@ -55,6 +61,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -69,6 +76,16 @@ static const double OFFSET = 0.637;  // column position within its cell
 [[noreturn]] static void die(const string &m) {
     std::cerr << "refsim: " << m << "\n";
     std::exit(2);
+}
+
+// All of the text as a finite number.
+static double number(const string &text, const string &where) {
+    char *end = nullptr;
+    double v = std::strtod(text.c_str(), &end);
+    while (end && (*end == ' ' || *end == '\t' || *end == '\r')) end++;
+    if (text.empty() || end == text.c_str() || *end || !std::isfinite(v))
+        die("not a number: " + text + " in " + where);
+    return v;
 }
 
 struct V3 {
@@ -115,6 +132,7 @@ static Tool make_tool(const string &shape, std::istringstream &in) {
         in >> d >> ang;
         if (!in) die("bad v tool");
         if (!(in >> tip)) { tip = 0; in.clear(); }
+        if (!(ang > 0 && ang < 180 && tip >= 0 && tip < d)) die("impossible v tool");
         t.R = d / 2;
         t.cone = true;
         t.r0 = tip / 2;
@@ -124,6 +142,7 @@ static Tool make_tool(const string &shape, std::istringstream &in) {
     } else if (shape == "taper") {
         double tip, half;
         in >> tip >> half >> d;
+        if (!in || !(half > 0 && half < 90 && tip > 0 && tip < d)) die("impossible taper tool");
         double a = half * PI / 180;
         t.R = d / 2;
         t.sr = tip / 2;
@@ -154,11 +173,12 @@ static Job read_job(const string &path) {
             in >> kind;
             if (kind == "box") {
                 in >> j.lo[0] >> j.lo[1] >> j.lo[2] >> j.hi[0] >> j.hi[1] >> j.hi[2];
-                if (!in) die("bad box");
+                if (!in || !(j.lo[0] < j.hi[0] && j.lo[1] < j.hi[1] && j.lo[2] < j.hi[2]))
+                    die("bad box");
             } else if (kind == "cylinder") {
                 j.cylinder = true;
                 in >> j.cx0 >> j.cx1 >> j.crad;
-                if (!in) die("bad cylinder");
+                if (!in || !(j.cx0 < j.cx1 && j.crad > 0)) die("bad cylinder");
                 if (!(in >> j.ay >> j.az)) j.ay = j.az = 0;
                 j.lo = {{j.cx0, j.ay - j.crad, j.az - j.crad}};
                 j.hi = {{j.cx1, j.ay + j.crad, j.az + j.crad}};
@@ -177,7 +197,7 @@ static Job read_job(const string &path) {
             in >> n >> shape;
             j.tools[n] = make_tool(shape, in);
         } else if (key == "start_tool") {
-            in >> j.start_tool;
+            if (!(in >> j.start_tool)) die("bad start_tool");
         } else {
             die("unknown job item " + key);
         }
@@ -404,7 +424,7 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
     if (!f) die("cannot read " + path);
     vector<Move> moves;
     V3 pos{};
-    double a = 0, unit = 1;
+    double a = 0, unit = 1, printed = 1;  // the unit in which pos was printed
     int tool = job.start_tool, selected = job.start_tool, pf = 0, ps = 1;
     bool first = !have_start, ended = false;
     if (have_start) {
@@ -414,17 +434,30 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
     string line;
     while (std::getline(f, line)) {
         size_t open = line.find('('), close = line.rfind(')');
-        if (open == string::npos || close == string::npos) continue;
+        if (open == string::npos && line.find_first_not_of(" \t\r") == string::npos) continue;
+        if (open == string::npos || close == string::npos) die("damaged line: " + line);
         std::istringstream head(line.substr(0, open));
         string word, name;
         while (head >> word) name = word;
         string args = line.substr(open + 1, close - open - 1);
         vector<double> n;
-        {
-            std::istringstream in(args);
+        auto numbers = [&](size_t least) {
+            // tool offsets are in groups that have only spaces inside
+            string spaced = args;
+            std::replace(spaced.begin(), spaced.end(), ',', ' ');
+            std::istringstream in(spaced);
             string item;
-            while (std::getline(in, item, ',')) n.push_back(std::strtod(item.c_str(), nullptr));
-        }
+            while (in >> item) n.push_back(number(item, line));
+            if (n.size() < least) die("too few numbers: " + line);
+        };
+        static const std::set<string> harmless = {
+            "COMMENT", "MESSAGE", "DWELL", "FLOOD_ON", "FLOOD_OFF", "MIST_ON", "MIST_OFF",
+            "ON_RESET", "PALLET_SHUTTLE", "SET_FEED_MODE", "SET_FEED_RATE", "SET_FEED_REFERENCE",
+            "SET_MOTION_CONTROL_MODE", "SET_NAIVECAM_TOLERANCE", "SET_SPINDLE_MODE",
+            "SET_SPINDLE_SPEED", "START_CHANGE", "START_SPINDLE_CLOCKWISE",
+            "START_SPINDLE_COUNTERCLOCKWISE", "STOP_SPINDLE_TURNING", "PROGRAM_STOP",
+            "OPTIONAL_PROGRAM_STOP", "ENABLE_FEED_OVERRIDE", "DISABLE_FEED_OVERRIDE",
+            "ENABLE_SPEED_OVERRIDE", "DISABLE_SPEED_OVERRIDE"};
         if (name == "USE_LENGTH_UNITS") {
             if (args.find("INCHES") != string::npos) unit = 25.4;
             else if (args.find("MM") != string::npos) unit = 1;
@@ -435,19 +468,18 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
             else if (args.find("YZ") != string::npos) { pf = 1; ps = 2; }
             else die("unknown plane " + args);
         } else if (name == "SELECT_TOOL") {
-            selected = (int)n.at(0);  // the T number
+            numbers(1);
+            selected = (int)n[0];  // the T number
         } else if (name == "CHANGE_TOOL") {
             // its argument is a place in the tool table, not the T number
             tool = selected;
         } else if (name == "SET_G5X_OFFSET" || name == "SET_G92_OFFSET" ||
                    name == "USE_TOOL_LENGTH_OFFSET" || name == "SET_XY_ROTATION") {
+            numbers(1);
             for (size_t i = name == "SET_G5X_OFFSET" ? 1 : 0; i < n.size(); i++)
                 if (std::fabs(n[i]) > 1e-9) die("offsets are not supported: " + line);
         } else if (name == "PROGRAM_END") {
             ended = true;
-        } else if (name == "STRAIGHT_PROBE" || name == "RIGID_TAP" ||
-                   name.rfind("NURBS", 0) == 0) {
-            die("unsupported motion " + name);
         } else if (name == "STRAIGHT_TRAVERSE" || name == "STRAIGHT_FEED" || name == "ARC_FEED") {
             Move m;
             m.rapid = name == "STRAIGHT_TRAVERSE";
@@ -455,8 +487,10 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
             m.p0 = pos;
             m.a0 = a;
             m.tool = tool;
+            numbers(m.arc ? 7 : 4);
+            for (size_t i = m.arc ? 7 : 4; i < n.size(); i++)
+                if (n[i] != 0) die("only X Y Z A are supported: " + line);
             if (m.arc) {
-                if (n.size() < 7) die("bad arc: " + line);
                 m.f = pf;
                 m.s = ps;
                 int third = 3 - pf - ps;
@@ -472,7 +506,9 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
                 double t0 = std::atan2(pos[ps] - m.cs, pos[pf] - m.cf);
                 double t1 = std::atan2(m.p1[ps] - m.cs, m.p1[pf] - m.cf);
                 double sw = t1 - t0;
-                bool full = std::hypot(m.p1[pf] - pos[pf], m.p1[ps] - pos[ps]) < 1e-7;
+                // The same place, printed with 4 decimals in either unit.
+                bool full = std::hypot(m.p1[pf] - pos[pf], m.p1[ps] - pos[ps]) <
+                            (unit == printed ? 1e-7 : 1e-4 * 25.4);
                 if (turns > 0) {
                     while (sw <= 0) sw += 2 * PI;
                     while (sw > 2 * PI) sw -= 2 * PI;
@@ -484,14 +520,17 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
                 }
                 m.sweep = sw + (turns > 0 ? turns - 1 : turns + 1) * 2 * PI;
             } else {
-                if (n.size() < 4) die("bad move: " + line);
                 m.p1 = {{n[0] * unit, n[1] * unit, n[2] * unit}};
                 m.a1 = n[3];
             }
             pos = m.p1;
+            printed = unit;
             a = m.a1;
+            if (first && !m.rapid) die("the first move is no rapid: say where it --start s");
             if (first) { first = false; continue; }
             moves.push_back(m);
+        } else if (!harmless.count(name)) {
+            die("unsupported: " + line);
         }
     }
     if (!ended) die("no PROGRAM_END: did rs274 fail?");
@@ -565,6 +604,8 @@ static void write_dex(const string &path, const Dex &x) {
             }
         }
     }
+    f.close();
+    if (!f) die("cannot write all of " + path);
 }
 
 static Dex read_dex(const string &path) {
@@ -603,11 +644,22 @@ static Dex read_dex(const string &path) {
 
 static double opt(int argc, char **argv, const char *name, double def) {
     for (int i = 1; i + 1 < argc; i++)
-        if (!std::strcmp(argv[i], name)) return std::atof(argv[i + 1]);
+        if (!std::strcmp(argv[i], name)) return number(argv[i + 1], name);
     return def;
 }
 
+// Everything from argv[from] on is one of these options and its values.
+static void check_options(int argc, char **argv, int from, const std::map<string, int> &values) {
+    for (int i = from; i < argc;) {
+        auto it = values.find(argv[i]);
+        if (it == values.end()) die(string("unknown option ") + argv[i]);
+        if (i + it->second >= argc) die(string(argv[i]) + " needs a value");
+        i += 1 + it->second;
+    }
+}
+
 static int cmd_sim(int argc, char **argv) {
+    check_options(argc, argv, 5, {{"--cell", 1}, {"--step", 1}, {"--three", 1}, {"--start", 4}});
     Job job = read_job(argv[2]);
     double c = opt(argc, argv, "--cell", 0.25), step = opt(argc, argv, "--step", 0.02);
     if (c <= 0 || step <= 0) die("cell and step must be positive");
@@ -615,11 +667,11 @@ static int cmd_sim(int argc, char **argv) {
     bool have_start = false;
     for (int i = 5; i + 4 < argc; i++)
         if (!std::strcmp(argv[i], "--start")) {
-            for (int k = 0; k < 4; k++) start[k] = std::atof(argv[i + 1 + k]);
+            for (int k = 0; k < 4; k++) start[k] = number(argv[i + 1 + k], "--start");
             have_start = true;
         }
     vector<Move> moves = read_canon(argv[3], job, have_start, start);
-    bool rotary = job.cylinder;
+    bool rotary = job.cylinder || opt(argc, argv, "--three", 0) != 0;
     for (const Move &m : moves)
         if (m.a0 != 0 || m.a1 != 0) rotary = true;
     Dex x;
@@ -667,6 +719,7 @@ static int cmd_sim(int argc, char **argv) {
 
 // Top surface of a binary STL as Z dexels from the stock's floor.
 static int cmd_stl(int argc, char **argv) {
+    check_options(argc, argv, 5, {{"--cell", 1}});
     Job job = read_job(argv[2]);
     if (job.cylinder) die("stl input is for box stock");
     Grid g = make_grid(job, 2, opt(argc, argv, "--cell", 0.25));
@@ -735,8 +788,9 @@ static double longest(const Col &c) {
     return m;
 }
 
-// The heights, in one column, that are within a cell of a surface or step.
-static Col near_surface(const Grid &g, int i, int j) {
+// The heights, in one column, that are within `near` of a surface of its own or
+// of a step to a neighboring column.
+static Col near_surface(const Grid &g, int i, int j, double near) {
     Col any = g.at(i, j), all = g.at(i, j);
     for (int dj = -1; dj <= 1; dj++)
         for (int di = -1; di <= 1; di++) {
@@ -754,13 +808,14 @@ static Col near_surface(const Grid &g, int i, int j) {
         mixed.push_back({s.a, s.a});
         mixed.push_back({s.b, s.b});
     }
-    for (Iv &s : mixed) { s.a -= g.c; s.b += g.c; }
+    for (Iv &s : mixed) { s.a -= near; s.b += near; }
     return unite(mixed, {});
 }
 
 static int cmd_compare(int argc, char **argv) {
+    check_options(argc, argv, 4, {{"--tol", 1}, {"--near", 1}});
     Dex a = read_dex(argv[2]), b = read_dex(argv[3]);
-    double tol = opt(argc, argv, "--tol", 0.01);
+    double tol = opt(argc, argv, "--tol", 0.01), near = opt(argc, argv, "--near", tol);
     if (a.grids.size() != b.grids.size()) die("results are not the same kind");
     bool pass = true;
     for (size_t k = 0; k < a.grids.size(); k++) {
@@ -782,7 +837,7 @@ static int cmd_compare(int argc, char **argv) {
                 if (m <= tol) continue;
                 over++;
                 // excused only if both results have a surface close by
-                Col ok = intersect(near_surface(g, i, j), near_surface(h, i, j));
+                Col ok = intersect(near_surface(g, i, j, near), near_surface(h, i, j, near));
                 Col rest = minus(diff, ok);
                 double r = longest(rest);
                 if (r <= tol) continue;

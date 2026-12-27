@@ -166,8 +166,12 @@ def check_one(tools, name, program, jobfile, args):
     base = os.path.join(tools.out, name)
     cell = ["--cell", str(args.cell)]
     canon = tools.canon(program, job, name)
+    # refsim skips a rapid to the start; a program that feeds there needs one.
+    with open(canon) as f:
+        first = re.search(r"STRAIGHT_TRAVERSE|STRAIGHT_FEED|ARC_FEED", f.read())
+    above = [] if first and first[0] == "STRAIGHT_TRAVERSE" else ["--start", "0", "0", "100", "0"]
     start = time.time()
-    report = tools.ref("sim", jobfile, canon, base + ".ref.dex", *cell)
+    report = tools.ref("sim", jobfile, canon, base + ".ref.dex", *cell, *above)
     print(f"== {name}: refsim {time.time() - start:.1f} s\n{report}")
     tools.ref("render", jobfile, base + ".ref.dex", base + ".ref.png")
     if args.no_camsim:
@@ -181,7 +185,7 @@ def check_one(tools, name, program, jobfile, args):
     seconds = time.time() - start
     tools.ref("stl", jobfile, stl, base + ".cam.dex", *cell)
     report = tools.ref("compare", base + ".ref.dex", base + ".cam.dex",
-                       "--tol", str(CAMSIM_TOLERANCE), check=False)
+                       "--tol", str(CAMSIM_TOLERANCE), "--near", str(args.cell), check=False)
     print(f"camsim {seconds:.1f} s, peak {peak:.2f} GB, against refsim:\n{report}")
     if report.endswith("PASS"):
         return True

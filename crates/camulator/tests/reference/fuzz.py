@@ -40,6 +40,7 @@ WORKERS = 4
 # within one cell, so it sees a pass that is deeper than cell + TOLERANCE.
 # Turning work needs dexels in three directions and many more poses.
 CELL_FLAT, CELL_TURN = 0.03, 0.045
+FINEST = 0.01  # mm, the smallest voxel tried to explain a difference
 # Between refsim's poses. A pointed cutter leaves ridges between them of up to
 # STEP / 2 / tan(half angle), 0.06 mm at 30 degrees, at places that move when a
 # line is split: a difference only counts when it stays with FINE_STEP.
@@ -857,15 +858,12 @@ def check(tools, args, job, jobtext, name="case"):
     machine, start = job["machine"], job["start"]
     jobfile = base + ".ref.job"
     sims = []
-    # refsim keeps one grid or three by whether A is ever not 0, which may differ
-    # between the two: a turn high above the stock makes it three for both.
-    turns = re.search(r"(?i)A\s*[-+]?[\d.]", job["gcode"]) is not None
     for tag, text in (("orig", job["gcode"]), ("opt", output)):
         flat = base + f".{tag}.flat.nc"
         if job["machine"]["dialect"]["rapid_has_own_feed"]:
             text = own_rapid_feed(text)
         with open(flat, "w", newline="") as f:
-            f.write(("G0 A360\nG0 A0\n" if turns else "") + without_g92(text, start))
+            f.write(without_g92(text, start))
         try:
             sims.append(tools.checker.simulate(flat, jobfile, machine, start, f"{name}.{tag}"))
         except (RuntimeError, e2e.Failure, subprocess.TimeoutExpired) as e:
@@ -906,7 +904,7 @@ def check(tools, args, job, jobtext, name="case"):
     if "stock differs" in result.problems:
         depth, place = where(before.dex, after.dex)
         result.problems["stock differs"] += "; " + place
-        result.depth = depth
+        result.depth, result.seen_depth = depth
     e2e.remove(before, after)
     if refused and len(result.problems) == 1:
         result.seen["verification failed, but refsim finds no difference"] += 1
@@ -928,9 +926,10 @@ def read_dex(path):
 
 
 def where(a, b):
-    """(thickness, the column whose material differs by most). The thickness is
-    the longest differing column of the grid where that is shortest: of a film
-    that the output leaves, it is how thick it is."""
+    """((thickness, thickness seen), the column whose material differs by most).
+    The thickness is the longest differing column of the grid where that is
+    shortest: of a film that the output leaves, it is how thick it is. It is 0
+    if the film lies between the columns of a grid; the one seen is not."""
     worst, longest = (0.0, ""), []
     for (d, nu, u0, v0, c, one), (_, _, _, _, _, two) in zip(read_dex(a), read_dex(b)):
         longest.append(0.0)
@@ -947,7 +946,7 @@ def where(a, b):
                       f"input {[(round(l, 3), round(h, 3)) for l, h in sx]} "
                       f"output {[(round(l, 3), round(h, 3)) for l, h in sy]}")
                 worst = (length, at)
-    return min(longest), "largest column difference " + worst[1]
+    return (min(longest), min((l for l in longest if l), default=0.0)), "largest column difference " + worst[1]
 
 
 # ---------------------------------------------------------------- shrinking
@@ -1022,6 +1021,12 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
         again = check(tools, args, dict(job, **change), jobtext, "again")
         if kind not in again.problems:
             resolution.append(what)
+    seen = getattr(result, "seen_depth", 0)
+    if "finer voxel" not in resolution and 0 < seen < job["voxel"]:
+        # Half the voxel still misses a film much thinner than that.
+        fine = dict(job, voxel=max(seen / 2, FINEST))
+        if kind not in check(tools, args, fine, jobtext, "again").problems:
+            resolution.append("finer voxel")
     # Only G0 cutting more has no thickness to measure.
     thin = (kind == "rapids cut more" and len(result.problems) == 1
             or getattr(result, "depth", 9) < job["voxel"]

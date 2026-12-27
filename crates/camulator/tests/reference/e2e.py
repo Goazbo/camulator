@@ -247,7 +247,8 @@ class Checker:
             with open(jobfile, "w") as f:
                 f.write("\n".join(lines) + f"\nstart_tool {min(parsed['tools'])}\n")
         dex = os.path.join(self.tools.out, name + ".dex")
-        report = self.tools.ref("sim", jobfile, canon, dex, "--cell", str(self.cell))
+        report = self.tools.ref("sim", jobfile, canon, dex, "--cell", str(self.cell),
+                                "--three", "1")
         rapid = [float(x) for x in re.findall(r"by rapids ([\d.]+)", report)]
         if not rapid:
             raise Failure(f"no rapid volume in refsim's report:\n{report}")
@@ -419,6 +420,9 @@ def self_test_cases():
          False, None),
         ("removed 0.1 mm pass", edit(P3, "G0 X-5\nG1 Z-2.1\nG1 X45\nG0 Z5\n", ""), False, None),
         ("pass 0.1 mm too high", edit(P3, "G1 Z-3\n", "G1 Z-2.9\n"), False, None),
+        # both less than a cell
+        ("pass 0.03 mm too high", edit(P3, "G1 Z-3\n", "G1 Z-2.97\n"), False, None),
+        ("walls 0.03 mm off", edit(P3, "G0 X-5 Y22\n", "G0 X-5 Y22.03\n"), False, None),
         # the stock ends up right: only the rapid check can see this one
         ("rapid through material, cut later anyway",
          edit(P3, "G0 X-5 Y22\n", "G0 X-5 Y22\nG0 Z-3\nG0 X10\nG0 Z5\nG0 X-5\n"), False, None),
@@ -433,6 +437,7 @@ def self_test_cases():
         ("removed pass", edit(P4, "G1 Z7\nG1 X16\n", ""), False, None),
         ("removed 0.1 mm pass", edit(P4, "G0 X-5\nG1 Z8.4\nG1 X14\nG0 Z15\n", ""), False, None),
         ("pass 0.1 mm too high", edit(P4, "G1 Z7\n", "G1 Z7.1\n"), False, None),
+        ("pass 0.03 mm too high", edit(P4, "G1 Z7\n", "G1 Z7.03\n"), False, None),
         ("rotary angle 1 degree off", edit(P4, "A90", "A91"), False, None),
         ("rapid through material, cut later anyway",
          edit(P4, "G0 X35 A90\nG0 Y3\n",
