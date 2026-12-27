@@ -90,7 +90,7 @@ export function createResults(app) {
 
   function colors() {
     const byLoad = Boolean($("#colorLoad").checked && segments && !after);
-    $("#legend").hidden = !byLoad;
+    drawLegend(byLoad);
     $("#colorLoad").disabled = after;
     if (!view) return;
     if (!segments) return view.setColors(null);
@@ -108,6 +108,19 @@ export function createResults(app) {
     }
     view.setColors(bytes);
   }
+
+  /// What the colors of the view mean.
+  function drawLegend(byLoad) {
+    $("#legend").hidden = !segments;
+    $("#loadScale").hidden = !byLoad;
+    const swatches = [...(byLoad ? [[RAPID_CUT, "Cut by G0"]] : [[CUT, "Cut"]]), [WOOD, "Untouched stock"]];
+    $("#swatches").replaceChildren(...swatches.map(([color, text]) => {
+      const box = el("i");
+      box.style.background = `rgb(${color})`;
+      return el("div", {}, box, text);
+    }));
+  }
+  $("#ramp").style.background = `linear-gradient(90deg, ${RAMP.map((c) => `rgb(${c})`)})`;
 
   const highlight = (from, to) => view?.setHighlight(after ? 0 : from, after ? 0 : to);
 
@@ -238,7 +251,8 @@ export function createResults(app) {
     const most = Math.max(...bins.map((b) => b.minutes));
     maxLoad = bins.at(-1)?.to ?? 0;
     $("#highest").textContent = `${fixed(maxLoad, 0)} mm³/min`;
-    $("#legend span").textContent = fixed(maxLoad, 0);
+    $("#middleLoad").textContent = fixed(maxLoad / 2, 0);
+    $("#maxLoad").textContent = fixed(maxLoad, 0);
     const bars = bins.map((bin) => {
       const text = `Load ${fixed(bin.from, 0)} to ${fixed(bin.to, 0)} mm³/min: ${fixed(bin.minutes, 3)} min`;
       const bar = el("button", { title: text, ariaLabel: text, ariaPressed: "false" }, el("i"));

@@ -394,6 +394,16 @@ def flow(b, url, work, server_box):
 
     # Slider, colors, histogram, links.
     assert not b.js("document.querySelector('#legend').hidden")
+    # The legend says what the colors mean, also without the load.
+    legend = " ".join(text(b, "#legend").split())
+    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.bins.at(-1).to)")
+    assert f"{highest:.0f}" in legend and "Load" in legend and "Cut by G0" in legend and "Untouched stock" in legend, legend
+    b.shot("legend_load", "#canvasBox")
+    b.click("#colorLoad")
+    b.shot("legend_plain", "#canvasBox")
+    assert b.js("document.querySelector('#loadScale').hidden") and "Cut by G0" not in text(b, "#legend")
+    b.click("#colorLoad")
+    assert not b.js("document.querySelector('#loadScale').hidden")
     b.requests.clear()
     for at in range(5, 200, 7):
         b.enter("#slider", at)

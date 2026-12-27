@@ -92,10 +92,19 @@
       <button id="after" aria-pressed="false" disabled>After</button>
     </span>
     <label><input id="colorLoad" type="checkbox" checked> Color by load</label>
-    <span id="legend" hidden>0 <i class="ramp"></i> <span></span> mm³/min <i class="rapidcut"></i> cut by G0</span>
     <button id="fit">Fit view</button>
   </div>
-  <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p id="viewNote">Simulate to see the stock.</p></div>
+  <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p id="viewNote">Simulate to see the stock.</p>
+    <div id="legend" hidden>
+      <div id="loadScale">
+        <b>Load when it was cut</b>
+        <i id="ramp"></i>
+        <div class="axis"><span>0</span><span id="middleLoad"></span><span id="maxLoad"></span></div>
+        <span class="note">mm³/min, red is the highest of this program</span>
+      </div>
+      <div id="swatches"></div>
+    </div>
+  </div>
   <div class="bar">
     <input id="slider" type="range" min="1" max="1" value="1" aria-label="Segment: stock before this move" disabled>
     <span id="sliderText"></span>
