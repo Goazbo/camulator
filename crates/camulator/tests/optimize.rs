@@ -1,5 +1,5 @@
 //! Tests for the optimize module, written from clarified_architecture.txt
-//! sections 6.1 and 6.2 and interfaces.txt.
+//! sections 6.1 and 6.2.
 //!
 //! Segments and analyses are built by hand, so nothing here depends on the
 //! segment, cut or sim modules. Each move is described by one string with one

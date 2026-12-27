@@ -6,6 +6,8 @@ shapes are given by T number. camulator treats every cutter as continuing
 upward, so flute lengths do not matter to it.
 
 The files with a gen_ prefix come from generate.py (python3 generate.py).
+The files with a real_ prefix were run, or meant to be, on a real machine by
+the owner of this repository.
 The files with a pub_ prefix are unmodified copies of public files, renamed.
 They are GPL and AGPL files and are NOT kept in this repository (see
 .gitignore). Fetch them, checksummed, with
@@ -95,8 +97,8 @@ Seen in refsim:
   pub_4axis_cone_helical    the whole surface turned to a cone
   pub_4axis_groove          the whole surface cut, with a wavy depth
 
-For all of them: stock is a cylinder around the X axis. Y0 and Z0 are on the
-rotary axis.
+For all of them Y0 and Z0 are on the rotary axis. The stock is a cylinder
+around the X axis unless stated.
 
 gen_4axis_indexed.nc
   Source: generate.py.        License: same as this repository.
@@ -116,6 +118,15 @@ gen_4axis_air_toolchange.nc
   T1: flat, diameter 6.  T2: ball nose, diameter 3.
   Exercises: runs of consecutive air lines, M5 / T2 M6 / M3 between runs, A
   turning during feed.
+
+real_4axis_chain.nc
+  Source: written by DeskProto for a Makera Z1. The first pocket was off
+  center by mistake; 4 was taken from Y in lines 10 to 74 to center it.
+  License: same as this repository.
+  Stock: box 17.5 x 8 x 8.                  Zero: X0 at the left end.
+  T2: flat, diameter 3.175.
+  Exercises: a pocket, facets with X, Z and A moving at once, holes at an
+  angle and turning at both ends, box stock on a rotary axis, G28 at the end.
 
 pub_4axis_cone_indexed.nc, pub_4axis_cone_helical.nc, pub_4axis_groove.nc
   Source: github.com/OpenChuckCAM/OpenChuckCAM, commit 5a5d7b7,

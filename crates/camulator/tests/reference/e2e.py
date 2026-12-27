@@ -236,9 +236,6 @@ class Checker:
         started = os.path.join(self.tools.out, name + ".start.nc")
         with open(started, "w", newline="") as f:
             f.write(head + re.sub(r"^\s*%[^\n]*\n", "", text))
-        var = os.path.join(self.tools.out, name + ".var")
-        if os.path.exists(var):
-            os.remove(var)
         with open(jobfile) as f:
             lines = [line.split("#")[0].rstrip() for line in f]
         canon = self.tools.canon(started, lines, name)

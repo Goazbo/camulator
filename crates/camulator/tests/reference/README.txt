@@ -135,8 +135,8 @@ with a flat cutter (rod turned to radius 8), and a cut off the axis at A90 in
 both rotation senses, where the wrong sign would mirror the centroid. Volumes
 within 0.3 %, centroids within 0.01 mm.
 
-Against camsim at 0.25 mm (cylinder stock and tapered tools are outside what
-it does, so no 4 axis file is compared):
+Against camsim at 0.25 mm (turning, cylinder stock and tapered tools are
+outside what it does, so no 4 axis file is compared):
 
   file                        columns   >0.05 mm   away from any step
   gen_3axis_arcs_helix          38400         45   0

@@ -1,4 +1,4 @@
-//! The command line program. See the "cli" section of interfaces.txt.
+//! The command line program. See "command line" in interfaces.txt.
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};

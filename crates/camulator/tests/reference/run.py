@@ -26,6 +26,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 # camsim meshes curved surfaces with flat triangles and cuts arcs as chords
 CAMSIM_TOLERANCE = 0.05
+HOME_Z = 200.0
+
 # Columns that camsim gets wrong, by (name, cell). See "Where camsim is wrong"
 # in README.txt. Any other count is a failure.
 CAMSIM_WRONG = {("pub_3axis_scorpion", 0.25): 17}
@@ -95,6 +97,9 @@ class Tools:
         numbers = [int(line.split()[1]) for line in job if line.split()[:1] == ["tool"]]
         with open(base + ".tbl", "w") as f:
             f.writelines(f"T{n} P{n} D1 Z0\n" for n in numbers)
+        with open(base + ".var", "w") as f:
+            # Where G28 and G30 go: Z at home. The default, 0, may be in the stock.
+            f.write(f"5163\t{HOME_Z}\n5183\t{HOME_Z}\n")
         if os.path.exists(base + ".canon"):
             os.remove(base + ".canon")
         p = subprocess.run([f"{lc}/bin/rs274", "-g", "-t", base + ".tbl", "-v", base + ".var",
@@ -109,6 +114,8 @@ class Tools:
         tools, bounds = {}, None
         for line in job:
             w = line.split()
+            if w[:1] == ["sense"]:  # it cannot turn the stock
+                return None
             if w[:2] == ["stock", "cylinder"] or (w[:1] == ["tool"] and w[2] == "taper"):
                 return None
             if w[:2] == ["stock", "box"]:

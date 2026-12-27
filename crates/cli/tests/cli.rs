@@ -1,6 +1,6 @@
 //! The command line program, run as a user runs it. The behavior, and what the
-//! output must look like for these tests to find the numbers, is in the "cli"
-//! section of interfaces.txt.
+//! output must look like for these tests to find the numbers, is under "command line"
+//! in interfaces.txt.
 
 #[path = "../../camulator/tests/common/mod.rs"]
 mod common;

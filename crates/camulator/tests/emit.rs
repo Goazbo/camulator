@@ -1,5 +1,5 @@
 //! Tests for the emit module, written from clarified_architecture.txt section
-//! 6.3 and interfaces.txt. Plans are made by hand.
+//! 6.3. Plans are made by hand.
 //!
 //! The main check, `check`, is semantic: the output is parsed again and its
 //! moves and controller states are compared with what the original program and

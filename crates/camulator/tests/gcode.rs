@@ -1,5 +1,5 @@
 //! Tests for the gcode module, written from clarified_architecture.txt
-//! section 5 and interfaces.txt.
+//! section 5.
 
 mod common;
 
