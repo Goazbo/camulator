@@ -30,16 +30,38 @@ void main() {
 }`;
 
 // Flat shading: the normal of a face follows from how the position changes on it.
+// Seen straight on, all faces have the same normal, so what is farther away is
+// darker, and so is the foot of a step: a pixel that lies deeper than the middle
+// between two opposite neighbors.
 const SHADE = `#version 300 es
 precision highp float;
 uniform vec3 light;
+uniform highp sampler2D depths;
+uniform vec2 range; // depth of the nearest and the farthest point of the mesh
+uniform float steep; // depth of a step that is as deep as the neighbors are far
+uniform int reach; // pixels to the neighbors
 in vec3 world;
 flat in vec3 color;
 out vec4 result;
+float depthAt(ivec2 offset) {
+  ivec2 end = textureSize(depths, 0) - 1;
+  return texelFetch(depths, clamp(ivec2(gl_FragCoord.xy) + offset * reach, ivec2(0), end), 0).r;
+}
 void main() {
   vec3 normal = normalize(cross(dFdx(world), dFdy(world)));
-  result = vec4(color * (0.3 + 0.7 * max(dot(normal, light), 0.0)), 1);
+  float lit = 0.3 + 0.7 * max(dot(normal, light), 0.0);
+  float own = depthAt(ivec2(0));
+  float below = 0.0;
+  for (int i = 0; i < 4; i++) {
+    ivec2 to = ivec2[](ivec2(1, 0), ivec2(0, 1), ivec2(1, 1), ivec2(1, -1))[i];
+    below += clamp((2.0 * own - depthAt(to) - depthAt(-to)) / steep, 0.0, 2.0);
+  }
+  float far = clamp((own - range.x) / (range.y - range.x), 0.0, 1.0);
+  result = vec4(color * lit * (1.0 - 0.5 * far) * (1.0 - 0.05 * below), 1);
 }`;
+
+const DEPTH = `#version 300 es
+void main() {}`;
 
 const PICK = `#version 300 es
 precision highp float;
@@ -94,7 +116,8 @@ export function createView(canvas, onPick) {
       throw new Error('The 3D view could not start: ' + gl.getProgramInfoLog(program));
     }
     const uniforms = {};
-    for (const name of ['matrix', 'colors', 'colorCount', 'first', 'last', 'light', 'color']) {
+    for (const name of ['matrix', 'colors', 'colorCount', 'first', 'last', 'light', 'color',
+      'depths', 'range', 'steep', 'reach']) {
       uniforms[name] = gl.getUniformLocation(program, name);
     }
     return { program, uniforms };
@@ -104,6 +127,7 @@ export function createView(canvas, onPick) {
     gpu = {
       shade: createProgram(VERTEX, SHADE),
       pick: createProgram(VERTEX, PICK),
+      depth: createProgram(VERTEX, DEPTH),
       line: createProgram(LINE_VERTEX, LINE_COLOR),
       mesh: gl.createVertexArray(),
       positions: gl.createBuffer(),
@@ -113,6 +137,9 @@ export function createView(canvas, onPick) {
       linePoints: gl.createBuffer(),
       colors: gl.createTexture(),
       pickTarget: gl.createFramebuffer(),
+      depths: gl.createTexture(),
+      depthTarget: gl.createFramebuffer(),
+      depthSize: [0, 0],
     };
     gl.bindVertexArray(gpu.mesh);
     gl.bindBuffer(gl.ARRAY_BUFFER, gpu.positions);
@@ -225,6 +252,29 @@ export function createView(canvas, onPick) {
     needFit = false;
   }
 
+  // The depth of every pixel of the picture, for SHADE.
+  function drawDepths() {
+    const width = gl.drawingBufferWidth, height = gl.drawingBufferHeight;
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.depths);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, gpu.depthTarget);
+    if (gpu.depthSize[0] !== width || gpu.depthSize[1] !== height) {
+      gpu.depthSize = [width, height];
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.DEPTH_COMPONENT24, width, height, 0,
+        gl.DEPTH_COMPONENT, gl.UNSIGNED_INT, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, gpu.depths, 0);
+    }
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    // It may not be read while it is drawn into.
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    drawMesh(gpu.depth);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, gpu.depths);
+  }
+
   // Sets everything a mesh program needs and draws the mesh.
   function drawMesh({ program, uniforms }) {
     const [right, up, forward] = basis();
@@ -247,6 +297,14 @@ export function createView(canvas, onPick) {
       -dot(right, t) * x, -dot(up, t) * y, -dot(forward, t) * z, 1,
     ]);
     gl.uniform3fv(uniforms.light, light.map((v) => v / length));
+    // Depths are 0 to 1 over twice `depth`, in mm.
+    const middle = dot(forward, center) - dot(forward, t);
+    const half = dot(bounds.max.map((v, i) => v - center[i]), forward.map(Math.abs));
+    const reach = Math.max(1, Math.round(1.5 * devicePixelRatio));
+    gl.uniform1i(uniforms.depths, 1);
+    gl.uniform2f(uniforms.range, 0.5 + (middle - half) * z / 2, 0.5 + (middle + half) * z / 2);
+    gl.uniform1f(uniforms.steep, reach * camera.scale / devicePixelRatio * z / 2);
+    gl.uniform1i(uniforms.reach, reach);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, gpu.colors);
     gl.uniform1i(uniforms.colors, 0);
@@ -294,6 +352,7 @@ export function createView(canvas, onPick) {
     }
     if (needFit) fitNow();
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    if (indexCount) drawDepths();
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (indexCount) drawMesh(gpu.shade);
