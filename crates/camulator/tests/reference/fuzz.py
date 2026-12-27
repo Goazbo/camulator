@@ -1023,12 +1023,18 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
         again = check(tools, args, dict(job, **change), jobtext, "again")
         if kind not in again.problems:
             resolution.append(what)
+    # Half the voxel still misses a film much thinner than that. What only G0
+    # cut has no thickness here, so go down in steps.
     seen = getattr(result, "seen_depth", 0)
-    if "finer voxel" not in resolution and 0 < seen < job["voxel"]:
-        # Half the voxel still misses a film much thinner than that.
-        fine = dict(job, voxel=max(seen / 2, FINEST))
-        if kind not in check(tools, args, fine, jobtext, "again").problems:
-            resolution.append("finer voxel")
+    finer = [seen / 2] if 0 < seen < job["voxel"] else []
+    if kind == "rapids cut more":
+        finer = [job["voxel"] / 4, job["voxel"] / 8]
+    for voxel in finer:
+        if "finer voxel" not in resolution:
+            voxel = max(voxel, FINEST)
+            fine = dict(job, voxel=voxel, analysis={"air_margin": voxel, "workers": 2})
+            if kind not in check(tools, args, fine, jobtext, "again").problems:
+                resolution.append("finer voxel")
     # Only G0 cutting more has no thickness to measure.
     thin = (kind == "rapids cut more" and len(result.problems) == 1
             or getattr(result, "depth", 9) < job["voxel"]
