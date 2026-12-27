@@ -308,16 +308,16 @@ fn a_bad_machine_file_is_an_error_that_names_the_file() {
 fn validate_rejects_a_bad_feed_rule_or_dialect() {
     for bad in [-1.0, f64::NAN, f64::INFINITY] {
         for rule in [
-            FeedRule { extra: bad, min_radius: 1.0, rotary_only_max: 360.0 },
-            FeedRule { extra: 30.0, min_radius: bad, rotary_only_max: 360.0 },
-            FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: bad },
+            FeedRule::TurnLength { extra: bad, min_radius: 1.0, rotary_only_max: 360.0 },
+            FeedRule::TurnLength { extra: 30.0, min_radius: bad, rotary_only_max: 360.0 },
+            FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: bad },
         ] {
             assert_invalid(with_rule(rule));
         }
     }
-    let zero_length = FeedRule { extra: 0.0, min_radius: 0.0, rotary_only_max: 360.0 };
+    let zero_length = FeedRule::TurnLength { extra: 0.0, min_radius: 0.0, rotary_only_max: 360.0 };
     assert_invalid(with_rule(zero_length));
-    let zero_max = FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: 0.0 };
+    let zero_max = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 0.0 };
     assert_invalid(with_rule(zero_max));
     let mut m = machine(Some(table()));
     m.dialect.max_line_length = Some(0);
@@ -327,7 +327,7 @@ fn validate_rejects_a_bad_feed_rule_or_dialect() {
 // Feed rule: P = 2 pi r + 30, r from the end point's Y and Z
 
 const TURN_LENGTH: FeedRule =
-    FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
 
 #[test]
 fn turn_length_feed_of_a_mixed_move_uses_the_longer_of_path_and_rotation() {
@@ -361,7 +361,7 @@ fn turn_length_feed_counts_a_radius_below_1_as_1() {
 
 #[test]
 fn turn_length_feed_uses_the_numbers_from_the_machine_file() {
-    let rule = FeedRule { extra: 0.0, min_radius: 5.0, rotary_only_max: 10.0 };
+    let rule = FeedRule::TurnLength { extra: 0.0, min_radius: 5.0, rotary_only_max: 10.0 };
     // r = 5, P = 10 pi, capped at 10: 360 degrees count as 10 mm.
     let to = axes(0.0, 0.0, 0.0, 360.0);
     assert_minutes(&with_rule(rule), ZERO, to, 0.0, Some(10.0), 1.0);
@@ -430,6 +430,38 @@ fn feed_distance_of_a_rotary_only_move_counts_at_most_the_degrees() {
     // P = 120 pi + 30 is over the cap of 360.
     let (from, to) = turn(60.0);
     assert_distance(&m, from, to, 0.0, 180.0);
+}
+
+#[test]
+fn feed_distance_by_path_or_all_axes_does_not_depend_on_the_radius() {
+    let [path, all] = [FeedRule::Path, FeedRule::AllAxes].map(with_rule);
+    for z in [0.0, 50.0] {
+        let turn = axes(30.0, 0.0, z, 40.0);
+        let from = axes(0.0, 0.0, z, 0.0);
+        assert_distance(&path, from, turn, 30.0, 30.0);
+        assert_distance(&all, from, turn, 30.0, 50.0);
+        for m in [&path, &all] {
+            // Only A: degrees. Nothing turns: the path.
+            assert_distance(m, from, axes(0.0, 0.0, z, 40.0), 0.0, 40.0);
+            assert_distance(m, from, axes(30.0, 0.0, z, 0.0), 30.0, 30.0);
+        }
+    }
+}
+
+#[test]
+fn feed_rules_in_a_machine_file_are_a_name_or_numbers() {
+    let numbers = r#"{"extra":30.0,"min_radius":1.0,"rotary_only_max":360.0}"#;
+    for (text, rule) in
+        [(r#""Path""#, FeedRule::Path), (r#""AllAxes""#, FeedRule::AllAxes), (numbers, TURN_LENGTH)]
+    {
+        assert_eq!(serde_json::from_str::<FeedRule>(text).unwrap(), rule);
+        assert_eq!(serde_json::to_string(&rule).unwrap(), text);
+    }
+    let typo = numbers.replace("extra", "exta");
+    let more = numbers.replace('}', r#","more":1.0}"#);
+    for text in [r#""path""#, "3", "{}", &typo, &more] {
+        assert!(serde_json::from_str::<FeedRule>(text).is_err(), "{text}");
+    }
 }
 
 #[test]

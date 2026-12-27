@@ -1,7 +1,14 @@
 {
-  "name": "Generic LinuxCNC, 3 axis (AI, unverified)",
-  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The speed limits are only examples.",
-  "rotary": null,
+  "name": "Generic LinuxCNC, 4 axis (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The speed limits are only examples. F counts the XYZ path, or degrees if only A turns, and G0 is straight: so it is in LinuxCNC's manual. The direction of A is a guess: try it first, because if it is wrong, cuts away from Y0 are judged wrong.",
+  "rotary": {
+    "center": [
+      0.0,
+      0.0
+    ],
+    "reversed": false,
+    "feed_rule": "Path"
+  },
   "max_rate": [
     3000.0,
     3000.0,

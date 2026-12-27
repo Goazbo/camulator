@@ -1523,7 +1523,7 @@ fn an_inserted_code_respects_the_line_length() {
 // ---------------------------------------------------------------- speed of split pieces
 
 fn turn_length() -> Machine {
-    let feed_rule = FeedRule { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
+    let feed_rule = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
     Machine {
         rotary: Some(RotaryAxis { feed_rule, ..table() }),
         ..machine()

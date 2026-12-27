@@ -1,0 +1,26 @@
+{
+  "name": "Generic Mach3, 4 axis, such as a 6040 (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. All from memory, and the speed limits are only examples. F is taken to count the XYZ path, or degrees if only A turns; Mach3 has a setting for a rotation radius that changes this. The direction of A is a guess: try it first, because if it is wrong, cuts away from Y0 are judged wrong.",
+  "rotary": {
+    "center": [
+      0.0,
+      0.0
+    ],
+    "reversed": false,
+    "feed_rule": "Path"
+  },
+  "max_rate": [
+    2000.0,
+    2000.0,
+    1000.0,
+    3600.0
+  ],
+  "rapid_is_straight": true,
+  "decimals": 4,
+  "dialect": {
+    "drop_turns": null,
+    "return_a": null,
+    "max_line_length": 120,
+    "rapid_has_own_feed": false
+  }
+}

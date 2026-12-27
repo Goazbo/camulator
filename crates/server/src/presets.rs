@@ -8,21 +8,19 @@ use serde_json::{json, Value};
 const TOOLS: &str = include_str!("../../../tools/ai-unverified.json");
 const MACHINES: &[&str] = &[
     include_str!("../../../machines/makera-z1-pro.json"),
+    include_str!("../../../machines/ai-unverified/altmill-vortex.json"),
+    include_str!("../../../machines/ai-unverified/foxalien-masuter-3s.json"),
     include_str!("../../../machines/ai-unverified/generic-grbl.json"),
     include_str!("../../../machines/ai-unverified/generic-linuxcnc.json"),
-    include_str!("../../../machines/ai-unverified/genmitsu-3018.json"),
-    include_str!("../../../machines/ai-unverified/genmitsu-proverxl-4030.json"),
-    include_str!("../../../machines/ai-unverified/haas-mini-mill.json"),
-    include_str!("../../../machines/ai-unverified/haas-vf-2.json"),
-    include_str!("../../../machines/ai-unverified/longmill-mk2.json"),
+    include_str!("../../../machines/ai-unverified/generic-mach3.json"),
+    include_str!("../../../machines/ai-unverified/genmitsu-4040-pro-max.json"),
+    include_str!("../../../machines/ai-unverified/longmill-mk2-vortex.json"),
     include_str!("../../../machines/ai-unverified/makera-carvera-air.json"),
     include_str!("../../../machines/ai-unverified/makera-carvera.json"),
-    include_str!("../../../machines/ai-unverified/onefinity-buildbotics.json"),
-    include_str!("../../../machines/ai-unverified/shapeoko-belt.json"),
     include_str!("../../../machines/ai-unverified/tormach-1100m.json"),
     include_str!("../../../machines/ai-unverified/tormach-440-770m.json"),
     include_str!("../../../machines/ai-unverified/tormach-770mx-1100mx.json"),
-    include_str!("../../../machines/ai-unverified/x-carve.json"),
+    include_str!("../../../machines/ai-unverified/twotrees-ttc450.json"),
 ];
 
 pub(crate) fn presets() -> serde_json::Result<Value> {
@@ -49,6 +47,7 @@ mod tests {
         for (i, value) in presets["machines"].as_array().unwrap().iter().enumerate() {
             let machine: Machine = serde_json::from_value(value.clone()).unwrap();
             machine.validate().unwrap();
+            assert!(machine.rotary.is_some(), "{}", machine.name);
             // The first is the Z1, whose numbers have a source.
             assert_eq!(machine.name.ends_with(MARK), i > 0, "{}", machine.name);
             assert_eq!(machine.notes.starts_with("AI, unverified: "), i > 0, "{}", machine.name);

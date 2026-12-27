@@ -1,0 +1,26 @@
+{
+  "name": "FoxAlien Masuter 3S, rotary (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The controller and all speed limits are guesses. F counts all axes, a degree as a mm: so it is in the source of FluidNC and grblHAL. $$ lists the speed limits as $110 to $113. The line limit is set low, to be safe. The direction of A is a guess: try it first, because if it is wrong, cuts away from Y0 are judged wrong.",
+  "rotary": {
+    "center": [
+      0.0,
+      0.0
+    ],
+    "reversed": false,
+    "feed_rule": "AllAxes"
+  },
+  "max_rate": [
+    3000.0,
+    3000.0,
+    1500.0,
+    3600.0
+  ],
+  "rapid_is_straight": true,
+  "decimals": 3,
+  "dialect": {
+    "drop_turns": null,
+    "return_a": null,
+    "max_line_length": 70,
+    "rapid_has_own_feed": false
+  }
+}

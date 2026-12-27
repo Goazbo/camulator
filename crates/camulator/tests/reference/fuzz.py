@@ -475,6 +475,8 @@ def generate(seed, base_machine):
     machine["rotary"]["feed_rule"] = {"extra": r.choice((0.0, 30.0)),
                                       "min_radius": r.choice((0.5, 1.0, 5.0)),
                                       "rotary_only_max": r.choice((60.0, 360.0, 3600.0))}
+    if r.random() < 0.5:
+        machine["rotary"]["feed_rule"] = r.choice(("Path", "AllAxes"))
     machine["max_rate"] = [r.choice((800.0, 1200.0, 5000.0)), r.choice((800.0, 1200.0, 5000.0)),
                            r.choice((300.0, 600.0, 2000.0)), r.choice((360.0, 1800.0, 36000.0))]
     machine["rapid_is_straight"] = r.random() < 0.75

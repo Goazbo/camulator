@@ -81,11 +81,12 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
             [r.between(-2.0, 2.0), r.between(-3.0, 3.0)]
         };
         let extra = if r.chance(3) { 0.0 } else { r.between(0.0, 30.0) };
-        let feed_rule = FeedRule {
+        let feed_rule = FeedRule::TurnLength {
             extra,
             min_radius: r.between(0.5, 5.0),
             rotary_only_max: r.between(20.0, 400.0),
         };
+        let feed_rule = r.pick(&[feed_rule, feed_rule, FeedRule::Path, FeedRule::AllAxes]);
         RotaryAxis { center, reversed: r.chance(2), feed_rule }
     });
     let max_rate = [

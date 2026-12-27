@@ -26,7 +26,7 @@ fn machine() -> Machine {
         rotary: Some(RotaryAxis {
             center: [0.0; 2],
             reversed: false,
-            feed_rule: FeedRule { extra: 360.0, min_radius: 1.0, rotary_only_max: 360.0 },
+            feed_rule: FeedRule::TurnLength { extra: 360.0, min_radius: 1.0, rotary_only_max: 360.0 },
         }),
         max_rate: [1000.0, 1000.0, 600.0, 3600.0],
         rapid_is_straight: true,
@@ -508,7 +508,8 @@ fn minutes_follow_the_turn_length_rule_of_the_whole_move() {
     // r = 20 at the end point: 360 degrees * (40 pi + 30) / 360 / 100. The
     // radius at the end of each segment must not be used.
     let mut machine = machine();
-    machine.rotary.as_mut().unwrap().feed_rule.extra = 30.0;
+    machine.rotary.as_mut().unwrap().feed_rule =
+        FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
     let start = [0.0, 0.0, 5.0, 0.0];
     let (_, segments) = run_on(&machine, "G1 Z20 A360 F100\n", start, 1.0);
     assert_shared_evenly("turn length rule", &segments, (40.0 * PI + 30.0) / 100.0);

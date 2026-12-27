@@ -1,12 +1,19 @@
 {
-  "name": "Tormach PCNC 440 and 770M (AI, unverified)",
-  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The makers' controller is based on LinuxCNC, where G0 is straight. Speed limits are from the maker's specification sheets.",
-  "rotary": null,
+  "name": "Tormach PCNC 440 and 770M, microARC 4 (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. X, Y and Z are from the maker's specification sheets. F counts the XYZ path, or degrees if only A turns, and G0 is straight: so it is in LinuxCNC, on which PathPilot is based. A is the 13 RPM the maker gives for the microARC 4. The direction of A is a guess: try it first, because if it is wrong, cuts away from Y0 are judged wrong.",
+  "rotary": {
+    "center": [
+      0.0,
+      0.0
+    ],
+    "reversed": false,
+    "feed_rule": "Path"
+  },
   "max_rate": [
     3429.0,
     3429.0,
     2794.0,
-    3600.0
+    4680.0
   ],
   "rapid_is_straight": true,
   "decimals": 4,

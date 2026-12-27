@@ -156,6 +156,10 @@ def feed_minutes(rule, p0, p1, path, feed, unit):
         raise Failure("feed move without a feed rate")
     if turn == 0:
         return path / f
+    if rule == "Path":
+        return (turn if path < 1e-9 else path) / f
+    if rule == "AllAxes":
+        return math.hypot(path, turn) / f
     around = 2 * math.pi * max(math.hypot(p1[1], p1[2]), rule["min_radius"]) + rule["extra"]
     if path < 1e-9:
         return turn * min(around, rule["rotary_only_max"]) / 360 / f

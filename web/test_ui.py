@@ -570,7 +570,7 @@ def flow(b, url, work, server_box):
     assert b.js("document.querySelector('#tool1').selectedOptions[0].text.includes('AI, unverified')")
     assert b.js(f"{pick % '#machine'}.filter(o => o.text.includes('Z1')).length") == 1
     z1 = b.js("document.querySelector('#machine').value")
-    b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('Tormach 1100M (AI')).value"), "change")
+    b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('Tormach 1100M, microARC 4 (AI')).value"), "change")
     b.wait("document.querySelector('#notes').textContent.startsWith('AI, unverified')")
     b.shot("presets")
     b.enter("#machine", z1, "change")

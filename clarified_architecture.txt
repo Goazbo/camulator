@@ -226,8 +226,13 @@ is always a table along X. An A word on a machine without an A axis is an error.
 
 Feed distance is what F divides to give the time. Without turning A, and so
 always on a machine without an A axis, it is the XYZ path. The F rule says how
-turning counts: a full turn counts as P mm. Its three numbers come from the
-machine file:
+turning counts:
+  "Path"     The XYZ path; degrees if only A turns. LinuxCNC, by its manual, and
+             grblHAL with its rotary fix on.
+  "AllAxes"  The length over all axes, a degree as long as a mm. FluidNC and
+             grblHAL, by their source.
+  numbers    Makera's firmware, by its source. A full turn counts as P mm, with
+             three numbers from the machine file:
       P = 2 pi r + extra, where r is the distance of the end point from
           program Y0 Z0, but at least min_radius
       XYZ and A together:  max(XYZ path, degrees * P / 360) / F
@@ -241,9 +246,9 @@ the numbers come from.
 machines/ai-unverified/ and tools/ai-unverified.json were written by an AI from
 published numbers or from memory, and nobody has checked them. Name and notes
 say so. A profile that somebody has checked on the machine loses the mark and
-moves up to machines/. No 4 axis profiles for GRBL, LinuxCNC or Mach3: they
-count F on turning moves in ways that "feed_rule" cannot express, and split
-moves would get a wrong F.
+moves up to machines/. All have an A axis: for 3 axes there are other programs.
+Left out are controllers whose F rule is not known or not one of the three (Haas
+and its Setting 34, Masso, UCCNC), and a rotary that is not A (Snapmaker).
 
 machines/makera-z1-pro.json holds numbers measured on a Makera Z1. How its
 firmware, a modified Smoothieware, moves is taken from the source of the

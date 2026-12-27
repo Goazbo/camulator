@@ -2,7 +2,7 @@
 //! own parser. It knows what the generator writes and what emit adds.
 
 use camulator::job::Job;
-use camulator::machine::Machine;
+use camulator::machine::{FeedRule, Machine};
 
 pub type Axes = [f64; 4];
 
@@ -90,14 +90,21 @@ impl Step {
             let path = self.path() * (b - a) / pieces as f64;
             let mut distance = path;
             if let Some(rotary) = &machine.rotary {
-                let rule = rotary.feed_rule;
                 let degrees = (to[3] - from[3]).abs();
-                let radius = self.to[1].hypot(self.to[2]).max(rule.min_radius);
-                let turn = std::f64::consts::TAU * radius + rule.extra;
-                distance = if self.path() < 1e-9 {
-                    degrees * turn.min(rule.rotary_only_max) / 360.0
-                } else {
-                    path.max(degrees * turn / 360.0)
+                let only_turns = self.path() < 1e-9;
+                distance = match rotary.feed_rule {
+                    FeedRule::Path if only_turns => degrees,
+                    FeedRule::Path => path,
+                    FeedRule::AllAxes => (path * path + degrees * degrees).sqrt(),
+                    FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
+                        let radius = self.to[1].hypot(self.to[2]).max(min_radius);
+                        let turn = std::f64::consts::TAU * radius + extra;
+                        if only_turns {
+                            degrees * turn.min(rotary_only_max) / 360.0
+                        } else {
+                            path.max(degrees * turn / 360.0)
+                        }
+                    }
                 };
             }
             total += fastest.max(distance / self.feed);

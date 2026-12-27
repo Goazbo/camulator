@@ -160,7 +160,7 @@ fn unusual_job() -> Job {
     let rotary = RotaryAxis {
         center: [2.0, -3.5],
         reversed: true,
-        feed_rule: FeedRule { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
+        feed_rule: FeedRule::TurnLength { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
     };
     let machine = Machine {
         name: "other".to_string(),

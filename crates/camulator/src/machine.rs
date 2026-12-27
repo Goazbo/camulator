@@ -40,11 +40,20 @@ pub struct RotaryAxis {
 /// How F counts turning, see clarified_architecture.txt section 4.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FeedRule {
-    /// A full turn counts as the circumference at the tool plus this, in mm.
-    pub extra: f64,
-    pub min_radius: f64,
-    pub rotary_only_max: f64,
+pub enum FeedRule {
+    /// Only the XYZ path. Degrees if only A turns. As in LinuxCNC.
+    Path,
+    /// The length over all axes, a degree as long as a mm. As in GRBL.
+    AllAxes,
+    /// The longer of the path and the turn. As in Makera's firmware. In a
+    /// machine file it has no name, just the numbers.
+    #[serde(untagged)]
+    TurnLength {
+        /// A full turn counts as the circumference at the tool plus this, mm.
+        extra: f64,
+        min_radius: f64,
+        rotary_only_max: f64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -138,8 +147,14 @@ impl Machine {
             Some(a) => a,
             None => return path_mm,
         };
-        let FeedRule { extra, min_radius, rotary_only_max } = a.feed_rule;
         let degrees = (to[3] - from[3]).abs();
+        let (extra, min_radius, rotary_only_max) = match a.feed_rule {
+            FeedRule::Path if path_mm > 0.0 => return path_mm,
+            FeedRule::Path | FeedRule::AllAxes => return path_mm.hypot(degrees),
+            FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
+                (extra, min_radius, rotary_only_max)
+            }
+        };
         let radius = to[1].hypot(to[2]).max(min_radius);
         let turn = 2.0 * PI * radius + extra;
         if path_mm == 0.0 {
@@ -171,7 +186,9 @@ impl Machine {
 
 impl FeedRule {
     fn validate(&self) -> Result<()> {
-        let FeedRule { extra, min_radius, rotary_only_max } = *self;
+        let FeedRule::TurnLength { extra, min_radius, rotary_only_max } = *self else {
+            return Ok(());
+        };
         let numbers =
             [("extra", extra), ("min_radius", min_radius), ("rotary_only_max", rotary_only_max)];
         for (name, value) in numbers {

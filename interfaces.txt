@@ -56,7 +56,7 @@ errors, to catch typing mistakes.
       reversed          false: +A turns the tool right handed about +X as seen
                         from the stock
       feed_rule         how F counts turning, see clarified_architecture.txt
-                        section 4
+                        section 4: "Path", "AllAxes" or an object of
         extra           a full turn counts as the circumference at the tool
                         plus this, mm
         min_radius      mm
