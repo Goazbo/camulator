@@ -388,7 +388,9 @@ whole segments are given back from the end of the run until they add up to at
 least the lead-in length, so the tool does not arrive at the material at rapid
 speed. A barrier in between, such as M8, or a move that is a barrier itself,
 changes nothing about this. If giving back reaches a G0, it stops there.
-[ASSUMED] default: 1 mm.
+
+A job with a lead-in, clearance or plunge gap (6.2) below 0.5 mm is refused: a G0
+would touch a stock or tool that is a little off. 0.5 mm is also the default.
 
 New lines are absolute, so they are only right if the machine is where the
 program is assumed to be. An axis is certain once a line has stated it in G90,

@@ -46,9 +46,9 @@ pub fn job(seed: u64) -> Job {
     });
     let optimize = OptimizeSettings {
         min_air_run: if r.chance(3) { 0.0 } else { r.between(0.0, 8.0) },
-        lead_in: if r.chance(3) { 0.0 } else { r.between(0.0, 3.0) },
-        clearance: if r.chance(5) { 0.0 } else { r.between(0.0, 5.0) },
-        plunge_gap: if r.chance(4) { 0.0 } else { r.between(0.0, 2.0) },
+        lead_in: if r.chance(3) { 0.5 } else { r.between(0.5, 3.0) },
+        clearance: if r.chance(5) { 0.5 } else { r.between(0.5, 5.0) },
+        plunge_gap: if r.chance(4) { 0.5 } else { r.between(0.5, 2.0) },
         plunge_feed: r.between(20.0, 600.0).round(),
         slow_down,
     };

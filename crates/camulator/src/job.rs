@@ -22,6 +22,9 @@ use crate::voxel::VoxelGrid;
 
 pub use pipeline::{estimate_bytes, Limits};
 
+/// The least clearance, plunge gap and lead-in, in mm.
+const MIN_GAP: f64 = 0.5;
+
 /// Everything the user enters. Saved as one file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +99,7 @@ impl Job {
         before: &Simulation,
         progress: &dyn Progress,
     ) -> Result<Optimized> {
+        self.check_gaps()?;
         let tools = self.checked_tools()?;
         let plan = plan(
             &before.program,
@@ -120,6 +124,21 @@ impl Job {
     fn used_analysis(&self) -> Settings {
         let air_margin = self.analysis.air_margin.max(self.voxel);
         Settings { air_margin, ..self.analysis.clone() }
+    }
+
+    /// Refuses gaps so small that a G0 could touch a stock that is a little off.
+    fn check_gaps(&self) -> Result<()> {
+        let OptimizeSettings { clearance, plunge_gap, lead_in, .. } = self.optimize;
+        for (name, gap) in
+            [("clearance", clearance), ("plunge gap", plunge_gap), ("lead-in", lead_in)]
+        {
+            if gap < MIN_GAP {
+                return Err(Error::new(format!(
+                    "a {name} of {gap} mm is risky: G0 would come too close to the stock; use at least {MIN_GAP} mm"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A stock thinner than 2 voxels has few or no voxel centers in it: all

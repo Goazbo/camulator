@@ -533,9 +533,9 @@ def make_job(r, refjob, gcode, machine, voxel):
     job["granularity"] = r.choice((0.1, 0.3, 1.0, 1.0, 1.0, 3.0, 20.0))
     job["optimize"] = {
         "min_air_run": r.choice((0.0, 0.1, 1.0, 1.0, 5.0, 20.0)),
-        "lead_in": r.choice((0.0, 0.0, 0.3, 1.0, 5.0)),
-        "clearance": r.choice((0.0, 0.2, 2.0, 5.0)),
-        "plunge_gap": r.choice((0.0, 0.2, 1.0, 3.0)),
+        "lead_in": r.choice((0.5, 0.5, 0.7, 1.0, 5.0)),
+        "clearance": r.choice((0.5, 1.0, 2.0, 5.0)),
+        "plunge_gap": r.choice((0.5, 0.7, 1.0, 3.0)),
         "plunge_feed": r.choice((50.0, 150.0, 600.0)),
         "slow_down": {"max_load": r.choice((3.0, 30.0, 200.0, 1000.0)),
                       "min_feed": r.choice((10.0, 60.0, 200.0))} if r.random() < 0.34 else None}

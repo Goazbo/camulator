@@ -505,7 +505,7 @@ fn sequence(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
                 let mut new = if case.random.chance(3) { held.clone() } else { random_job(&mut case.random) };
                 if op == 1 {
                     new = held.clone();
-                    new["optimize"]["lead_in"] = json!(case.random.below(4) as f64);
+                    new["optimize"]["lead_in"] = json!(1.0 + case.random.below(4) as f64);
                 }
                 case.expect("PUT", "/api/job", new.to_string().as_bytes(), &[204])?;
                 let mut without = new.clone();

@@ -65,7 +65,7 @@
     <button id="editTools" type="button">Edit tool library</button>
 
     <details>
-      <summary>More settings</summary>
+      <summary>Advanced settings</summary>
       <label>Segment length (mm) <input type="number" step="any" data-path="granularity"></label>
       <label>Air margin (mm, at least one voxel) <input type="number" step="any" data-path="analysis.air_margin"></label>
       <label>Workers (threads) <input type="number" step="1" min="0" data-path="analysis.workers"></label>
@@ -77,9 +77,9 @@
       <label id="startA">Start A (degrees) <input type="number" step="any" data-path="start.3"></label>
       <h3>Optimize</h3>
       <label>Shortest air run to remove (mm) <input type="number" step="any" data-path="optimize.min_air_run"></label>
-      <label>Lead-in before material (mm) <input type="number" step="any" data-path="optimize.lead_in"></label>
-      <label>Clearance above stock (mm) <input type="number" step="any" data-path="optimize.clearance"></label>
-      <label>Plunge gap (mm) <input type="number" step="any" data-path="optimize.plunge_gap"></label>
+      <label>Lead-in before material (mm, at least 0.5) <input type="number" step="any" data-path="optimize.lead_in"></label>
+      <label>Clearance above stock (mm, at least 0.5) <input type="number" step="any" data-path="optimize.clearance"></label>
+      <label>Plunge gap (mm, at least 0.5) <input type="number" step="any" data-path="optimize.plunge_gap"></label>
       <label>Plunge feed (mm/min) <input type="number" step="any" data-path="optimize.plunge_feed"></label>
     </details>
   </fieldset>
