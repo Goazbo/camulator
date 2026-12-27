@@ -234,10 +234,32 @@ export function createSetup(app) {
     }
   }
 
+  /// The narrowest tool of the program: [mm across its tip, T]. A sharp V has no
+  /// width, there only the depth of cut counts.
+  function narrowest() {
+    const widths = (estimate?.tools_used ?? []).filter((t) => job.tools[t]).map((t) => {
+      const [kind, shape] = Object.entries(job.tools[t].shape)[0];
+      return [{ V: shape.tip_diameter, TaperedBall: 2 * shape.tip_radius }[kind] ?? shape.diameter, t];
+    });
+    return widths.filter(([width]) => width > 0).sort((a, b) => a[0] - b[0])[0];
+  }
+
+  /// Material thinner than a voxel is not seen, and small tools leave such.
+  function drawCoarse() {
+    const [width, t] = narrowest() ?? [Infinity];
+    const coarse = job.voxel > width / 5;
+    $("#coarse").hidden = !coarse;
+    if (coarse) {
+      $("#coarse").textContent = `This voxel is coarse for T${t}, which is ${fixed(width)} mm wide at its tip: ` +
+        `thin material it leaves may be missed, and G0 could then touch it. Try ${Number((width / 10).toPrecision(1))} mm.`;
+    }
+  }
+
   const missing = () => (estimate?.tools_used ?? []).filter((t) => !job.tools[t]);
 
   function drawTools() {
     drawMemory();
+    drawCoarse();
     const used = estimate?.tools_used ?? [];
     const choices = [...library, ...presets.tools];
     const rows = used.map((t) => {

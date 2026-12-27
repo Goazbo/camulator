@@ -463,6 +463,20 @@ def two_tools(b, work):
     b.click("#toolRow button:last-child")
     assert b.js("document.querySelector('#slowOn').checked") and float(value(b, "#slowLimit")) == half
 
+    # A voxel too coarse for the narrowest tool, the 3 mm ball.
+    hidden = "document.querySelector('#coarse').hidden"
+    assert b.js(hidden)
+    b.enter(path("voxel"), 0.7)
+    b.wait(f"!{hidden}")
+    assert "T2, which is 3.00 mm wide" in text(b, "#coarse") and "Try 0.3 mm" in text(b, "#coarse"), text(b, "#coarse")
+    b.shot("coarse")
+    b.enter("#tool2", "0", "change")
+    b.wait(hidden)
+    b.enter("#tool2", "1", "change")
+    b.wait(f"!{hidden}")
+    b.enter(path("voxel"), 0.25)
+    b.wait(hidden)
+
     # A new simulation keeps the chosen tool.
     b.enter(path("stock.shape.Box.z"), 11)
     status(b, "Ready")
