@@ -1,5 +1,7 @@
 //! The words of one line, and what they say.
 
+use std::ops::Range;
+
 use super::{Plane, AXIS_LETTERS, OFFSET_LETTERS, SAME};
 
 /// Fails with what is wrong with a line; the caller adds which line.
@@ -11,6 +13,8 @@ struct Scanner<'a> {
     text: &'a str,
     at: usize,
     unclosed_comment: bool,
+    /// Where the last number read begins.
+    number_from: usize,
 }
 
 impl<'a> Scanner<'a> {
@@ -19,6 +23,7 @@ impl<'a> Scanner<'a> {
             text,
             at: 0,
             unclosed_comment: false,
+            number_from: 0,
         }
     }
 
@@ -74,6 +79,7 @@ impl<'a> Scanner<'a> {
     fn number(&mut self, letter: u8) -> LineResult<f64> {
         self.skip_while(|b| b == b' ' || b == b'\t');
         let from = self.at;
+        self.number_from = from;
         if matches!(self.peek(), Some(b'+' | b'-')) {
             self.at += 1;
         }
@@ -87,6 +93,17 @@ impl<'a> Scanner<'a> {
             _ => Err(format!("{} needs a number", char::from(letter))),
         }
     }
+}
+
+/// Where the number of the line's A word is.
+pub(super) fn a_number(text: &str) -> Option<Range<usize>> {
+    let mut scanner = Scanner::new(text);
+    while let Ok(Some((letter, _))) = scanner.next_word() {
+        if letter == b'A' {
+            return Some(scanner.number_from..scanner.at);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------- words

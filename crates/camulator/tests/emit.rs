@@ -51,6 +51,7 @@ fn relink_at(from: (u32, f64), to: (u32, f64), clear_z: f64, plunge_from_z: f64)
         clear_z,
         plunge_from_z,
         plunge_feed: PLUNGE_FEED,
+        turns: 0,
     };
     edit(from, to, replacement)
 }
@@ -198,7 +199,10 @@ fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
                     clear_z,
                     plunge_from_z,
                     plunge_feed,
+                    turns,
                 } => {
+                    let mut end = end;
+                    end[3] -= 360.0 * f64::from(turns);
                     let mut up = start;
                     up[2] = clear_z;
                     let mut over = end;
@@ -363,6 +367,24 @@ fn kept_state_difference(line: &Line, got: &ControllerState) -> Option<String> {
     state_difference(&want, got)
 }
 
+/// Takes over the A of `got` where it is whole turns off.
+fn as_turned(want: &mut ControllerState, got: &ControllerState) {
+    want.shift = turned_to(want.shift, got.shift);
+    if let (Some(a), Some(b)) = (want.position[3], got.position[3]) {
+        if same_angle(a, b) {
+            want.position[3] = Some(b);
+        }
+    }
+}
+
+fn difference_of(line: &Line, got: &ControllerState, turns: bool) -> Option<String> {
+    let mut line = line.clone();
+    if turns {
+        as_turned(&mut line.state_after, got);
+    }
+    kept_state_difference(&line, got)
+}
+
 /// Format rules for every line that is not in the input.
 fn assert_new_lines_are_well_formed(text: &str, out: &str, machine: &Machine) {
     let old: Vec<&str> = text.split_inclusive('\n').collect();
@@ -419,6 +441,40 @@ fn assert_new_lines_are_well_formed(text: &str, out: &str, machine: &Machine) {
     }
 }
 
+/// The same angle, whole turns apart or not.
+fn same_angle(a: f64, b: f64) -> bool {
+    near((a - b) - 360.0 * ((a - b) / 360.0).round(), 0.0)
+}
+
+/// The same place for the part, and after the same way of A.
+fn near_turned(want: &Want, got: &Want) -> bool {
+    near_axes(&turned_to(want.start, got.start), &got.start)
+        && near(got.end[3] - got.start[3], want.end[3] - want.start[3])
+        && near_axes(&turned_to(want.end, got.end), &got.end)
+}
+
+/// `axes` with the A of `other`, if that is the same angle.
+fn turned_to(mut axes: Axes, other: Axes) -> Axes {
+    if same_angle(axes[3], other[3]) {
+        axes[3] = other[3];
+    }
+    axes
+}
+
+/// The line without the numbers of its A words, which skipped turns change.
+fn without_a(line: &str) -> String {
+    let (mut out, mut comment, mut in_a) = (String::new(), false, false);
+    for c in line.chars() {
+        in_a = in_a && (c.is_ascii_digit() || " +-.".contains(c));
+        if !in_a {
+            out.push(c);
+        }
+        comment = (comment || c == '(') && c != ')';
+        in_a = in_a || (!comment && (c == 'A' || c == 'a'));
+    }
+    out
+}
+
 /// Parses the output and compares it with the original and the plan.
 #[track_caller]
 fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
@@ -427,6 +483,10 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
     let after = parse(&out, ZERO, &machine.dialect)
         .unwrap_or_else(|e| panic!("output does not parse: {e}\n{out}"));
     let context = |what: &str| format!("{what}\ninput:\n{text}\noutput:\n{out}\nedits: {edits:?}");
+    // With skipped turns, A may be whole turns off what it was.
+    let turns = edits
+        .iter()
+        .any(|e| matches!(e.replacement, Replacement::Relink { turns, .. } if turns != 0));
 
     let want = wanted(&before, edits, machine);
     let got: Vec<Want> = after
@@ -437,8 +497,11 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
         .collect();
     let same = |w: &Want, g: &Want| {
         same_motion(w, g.motion)
-            && near_axes(&w.start, &g.start)
-            && near_axes(&w.end, &g.end)
+            && if turns {
+                near_turned(w, g)
+            } else {
+                near_axes(&w.start, &g.start) && near_axes(&w.end, &g.end)
+            }
             && same_speed(w, g, machine)
             && w.tool == g.tool
     };
@@ -476,7 +539,10 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
                 && block
                     .iter()
                     .zip(&lines[*at..])
-                    .all(|(line, out)| is_kept_as(&before, line, out))
+                    .all(|(line, out)| {
+                        is_kept_as(&before, line, out)
+                            || (turns && without_a(&line.text) == without_a(out))
+                    })
         };
         let found = if i == 0 {
             Some(0).filter(fits)
@@ -491,7 +557,7 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
             // place where the states agree.
             let means_the_same = |at: &usize| {
                 block.iter().enumerate().all(|(k, line)| {
-                    kept_state_difference(line, &after.lines[at + k].state_after).is_none()
+                    difference_of(line, &after.lines[at + k].state_after, turns).is_none()
                 })
             };
             let places = || (cursor..lines.len()).filter(fits);
@@ -501,7 +567,7 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
             panic!("{}", context(&format!("kept lines {i}..{end} are missing")))
         });
         for (k, line) in before.lines[i..end].iter().enumerate() {
-            if let Some(difference) = kept_state_difference(line, &after.lines[at + k].state_after) {
+            if let Some(difference) = difference_of(line, &after.lines[at + k].state_after, turns) {
                 let place = format!("{difference}\nafter input line {}", i + k + 1);
                 panic!("{}", context(&place));
             }
@@ -514,6 +580,9 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
         let mut want = a.state_after.clone();
         if matches!(want.motion, Some(2 | 3)) {
             want.motion = b.state_after.motion;
+        }
+        if turns {
+            as_turned(&mut want, &b.state_after);
         }
         if let Some(difference) = state_difference(&want, &b.state_after) {
             panic!("{}", context(&format!("{difference}\nat the end")));
@@ -533,7 +602,9 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
         }
     }
 
-    assert_new_lines_are_well_formed(text, &out, machine);
+    if !turns {
+        assert_new_lines_are_well_formed(text, &out, machine);
+    }
     out
 }
 
@@ -644,6 +715,7 @@ fn new_coordinates_have_up_to_6_decimals_and_f_the_machine_ones() {
             clear_z,
             plunge_from_z,
             plunge_feed: 100.0 / 3.0,
+            turns: 0,
         },
         ..third
     }];
@@ -1614,7 +1686,7 @@ fn a_relink_with_an_unusable_height_or_feed_is_an_error() {
         (10.0, 1.0, f64::INFINITY),
         (10.0, 1.0, -1.0),
     ] {
-        let replacement = Replacement::Relink { clear_z, plunge_from_z, plunge_feed };
+        let replacement = Replacement::Relink { clear_z, plunge_from_z, plunge_feed, turns: 0 };
         assert_refused("G1 X10 F600\n", vec![edit((0, 0.0), (0, 1.0), replacement)]);
     }
 }
@@ -2148,4 +2220,311 @@ fn planned_edits_end_in_the_same_places_wherever_the_machine_is() {
 #[ignore = "long"]
 fn many_planned_edits_end_in_the_same_places_wherever_the_machine_is() {
     planned_edits_from_elsewhere(0..300, 200);
+}
+
+// ---------------------------------------------------------------- skipped turns
+
+fn drops() -> Machine {
+    let mut machine = machine();
+    machine.dialect.drop_turns = Some("G92.4 A0 S0".into());
+    machine
+}
+
+/// A relink to clear_z 10 with a 1 mm plunge that skips `turns`.
+fn skipping(from: u32, to: u32, turns: i32) -> Edit {
+    let replacement = Replacement::Relink {
+        clear_z: 10.0,
+        plunge_from_z: 1.0,
+        plunge_feed: PLUNGE_FEED,
+        turns,
+    };
+    edit((from, 0.0), (to, 1.0), replacement)
+}
+
+/// The first move turns once in the air, which the relink skips.
+const ONE_TURN: &str = "G0 X0 Y0 Z0 A0\nF600\nG1 X10 A360\n";
+const ONE_TURN_OUT: &str = "G0 X0 Y0 Z0 A0\nF600\nG0 Z10\nG0 X10 A0\nG0 Z1\nG1 Z0 F150\nF600\n";
+
+#[track_caller]
+fn assert_turned(cases: &[(&str, &str)], machine: &Machine) {
+    for &(rest, out) in cases {
+        let text = format!("{ONE_TURN}{rest}");
+        let program = program_on(&text, machine);
+        let plan = Plan { edits: vec![skipping(1, 1, 1)] };
+        let got = emit(&program, &plan, machine).unwrap_or_else(|e| panic!("{e} for {rest:?}"));
+        assert_eq!(got, format!("{ONE_TURN_OUT}{out}"), "{rest:?}");
+    }
+}
+
+#[test]
+fn only_the_number_of_a_later_a_word_changes() {
+    assert_turned(
+        &[
+            ("G1 A720\n", "G1 A360\n"),
+            ("G1 A360\n", "G1 A0\n"),
+            ("G1 A0\n", "G1 A-360\n"),
+            ("g1a+730.\n", "g1a370.\n"),
+            ("N5  G1 X20 A 750.500 (at A750) ; A750\r\n", "N5  G1 X20 A 390.500 (at A750) ; A750\r\n"),
+            ("(A720)G1 A0720.00 F500\n", "(A720)G1 A360.00 F500\n"),
+            ("G1 A360.000", "G1 A0.000"),
+            ("G0 A5.5\n", "G0 A-354.5\n"),
+            ("G1 A720 M8\nG1 A730\n", "G1 A360 M8\nG1 A370\n"),
+            ("G0 X10 A720\nX20 A730\n", "G0 X10 A360\nX20 A370\n"),
+        ],
+        &machine(),
+    );
+}
+
+#[test]
+fn a_words_that_are_no_place_to_go_to_stay() {
+    assert_turned(
+        &[
+            ("G91\nG1 A720\nG90\nG1 A1440\n", "G91\nG1 A720\nG90\nG1 A1080\n"),
+            ("G91 G1 A720\n", "G91 G1 A720\n"),
+            ("G1 A720 M30\nG0 A720\n", "G1 A360 M30\nG0 A720\n"),
+            ("M2\nG0 A720\n", "M2\nG0 A720\n"),
+            ("G53 G0 A5\n", "G53 G0 A5\n"),
+        ],
+        &machine(),
+    );
+}
+
+#[test]
+fn a_line_that_sets_a_anew_sets_the_turns_anew() {
+    assert_turned(
+        &[
+            // G92 gives the same name to both.
+            ("G92 A0\nG1 A720\n", "G92 A0\nG1 A720\n"),
+            ("G92 X0\nG1 A720\n", "G92 X0\nG1 A360\n"),
+            // Homing without an earlier G92 brings both to the same A.
+            ("G28\nG0 X0 Y0 Z0 A720\n", "G28\nG0 X0 Y0 Z0 A720\n"),
+            ("G30 A0\nG0 A720\n", "G30 A0\nG0 A720\n"),
+            ("G53 G0 A0\nG0 A720\n", "G53 G0 A0\nG0 A720\n"),
+            // Homing other axes changes nothing.
+            ("G28 X0\nG0 X0 A720\n", "G28 X0\nG0 X0 A360\n"),
+            ("G53 G0 Z0\nG0 Z0 A720\n", "G53 G0 Z0\nG0 Z0 A360\n"),
+            // The output was a turn less wound when G92 named both, so after
+            // homing it is a turn ahead in name.
+            ("G92 A0\nG28\nG0 X0 Y0 Z0 A0\n", "G92 A0\nG28\nG0 X0 Y0 Z0 A360\n"),
+        ],
+        &machine(),
+    );
+}
+
+#[test]
+fn drop_turns_leaves_what_is_left_of_each() {
+    assert_turned(
+        &[
+            // 400 leaves 40, the output's 40 stays.
+            ("G1 A400\nG92.4 A0 S0\nG1 A50\n", "G1 A40\nG92.4 A0 S0\nG1 A50\n"),
+            // 360 stays, the output's 0 too.
+            ("G92.4 A0 S0\nG1 A720\n", "G92.4 A0 S0\nG1 A360\n"),
+            // 720 leaves 0, the output's 360 stays: a turn the other way.
+            ("G1 A720\nG92.4 A0 S0\nG1 A10\n", "G1 A360\nG92.4 A0 S0\nG1 A370\n"),
+            // -40 and -400: both leave -40.
+            ("G1 A-40\nG92.4 A0 S0\nG1 A0\n", "G1 A-400\nG92.4 A0 S0\nG1 A0\n"),
+        ],
+        &drops(),
+    );
+}
+
+#[test]
+fn turns_of_several_relinks_add_up() {
+    let text = format!("{ONE_TURN}G1 X20 A370 M8\nG1 X30 A1090\nG1 X40 A1100\n");
+    let program = program(&text);
+    let plan = Plan { edits: vec![skipping(1, 1, 1), skipping(3, 3, 2)] };
+    let out = emit(&program, &plan, &machine()).unwrap();
+    let rest = "G1 X20 A10 M8\nG0 Z10\nG0 X30 A10\nG0 Z1\nG1 Z0 F150\nF600\nG1 X40 A20\n";
+    assert_eq!(out, format!("{ONE_TURN_OUT}{rest}"));
+}
+
+#[test]
+fn new_pieces_after_a_skip_are_written_less_the_turns() {
+    let text = format!("{ONE_TURN}G1 X30 A720\n");
+    let slow = edit((2, 0.5), (2, 1.0), Replacement::Slow { feed: 100.0 });
+    let program = program(&text);
+    for last in [slow, rapid((2, 0.5), (2, 1.0))] {
+        let plan = Plan { edits: vec![skipping(1, 1, 1), last] };
+        let out = emit(&program, &plan, &machine()).unwrap();
+        assert!(out.contains("X20 A180"), "{out}");
+        assert!(out.contains("X30 A360"), "{out}");
+    }
+}
+
+#[test]
+fn turns_are_not_skipped_where_the_program_needs_them() {
+    for rest in ["G92.1\n", "G92.2\n", "M6\nG92 A0\n", "G92 A0\nG28\nG92.4 A0 S0\n"] {
+        let text = format!("{ONE_TURN}{rest}");
+        assert_refused_on(&text, vec![skipping(1, 1, 1)], &drops());
+    }
+}
+
+#[test]
+fn a_kept_line_that_gets_too_long_is_an_error() {
+    let text = "G0 X0 Y0 Z0 A0\nF600\nG1 X1 A-360\nG1 A0 M8\n";
+    // "G1 A360 M8" has 10 characters.
+    assert_refused_on(text, vec![skipping(1, 1, -1)], &limited(Some(9)));
+}
+
+/// What the program writes to move to `x`, with all sorts of spelling.
+fn random_move(random: &mut Random, x: i64, a: i64, incremental: bool) -> String {
+    // In G91 the words are steps.
+    let x = if incremental { 10 } else { x };
+    let code = if random.chance(4) { 0 } else { 1 };
+    match random.below(8) {
+        0 => format!("g{code}x{x}a{a}"),
+        1 => format!("N{x} G{code} X{x} (turn to A5) A {a}.000"),
+        2 => format!("G{code} A{a} X{x} ; A7"),
+        3 => format!("G{code} X{x} A{a} M8"),
+        4 => format!("G{code} X{x}"),
+        _ => format!("G{code} X{x} A{a}"),
+    }
+}
+
+/// Moves along X only, each to a place of its own, at Z0, with many turns.
+fn turning_program(random: &mut Random) -> String {
+    let mut text = String::from("G0 X0 Y0 Z0 A0\nF600\n");
+    let (mut x, mut incremental) = (0, false);
+    for _ in 0..30 {
+        let a = 45 * (random.below(65) as i64 - 32);
+        let line = match random.below(24) {
+            0 => {
+                incremental = !incremental;
+                format!("G{}", if incremental { 91 } else { 90 })
+            }
+            1 => "(A900)".to_string(),
+            2 => "M5".to_string(),
+            3 => format!("G92 A{a}"),
+            4 => "G92.4 A0 S0".to_string(),
+            5 if !incremental => format!("M6\nG0 X{x} Y0 Z0 A{a}"),
+            6 if !incremental => format!("G28\nG0 X{x} Y0 Z0 A{a}"),
+            7 if !incremental => format!("G53 G0 A0\nG0 X{x} Y0 Z0 A{a}"),
+            8 => "T2".to_string(),
+            _ => {
+                x += 10;
+                random_move(random, x, a, incremental)
+            }
+        };
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text
+}
+
+/// The planner's edits where each move is air, but some feed moves cut.
+fn turning_plan(random: &mut Random, program: &Program, machine: &Machine) -> Plan {
+    let (mut segments, mut results) = (Vec::new(), Vec::new());
+    for m in &program.moves {
+        let rapid = m.motion == Motion::Rapid;
+        let turned = (m.end[3] - m.start[3]).abs();
+        let travel = if m.path_mm() > 0.0 { m.path_mm() } else { turned };
+        if travel == 0.0 {
+            continue;
+        }
+        let pose = Pose { tip: [0.0; 3], axis: UP };
+        segments.push(Segment {
+            id: segments.len() as u32 + 1,
+            move_id: m.id,
+            line: m.line,
+            t0: 0.0,
+            t1: 1.0,
+            path: Cut::Straight { start: pose, end: pose },
+            rapid,
+            tool: m.tool,
+            length: travel,
+            minutes: machine.duration(&m.start, &m.end, m.path_mm(), m.feed),
+        });
+        let class = if !rapid && random.chance(3) { Class::Cutting } else { Class::Air };
+        results.push(SegmentResult { class, volume: 0.0, load: 0.0 });
+    }
+    let analysis = Analysis { results, rapid_cuts: Vec::new() };
+    let stock = surface_stock(StockShape::Box { x: 400.0, y: 40.0, z: 10.0 });
+    let settings = OptimizeSettings {
+        min_air_run: random.pick(&[0.0, 5.0, 30.0]),
+        lead_in: 0.0,
+        clearance: 50.0,
+        plunge_gap: 1.0,
+        plunge_feed: 200.0,
+        slow_down: None,
+    };
+    plan(program, &segments, &analysis, machine, &stock, &settings).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The parser is the judge of what the output does to the table. Every program
+/// move goes from the same angle the same way, and no relink turns more than
+/// half a turn. Returns how many relinks skipped turns.
+fn judge_turns(text: &str, plan: &Plan, machine: &Machine) -> usize {
+    let before = program_on(text, machine);
+    let out = emit(&before, plan, machine).unwrap_or_else(|e| panic!("{e} for {text}"));
+    let after = parse(&out, ZERO, &machine.dialect)
+        .unwrap_or_else(|e| panic!("output does not parse: {e}\n{out}"));
+    let context = format!("input:\n{text}\noutput:\n{out}\nedits: {plan:?}");
+    // Program moves are all at Z0; a relink goes up and down.
+    let on_the_ground = |m: &&Move| m.start[2] == 0.0 && m.end[2] == 0.0;
+    let moving = |m: &&Move| m.start != m.end;
+    let relinked = |id| {
+        plan.edits.iter().any(|e| {
+            matches!(e.replacement, Replacement::Relink { .. })
+                && (e.from.move_id..=e.to.move_id).contains(&id)
+        })
+    };
+    let mut got = after.moves.iter().filter(on_the_ground).filter(moving);
+    for m in before.moves.iter().filter(moving).filter(|m| !relinked(m.id)) {
+        let g = got.next().unwrap_or_else(|| panic!("{m:?} is missing\n{context}"));
+        assert!(near(g.end[0], m.end[0]), "{m:?} became {g:?}\n{context}");
+        assert!(same_angle(g.start[3], m.start[3]), "{m:?} became {g:?}\n{context}");
+        assert!(near(g.end[3] - g.start[3], m.end[3] - m.start[3]), "{m:?} became {g:?}\n{context}");
+    }
+    assert_eq!(got.next(), None, "{context}");
+    let mut travels = after.moves.iter().filter(|m| m.start[2] > 1.0 && m.end[2] > 1.0);
+    let mut skips = 0;
+    for e in &plan.edits {
+        let Replacement::Relink { turns, .. } = e.replacement else {
+            continue;
+        };
+        skips += usize::from(turns != 0);
+        let end = before.moves[e.to.move_id as usize].at(1.0);
+        let start = before.moves[e.from.move_id as usize].at(0.0);
+        // A relink that goes nowhere but down has no travel.
+        let nowhere = near(end[0], start[0]) && same_angle(end[3], start[3]);
+        if nowhere {
+            continue;
+        }
+        let travel = travels.next().unwrap_or_else(|| panic!("no travel for {e:?}\n{context}"));
+        assert!(near(travel.end[0], end[0]), "{travel:?} for {e:?}\n{context}");
+        assert!(same_angle(travel.end[3], end[3]), "{travel:?} for {e:?}\n{context}");
+        assert!((travel.end[3] - travel.start[3]).abs() < 180.0 + NEAR, "{travel:?}\n{context}");
+    }
+    skips
+}
+
+fn judge_random_turns(seeds: std::ops::Range<u64>, programs: usize) {
+    let (mut skips, mut made) = (0, 0);
+    for seed in seeds {
+        let mut random = seeded(seed);
+        for _ in 0..programs {
+            let text = turning_program(&mut random);
+            // The program may rename or home an axis where it cannot.
+            if parse(&text, ZERO, &drops().dialect).is_err() {
+                continue;
+            }
+            for machine in [drops(), Machine { rapid_is_straight: false, ..drops() }] {
+                let plan = turning_plan(&mut random, &program_on(&text, &machine), &machine);
+                skips += judge_turns(&text, &plan, &machine);
+                made += 1;
+            }
+        }
+    }
+    assert!(skips > made, "only {skips} skips in {made} programs");
+}
+
+#[test]
+fn random_programs_keep_their_angles_when_turns_are_skipped() {
+    judge_random_turns(0..1, 40);
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_programs_keep_their_angles_when_turns_are_skipped() {
+    judge_random_turns(0..200, 100);
 }

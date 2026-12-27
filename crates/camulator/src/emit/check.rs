@@ -44,7 +44,11 @@ pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> R
                 clear_z,
                 plunge_from_z,
                 plunge_feed,
+                turns,
             } => {
+                if turns != 0 && program.keeps_turns {
+                    return Err(Error::at(line, "a relink skips turns that must be kept"));
+                }
                 let usable = clear_z.is_finite() && plunge_from_z.is_finite();
                 if !(usable && plunge_feed.is_finite() && plunge_feed > 0.0) {
                     return Err(Error::at(line, "a relink has an unusable height or feed"));

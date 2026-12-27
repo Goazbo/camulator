@@ -1566,3 +1566,32 @@ fn a_cut_whose_only_f_was_on_a_g0_has_no_feed() {
     let dialect = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
     assert_eq!(parse("G0 X1 F3000\nG1 X2\n", ZERO, &dialect).unwrap_err().line, Some(1));
 }
+
+#[test]
+fn turns_of_a_may_be_skipped_unless_a_line_needs_them() {
+    let start = "G0 X0 Y0 Z0 A0\n";
+    for (keeps, rest) in [
+        (false, "G0 A720\n"),
+        (false, "G92 A0\n"),
+        (false, "G92 X0\n"),
+        (false, "G28\nG92.4 A0 S0\n"),
+        (false, "M6\nG0 A0\nG92 A0\n"),
+        (true, "G92.1\n"),
+        (true, "G92.2\n"),
+        (true, "M6\nG92 A0\n"),
+        (true, "G28 X0\nG92 A0\n"),
+        (true, "G92 A0\nG28\nG92.4 A0 S0\n"),
+    ] {
+        let p = run_with_drop_turns("G92.4 A0 S0", &format!("{start}{rest}"));
+        assert_eq!(p.keeps_turns, keeps, "{rest:?}");
+    }
+    // Nothing is known about A before the first line states it.
+    assert!(run("G92 A0\n").keeps_turns);
+}
+
+#[test]
+fn drop_turns_takes_a_value_a_hair_off_a_whole_turn_as_that_turn() {
+    // 360.1 - 0.1 is not 360.
+    let p = run_with_drop_turns("G92.4 A0 S0", "G0 A0.1\nG92 A0\nG0 A360\nG92.4 A0 S0\n");
+    assert_eq!(state(&p).shift[3], 0.1);
+}

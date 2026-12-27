@@ -693,6 +693,31 @@ fn air_on_a_table_rotary_axis_is_removed() {
     assert!(saved_minutes(&optimized) > 0.02, "{}", saved_minutes(&optimized));
 }
 
+/// A groove all around a cylinder, thirty turns of air along it, and another
+/// groove. Then the table unwinds.
+const TURNS_IN_AIR: &str = "T1 M6\nG0 X5 Y0 Z8 A0\nG1 Z4 F300\nG1 A360\nG1 Z8\n\
+    G1 X15 A11160 F1000\nG1 Z4 F300\nG1 A11520\nG0 Z8\nG0 A0\nM30\n";
+
+#[test]
+fn turns_in_the_air_are_skipped_and_the_part_is_the_same() {
+    let mut job = job(TURNS_IN_AIR);
+    job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+    job.machine = rotary_machine();
+    let (before, optimized) = optimize(&job);
+    assert_passed(&optimized);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
+    let gcode = &optimized.gcode;
+    // The second groove is cut 30 turns less wound, and nothing unwinds them.
+    assert!(gcode.contains("G1 A720\n"), "{gcode}");
+    assert!(!gcode.contains("A11") && !gcode.contains("A0\nM30"), "{gcode}");
+    let turned = |s: &Simulation| {
+        let moves = s.program.moves.iter();
+        moves.map(|m| (m.end[3] - m.start[3]).abs()).sum::<f64>()
+    };
+    assert_eq!(turned(&before), 2.0 * 11520.0);
+    assert!(turned(&optimized.simulation) < 3.0 * 360.0, "{gcode}");
+}
+
 #[test]
 fn air_is_removed_after_g92() {
     // As AIR_IN_A_LINE, with X-15 renamed to X0.

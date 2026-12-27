@@ -3,7 +3,8 @@
 use super::arc;
 use super::block::{without_bom, Block, DropTurns, LineResult, G92};
 use super::{
-    ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program, Warning, SAME,
+    after_drop_turns, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
+    Warning, SAME,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 
@@ -31,6 +32,8 @@ struct Interpreter {
     /// See Dialect.
     rapid_has_own_feed: bool,
     ended: bool,
+    /// A G92 has named A.
+    renamed_a: bool,
     program: Program,
 }
 
@@ -59,10 +62,12 @@ impl Interpreter {
             drop_turns,
             rapid_has_own_feed,
             ended: false,
+            renamed_a: false,
             program: Program {
                 lines: Vec::new(),
                 moves: Vec::new(),
                 warnings: Vec::new(),
+                keeps_turns: false,
             },
         }
     }
@@ -203,6 +208,10 @@ impl Interpreter {
     fn apply_g92(&mut self, g92: G92, block: &Block) -> LineResult<()> {
         match g92 {
             G92::Set => {
+                if block.axes[3].is_some() {
+                    self.renamed_a = true;
+                    self.program.keeps_turns |= !self.certain[3];
+                }
                 for axis in 0..4 {
                     let Some(written) = block.axes[axis] else {
                         continue;
@@ -213,7 +222,11 @@ impl Interpreter {
                     self.state.shift[axis] = position - self.value(axis, written);
                 }
             }
-            G92::Clear => self.state.shift = [0.0; 4],
+            G92::Clear => {
+                self.state.shift = [0.0; 4];
+                // It would bring back the turns that emit has taken off.
+                self.program.keeps_turns = true;
+            }
         }
         Ok(())
     }
@@ -222,11 +235,15 @@ impl Interpreter {
     /// leaving the remainder. An unknown A is left alone.
     fn drop_whole_turns(&mut self) {
         let Some(position) = self.state.position[3] else {
+            // After a G92, homing may leave the output's A some turns off the
+            // input's. What the line leaves of two unknown values is unknown.
+            self.program.keeps_turns |= self.renamed_a;
             return;
         };
         let seen = position - self.state.shift[3];
-        if seen.abs() > 360.0 {
-            self.state.shift[3] = position - seen % 360.0;
+        let left = after_drop_turns(seen);
+        if left != seen {
+            self.state.shift[3] = position - left;
         }
     }
 

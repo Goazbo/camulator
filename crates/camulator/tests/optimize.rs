@@ -180,6 +180,7 @@ fn relink(from: (u32, f64), to: (u32, f64), clear_z: f64, plunge_from_z: f64) ->
         clear_z,
         plunge_from_z,
         plunge_feed: 200.0,
+        turns: 0,
     };
     edit(from, to, replacement)
 }
@@ -197,13 +198,15 @@ fn same_edit(a: &Edit, b: &Edit) -> bool {
                 clear_z: c1,
                 plunge_from_z: p1,
                 plunge_feed: f1,
+                turns: n1,
             },
             Replacement::Relink {
                 clear_z: c2,
                 plunge_from_z: p2,
                 plunge_feed: f2,
+                turns: n2,
             },
-        ) => close(*c1, *c2) && close(*p1, *p2) && close(*f1, *f2),
+        ) => close(*c1, *c2) && close(*p1, *p2) && close(*f1, *f2) && n1 == n2,
         (Replacement::Slow { feed: f1 }, Replacement::Slow { feed: f2 }) => close(*f1, *f2),
         _ => false,
     };
@@ -635,6 +638,7 @@ fn the_plunge_feed_and_gap_come_from_the_settings() {
         clear_z: 5.0,
         plunge_from_z: -0.5, // -3 + 2.5
         plunge_feed: 75.0,
+        turns: 0,
     };
     assert_plan(actual, &[edit((0, 0.0), (0, 1.0), replacement)]);
 }
@@ -1488,7 +1492,8 @@ fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, pl
             to += 1;
         }
         let feed: f64 = segments[from..to].iter().filter(|s| !s.rapid).map(|s| s.length).sum();
-        assert!(feed + 1e-6 >= settings.min_air_run, "{e:?}");
+        let skips = matches!(e.replacement, Replacement::Relink { turns, .. } if turns != 0);
+        assert!(skips || feed + 1e-6 >= settings.min_air_run, "{e:?}");
         let (first, last) = (covered[0].line as usize, covered[covered.len() - 1].line as usize);
         let kept = program.lines[first..=last].iter().any(|l| {
             matches!(
@@ -1586,4 +1591,73 @@ fn plans_for_random_analyses_are_sound() {
 #[ignore = "long"]
 fn plans_for_many_random_analyses_are_sound() {
     plan_random_analyses(0..500, 200);
+}
+
+// ---------------------------------------------------------------- skipped turns
+
+/// The turns of each relink of the plan for this program.
+fn turns_of(text: &str, classes: &[&str]) -> Vec<i32> {
+    let plan = relinked(text, classes);
+    plan.edits
+        .iter()
+        .filter_map(|e| match e.replacement {
+            Replacement::Relink { turns, .. } => Some(turns),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_relink_leaves_at_most_half_a_turn() {
+    for (a, turns) in [
+        (90, 0),
+        (180, 0),
+        (-180, 0),
+        (181, 1),
+        (-181, -1),
+        (360, 1),
+        (540, 1),
+        (-540, -1),
+        (541, 2),
+        (10800, 30),
+    ] {
+        let text = format!("G1 X30 A{a} F600\n");
+        assert_eq!(turns_of(&text, &[AIR10]), [turns], "A{a}");
+    }
+}
+
+#[test]
+fn the_shortest_air_run_does_not_apply_where_turns_are_skipped() {
+    assert_eq!(turns_of("G1 X1 A3600 F600\n", &[AIR10]), [10]);
+    assert_eq!(turns_of("G1 X1 A90 F600\n", &[AIR10]), [] as [i32; 0]);
+}
+
+#[test]
+fn g0_is_relinked_by_itself_only_to_skip_turns() {
+    // After a cut, at the end of the program.
+    let unwinding = "G1 X10 A3600 F600\nG0 Z5\nG0 A0\n";
+    let plan = relinked(unwinding, &["cccccccccc", AIR10, AIR10]);
+    let expected = Replacement::Relink {
+        clear_z: max_radius(),
+        plunge_from_z: 5.0,
+        plunge_feed: 200.0,
+        turns: -10,
+    };
+    assert_plan(plan, &[edit((1, 0.0), (2, 1.0), expected)]);
+    // A G0 before air feed that turns nothing is left alone, the feed is not.
+    let positioning = "G1 X10 F600\nG0 Z5\nG0 X50\nG1 X80\n";
+    let plan = relinked(positioning, &["cccccccccc", AIR10, AIR10, AIR10]);
+    assert!(plan.edits.iter().all(|e| e.from.move_id == 3), "{plan:?}");
+}
+
+#[test]
+fn a_program_that_needs_its_turns_keeps_them() {
+    // 0.2 min, so that a relink that turns all of A200 is still faster.
+    let long = "a".repeat(20);
+    assert_eq!(turns_of("G1 X30 A200 F600\n", &[&long]), [1]);
+    for rest in ["G92.1\n", "G92.2\n", "M6\nG92 A0\n"] {
+        // Without the turn left out, the relink still beats the run.
+        let text = format!("G1 X30 A200 F600\n{rest}");
+        assert_eq!(turns_of(&text, &[&long]), [0], "{rest}");
+    }
 }

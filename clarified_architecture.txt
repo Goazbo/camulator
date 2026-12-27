@@ -408,6 +408,45 @@ Lines that are only partly in the run are split. The cutting part is kept.
 
 Settings that are negative, not finite, or a plunge feed of 0 are errors.
 
+6.2.1 Skipping whole turns
+
+To the part A0, A360 and A10800 are the same. The controller counts turns and
+runs through all of them. So a relink turns A the short way, and the A words of
+the lines after it are written with the whole turns taken off. That needs
+nothing special of a controller, unlike renaming the position with G92.
+
+  - The end of a relink is turned by the whole number of turns that brings it
+    nearest to the A of its start: at most half a turn is left to go. A turn of
+    exactly 180 degrees stays as it is.
+  - The time of the relink is that of the short turn, so one is taken where it
+    now is the faster one (6.2). When it skips turns, the shortest air run does
+    not apply to it.
+  - G0 that cut nothing and come before the first feed move of a run, or follow
+    no run at all, are looked at by themselves, up to the next feed segment:
+    unwinding with "G0 A0" is such a stretch. It is replaced only by a relink,
+    and only if that skips turns and is faster. There is no lead-in for it.
+  - The writer keeps the whole turns by which the A of the output is less than
+    that of the input, as the program states them. Every later A word in G90,
+    in new lines and in kept ones, is written less by that. In a kept line only
+    the number of the A word changes; its other text stays, also on lines that
+    are never edited otherwise. It keeps its number of decimals. A words in G91
+    stay, and so does every line after M2 or M30, and the A of a G28, G30 or
+    G53, which is not a place to go to. A line that gets longer than the
+    machine's max_line_length by this is an error.
+  - A line that sets A anew sets the turns anew: 0 after a G92 with A. After
+    the machine's drop_turns line, what is left of the input's A less what is
+    left of the output's.
+  - A G28, G30 or G53 that moves A brings input and output to the same place on
+    the machine. Their A words are then 0 turns apart, unless a G92 has given
+    one name to two places that were some turns apart: then they differ by those
+    turns, the other way round.
+  - No turns are skipped in a program with a G92.1 or G92.2, with a G92 with A
+    on a line before which A is not certain, or with a drop_turns line where A
+    is unknown after a G92 with A.
+
+The program can end with A some whole turns away from where the input ended. The
+part and the table are at the same angle.
+
 6.3 Slowing down for load
 
 Off unless the user sets a load limit and a lowest feed. It lowers the F of feed
@@ -443,7 +482,8 @@ Settings that are not finite, or not more than zero, are errors.
 
 6.4 Writing it
 
-  - Lines outside every edit are written exactly as they were.
+  - Lines outside every edit are written exactly as they were, but for the A
+    words after skipped turns (6.2.1).
   - Inside an edit, move lines are replaced. Passive and mode-only lines stay,
     after the new lines. Comments that share a line with a replaced move are
     lost.

@@ -4,8 +4,12 @@
 //! every line it writes or keeps means what it should.
 
 use std::borrow::Cow;
+use std::ops::Range;
 
-use crate::gcode::{ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program};
+use crate::gcode::{
+    a_line, after_drop_turns, ControllerState, Line, LineContent, Modes, Motion, Move, Plane,
+    Program,
+};
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::optimize::{relink_path, Cursor, Edit, Plan, Replacement};
@@ -58,6 +62,24 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
 
 const NONE: [bool; 4] = [false; 4];
 
+/// The text with the number at `span`, an A word's, less whole turns. It keeps
+/// its number of decimals.
+fn with_turns(text: &str, span: Range<usize>, turns: i64) -> String {
+    let old = &text[span.clone()];
+    let decimals = old.split_once('.').map(|(_, fraction)| fraction.len());
+    // The parser has read this number.
+    let value = old.parse::<f64>().unwrap_or_default() - 360.0 * turns as f64;
+    let mut new = format!("{value:.*}", decimals.unwrap_or(0));
+    if decimals == Some(0) {
+        new.push('.');
+    }
+    // Never -0.
+    if new.trim_start_matches(['-', '0', '.']).is_empty() {
+        new = new.trim_start_matches('-').to_string();
+    }
+    format!("{}{new}{}", &text[..span.start], &text[span.end..])
+}
+
 struct Writer<'a> {
     program: &'a Program,
     machine: &'a Machine,
@@ -72,6 +94,19 @@ struct Writer<'a> {
     wrapped: bool,
     /// The last move whose stated axes have been written.
     stated_written: Option<MoveId>,
+    turns: Turns,
+    /// M2 or M30 has been kept while A words were rewritten.
+    ended: bool,
+}
+
+/// The whole turns of A by which the output is behind the input, after relinks
+/// that skipped some.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Turns {
+    /// As the program states A: what its A words are written less.
+    program: i64,
+    /// On the machine. G92 makes up for turns, homing forgets the program.
+    machine: i64,
 }
 
 impl<'a> Writer<'a> {
@@ -91,6 +126,8 @@ impl<'a> Writer<'a> {
             newline: if newline.is_empty() { "\n" } else { newline },
             wrapped: false,
             stated_written: None,
+            turns: Turns::default(),
+            ended: false,
         }
     }
 
@@ -117,11 +154,14 @@ impl<'a> Writer<'a> {
             LineContent::Move { id, .. } => Some(&self.program.moves[id as usize]),
             _ => None,
         };
+        if self.turns != Turns::default() && !self.ended {
+            text = self.turned(line)?;
+        }
         if let Some(m) = m {
             let mode = line.state_after.motion;
             // The line relies on a G2 or G3 that was not restored.
             if let Some(code) = mode.filter(|_| !m.states_motion && self.modes.motion != mode) {
-                let Some(restored) = with_code(&line.text, code, self.machine) else {
+                let Some(restored) = with_code(&text, code, self.machine) else {
                     return self.too_long(line.id);
                 };
                 text = Cow::Owned(restored);
@@ -131,6 +171,50 @@ impl<'a> Writer<'a> {
         self.out.push_str(&text);
         self.follow_ending(line);
         Ok(())
+    }
+
+    /// The text of a kept line with its A word less the skipped turns. Also
+    /// follows what the line does to them.
+    fn turned<'l>(&mut self, line: &'l Line) -> Result<Cow<'l, str>> {
+        let text = line.text.as_str();
+        let a = a_line(text, &self.machine.dialect);
+        self.ended = a.ends;
+        if a.drops_turns {
+            self.drop_turns(line.id);
+        } else if a.renames {
+            self.turns.program = 0;
+        } else if a.homes {
+            // Input and output are now at the same place on the machine.
+            self.turns.program -= self.turns.machine;
+            self.turns.machine = 0;
+        }
+        let target = a.target.filter(|_| line.state_after.absolute && self.turns.program != 0);
+        let Some(span) = target else {
+            return Ok(Cow::Borrowed(text));
+        };
+        let turned = with_turns(text, span, self.turns.program);
+        let length = |text: &str| text.trim_end_matches(['\r', '\n']).len();
+        let limit = self.machine.dialect.max_line_length.unwrap_or(usize::MAX);
+        if length(&turned) > limit && length(&turned) > length(text) {
+            return self.too_long(line.id);
+        }
+        Ok(Cow::Owned(turned))
+    }
+
+    /// The drop_turns line leaves less of each A, so they are fewer turns apart.
+    fn drop_turns(&mut self, line: LineId) {
+        // Where A is unknown it is where it was last known, or else both are
+        // homed and not apart, see Program::keeps_turns.
+        let before = self.program.lines[..line as usize].iter().rev();
+        let seen = before
+            .map(|line| &line.state_after)
+            .find_map(|state| state.position[3].map(|a| a - state.shift[3]));
+        let Some(seen) = seen else {
+            return;
+        };
+        let behind = 360.0 * self.turns.program as f64;
+        let apart = after_drop_turns(seen) - after_drop_turns(seen - behind);
+        self.turns.program = (apart / 360.0).round() as i64;
     }
 
     // ------------------------------------------------------------ edits
@@ -181,11 +265,13 @@ impl<'a> Writer<'a> {
                 clear_z,
                 plunge_from_z,
                 plunge_feed,
+                turns,
             } => {
                 let replaced = &self.program.moves[first.id as usize..=last.id as usize];
                 let stated: [bool; 4] =
                     std::array::from_fn(|k| replaced.iter().any(|m| m.stated[k]));
-                let [up, over, down] = relink_path(start, end, clear_z, plunge_from_z);
+                let [up, over, down, end] =
+                    relink_path(start, end, turns, clear_z, plunge_from_z);
                 let only_z = [false, false, stated[2], false];
                 let but_z = [stated[0], stated[1], false, stated[3]];
                 self.motion_line(MotionLine::rapid(start, up, only_z))?;
@@ -199,6 +285,8 @@ impl<'a> Writer<'a> {
                     feed: Some(plunge_feed),
                 })?;
                 self.stated_written = Some(last.id);
+                self.turns.program += i64::from(turns);
+                self.turns.machine += i64::from(turns);
             }
         }
         Ok(())
@@ -277,7 +365,10 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes a move, unless it has no word to say. False if not written.
-    fn motion_line(&mut self, line: MotionLine) -> Result<bool> {
+    fn motion_line(&mut self, mut line: MotionLine) -> Result<bool> {
+        let behind = 360.0 * self.turns.program as f64;
+        line.from[3] -= behind;
+        line.to[3] -= behind;
         let (code, words) = line.words(self.machine, self.shift(), self.modes.plane);
         if words.is_empty() {
             return Ok(false);

@@ -51,7 +51,8 @@ pub enum Replacement {
     /// not straight, only one axis may change in it.
     Rapid,
     /// Retract to clear_z, travel, go down.
-    Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64 },
+    /// It ends `turns` whole turns of A short of where the replaced moves end.
+    Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64, turns: i32 },
     /// The same path at this F. Within one feed move.
     Slow { feed: f64 },
 }
@@ -69,15 +70,30 @@ pub struct Plan {
     pub edits: Vec<Edit>,
 }
 
-/// The points a relink from `start` to `end` goes through before it plunges: up,
-/// over and down.
-pub(crate) fn relink_path(start: Axes, end: Axes, clear_z: f64, plunge_from_z: f64) -> [Axes; 3] {
+/// The points a relink from `start` to `end` goes through: up, over, down and,
+/// after the plunge, its end. `turns` whole turns of A are left out.
+pub(crate) fn relink_path(
+    start: Axes,
+    end: Axes,
+    turns: i32,
+    clear_z: f64,
+    plunge_from_z: f64,
+) -> [Axes; 4] {
+    let end = [end[0], end[1], end[2], end[3] - 360.0 * f64::from(turns)];
     let at_height = |[x, y, _, a]: Axes, z: f64| [x, y, z, a];
     [
         at_height(start, clear_z),
         at_height(end, clear_z),
         at_height(end, plunge_from_z),
+        end,
     ]
+}
+
+/// The whole turns that a move from A = `start` to `end` can leave out, so that
+/// at most half a turn is left to go. Half a turn stays as it is.
+fn whole_turns(start: f64, end: f64) -> i32 {
+    let turns = (end - start) / 360.0;
+    ((turns.abs() - 0.5 - SAME).ceil().max(0.0) * turns.signum()) as i32
 }
 
 /// What became of an original line. For the before/after view.
@@ -116,13 +132,19 @@ pub fn plan(
     let mut edits = Vec::new();
     let mut at = 0;
     while at < segments.len() {
-        // A run starts with a feed segment.
-        if !planner.joinable[at] || segments[at].rapid {
+        if !planner.joinable[at] {
             at += 1;
             continue;
         }
-        let end = planner.run_end(at);
-        edits.extend(planner.edits(at, planner.lead_in(at, end))?);
+        let mut end = planner.run_end(at);
+        if segments[at].rapid {
+            // Only the G0 up to the next feed move, which may start its own run:
+            // they are replaced only if that skips turns.
+            end = at + segments[at..end].iter().take_while(|s| s.rapid).count();
+            edits.extend(planner.edits(at, end)?);
+        } else {
+            edits.extend(planner.edits(at, planner.lead_in(at, end))?);
+        }
         at = end;
     }
     if let Some(slow_down) = &settings.slow_down {
@@ -238,16 +260,23 @@ impl Planner<'_> {
 
     /// The edits for the run of segments `from..end`: G0 in place or one
     /// relink, whichever leaves the run shorter. None if neither saves time.
+    /// A short run, or one that starts with a G0, only gets a relink that skips
+    /// turns.
     fn edits(&self, from: usize, end: usize) -> Result<Vec<Edit>> {
         let run = &self.segments[from..end];
         let feed_travel: f64 = run.iter().filter(|s| !s.rapid).map(|s| s.length).sum();
-        if run.is_empty() || feed_travel + SAME < self.settings.min_air_run {
+        if run.is_empty() {
             return Ok(Vec::new());
         }
+        let long = !run[0].rapid && feed_travel + SAME >= self.settings.min_air_run;
         let before: f64 = run.iter().map(|s| s.minutes).sum();
-        let (in_place, saved) = self.in_place(run)?;
+        let (in_place, saved) = if long { self.in_place(run)? } else { (Vec::new(), 0.0) };
         Ok(match self.relink(run, before)? {
-            Some((relink, minutes)) if minutes + SAME < before - saved => vec![relink],
+            Some((relink, minutes))
+                if (long || skips_turns(&relink)) && minutes + SAME < before - saved =>
+            {
+                vec![relink]
+            }
             _ => in_place,
         })
     }
@@ -315,7 +344,10 @@ impl Planner<'_> {
         };
         let plunge_feed = self.settings.plunge_feed;
 
-        let [up, over, down] = relink_path(start, end, clear_z, plunge_from_z);
+        // Where A changes by whole turns, is_certain has asked for A.
+        let turns = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
+
+        let [up, over, down, end] = relink_path(start, end, turns, clear_z, plunge_from_z);
         let g0 = |from: &Axes, to: &Axes| self.machine.duration(from, to, 0.0, None);
         let plunge = plunge_from_z - end[2];
         let after = g0(&start, &up)
@@ -325,10 +357,14 @@ impl Planner<'_> {
         let edit = Edit {
             from: Cursor { move_id: first.move_id, t: first.t0 },
             to: Cursor { move_id: last.move_id, t: last.t1 },
-            replacement: Replacement::Relink { clear_z, plunge_from_z, plunge_feed },
+            replacement: Replacement::Relink { clear_z, plunge_from_z, plunge_feed, turns },
         };
         Ok((after < before).then_some((edit, after)))
     }
+}
+
+fn skips_turns(edit: &Edit) -> bool {
+    matches!(edit.replacement, Replacement::Relink { turns, .. } if turns != 0)
 }
 
 /// New lines are absolute, so the axes they move, and Z for a relink, must have

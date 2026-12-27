@@ -1,6 +1,7 @@
 //! Text -> Program: every original line plus the decoded moves.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use crate::geom::{Axes, Error, LineId, MoveId, Result, Vec3};
 use crate::machine::Dialect;
@@ -9,7 +10,7 @@ mod arc;
 mod block;
 mod interpreter;
 
-use block::{without_bom, Block, DropTurns, Words};
+use block::{a_number, without_bom, Block, DropTurns, Words, G92};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plane {
@@ -138,6 +139,9 @@ pub struct Program {
     pub lines: Vec<Line>,
     pub moves: Vec<Move>,
     pub warnings: Vec<Warning>,
+    /// The optimizer may not skip turns of A in this program, see
+    /// clarified_architecture.txt section 6.2.1.
+    pub keeps_turns: bool,
 }
 
 pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
@@ -219,6 +223,59 @@ impl Program {
             words.is_ok_and(|(words, _)| words.has(b'A'))
         };
         self.lines.iter().find(has_a).map(|line| line.id)
+    }
+}
+
+/// What a line means for the whole turns that emit takes off A words.
+#[derive(Default)]
+pub(crate) struct ALine {
+    /// It is the machine's drop_turns line.
+    pub(crate) drops_turns: bool,
+    /// G92 with A.
+    pub(crate) renames: bool,
+    /// G28, G30 or G53 that moves A.
+    pub(crate) homes: bool,
+    /// Where the number of an A word that says where to move is.
+    pub(crate) target: Option<Range<usize>>,
+    /// M2 or M30.
+    pub(crate) ends: bool,
+}
+
+/// Reads a line that the parser has accepted. `dialect` is the one it parsed
+/// with.
+pub(crate) fn a_line(text: &str, dialect: &Dialect) -> ALine {
+    let code = without_bom(text);
+    let drop_turns = dialect.drop_turns.as_deref().and_then(|s| DropTurns::read(s).ok());
+    if drop_turns.is_some_and(|d| d.matches(code).is_some()) {
+        return ALine { drops_turns: true, ..ALine::default() };
+    }
+    // Only after the program's end can there be a line that it cannot read.
+    let Ok(block) = Block::read(code) else {
+        return ALine::default();
+    };
+    let a = block.axes[3].is_some();
+    let bom = text.len() - code.len();
+    ALine {
+        drops_turns: false,
+        renames: a && matches!(block.g92, Some(G92::Set)),
+        // G53 without axis words moves nothing, G28 and G30 then move all.
+        homes: block.home && (a || (!block.machine_coords && !block.has_axes())),
+        target: a_number(code)
+            .filter(|_| block.axes_are_targets())
+            .map(|span| span.start + bom..span.end + bom),
+        ends: block.ends_program,
+    }
+}
+
+/// What the drop_turns line leaves of an A that the program sees as `seen`.
+pub(crate) fn after_drop_turns(seen: f64) -> f64 {
+    // Sums and shifts leave a value a hair off, which at a whole turn would
+    // change what is left.
+    let rounded = (seen * 1e6).round() / 1e6;
+    if rounded.abs() > 360.0 {
+        rounded % 360.0
+    } else {
+        seen
     }
 }
 
