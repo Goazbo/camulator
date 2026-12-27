@@ -6,6 +6,7 @@
     ./test.py --long        the same, then the long tests that are due
     ./test.py --long cut    only these modules, long tests even if not due
     ./test.py --all         every long test, due or not
+    ./test.py --fuzz [MIN]  only fuzz, for MIN minutes (default 5)
 
 A long test is marked #[ignore = "long"]. A module's long tests are due when
 something they depend on changed since they last passed: the module, any module
@@ -16,9 +17,15 @@ tests/reference/setup.sh target/reference/prefix once. "e2e" optimizes the test
 programs and has the external simulators compare the stock before and after.
 "server" is not a module of the library, but is named like one. Its long tests
 include the web UI and need Google Chrome.
+Fuzzing is not a long test and is never due. It runs the ignored test of
+crates/camulator/tests/fuzz.rs and, if they exist, crates/server/tests/fuzz.rs
+and tests/reference/fuzz.py (which needs target/reference/prefix), side by side.
+CAMULATOR_FUZZ_SEED chooses the first seed. Failing inputs are under
+target/fuzz/.
 """
 import argparse
 import hashlib
+import os
 import re
 import resource
 import subprocess
@@ -101,10 +108,10 @@ def long_targets():
     return [m for m, p in tests.items() if p.exists() and LONG in p.read_text()] + ["server"] + EXTERNAL
 
 
-def limit_memory():
+def limit_memory(memory=MEMORY):
     # The shell may already have a lower limit, which cannot be raised.
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
-    limit = MEMORY if hard == resource.RLIM_INFINITY else min(MEMORY, hard)
+    limit = memory if hard == resource.RLIM_INFINITY else min(memory, hard)
     resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
 
 
@@ -174,13 +181,73 @@ def run_long(target):
     return ok
 
 
+def fuzz(minutes):
+    """True if nothing found anything."""
+    seconds = max(1, round(minutes * 60))
+    out = ROOT / "target/fuzz"
+    out.mkdir(parents=True, exist_ok=True)
+    environment = dict(os.environ, CAMULATOR_FUZZ_SECONDS=str(seconds), MALLOC_ARENA_MAX="2")
+    # A dump only writes jobs, which is no fuzzing.
+    environment.pop("CAMULATOR_FUZZ_DUMP", None)
+    parts = {}
+    tests = [("library", "camulator", CRATE / "tests/fuzz.rs", 4 << 30),
+             ("server", "camulator-server", ROOT / "crates/server/tests/fuzz.rs", MEMORY)]
+    for name, package, source, memory in tests:
+        if not source.exists():
+            continue
+        cargo = ["cargo", "test", "--offline", "-q", "--profile", "long", "-p", package,
+                 "--test", "fuzz"]
+        # Built before the clocks start, one after the other.
+        if not run(*cargo, "--no-run"):
+            return False
+        parts[name] = ([*cargo, "--", "--ignored", "--nocapture"], memory)
+    reference = CRATE / "tests/reference/fuzz.py"
+    prefix = REFERENCE / "prefix"
+    if reference.exists() and prefix.exists():
+        if not run("cargo", "build", "--offline", "-q", "--release", "-p", "camulator-cli"):
+            return False
+        (out / "reference").mkdir(exist_ok=True)
+        # No memory limit: the script sets its own for the simulators.
+        parts["reference"] = ([sys.executable, "-B", reference, prefix, out / "reference",
+                               "--camulator", ROOT / "target/release/camulator",
+                               "--seconds", seconds], None)
+    elif reference.exists():
+        print("reference fuzzing skipped: run crates/camulator/tests/reference/setup.sh "
+              "target/reference/prefix")
+
+    print(f"== fuzz: {' '.join(parts)} for {seconds} s", flush=True)
+    started = []
+    for name, (command, memory) in parts.items():
+        path = out / f"{name}.log"
+        with open(path, "w") as log:
+            process = subprocess.Popen(
+                [str(c) for c in command], cwd=ROOT, env=environment, stdout=log, stderr=log,
+                preexec_fn=None if memory is None else lambda memory=memory: limit_memory(memory))
+        started.append((name, path, process))
+    failed = []
+    for name, path, process in started:
+        status = process.wait()
+        print(f"\n== fuzz: {name} {'passed' if status == 0 else f'FAILED (status {status})'}")
+        print(path.read_text(errors="replace"))
+        if status != 0:
+            failed.append(name)
+    if failed:
+        print(f"FAILED: {' '.join(failed)}. Failing inputs are under {out} and named in {out}/*.log")
+    return not failed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("modules", nargs="*", help="only these; default all")
     parser.add_argument("--long", action="store_true")
     parser.add_argument("--all", action="store_true")
+    parser.add_argument("--fuzz", nargs="?", type=float, const=5.0, metavar="MINUTES")
     args = parser.parse_args()
+    if args.fuzz is not None:
+        if args.modules or args.long or args.all:
+            parser.error("--fuzz goes alone")
+        return 0 if fuzz(args.fuzz) else 1
     unknown = set(args.modules) - set(MODULES) - {"server"} - set(EXTERNAL)
     if unknown:
         parser.error(f"unknown module: {' '.join(sorted(unknown))}")

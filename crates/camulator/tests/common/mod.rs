@@ -316,3 +316,10 @@ pub fn cancel_at_last_check(
     assert!(run(&progress).is_err(), "cancelled at the last check, yet no error");
     progress.seen.into_inner().unwrap()
 }
+
+impl Random {
+    /// Anywhere from `low` to `high`, in steps too fine to matter.
+    pub fn between(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.below(1 << 30) as f64 / f64::from(1u32 << 30)
+    }
+}

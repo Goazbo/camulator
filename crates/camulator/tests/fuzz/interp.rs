@@ -1,0 +1,362 @@
+//! The fuzzer's own reading of gcode, so that the product is not judged by its
+//! own parser. It knows what the generator writes and what emit adds.
+
+use camulator::job::Job;
+use camulator::machine::Machine;
+
+pub type Axes = [f64; 4];
+
+#[derive(Clone, Copy, Debug)]
+pub struct Arc {
+    pub u: usize,
+    pub v: usize,
+    pub center: [f64; 2],
+    pub from_angle: f64,
+    /// Radians, positive counterclockwise.
+    pub sweep: f64,
+    pub radii: [f64; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub line: usize,
+    pub rapid: bool,
+    pub from: Axes,
+    pub to: Axes,
+    pub arc: Option<Arc>,
+    pub feed: f64,
+    pub tool: u32,
+    /// False where the way there is unknown, so that nothing is cut.
+    pub known_way: bool,
+    /// The axes it changes were stated before, so that it may be edited.
+    pub certain: bool,
+    /// The line has another command.
+    pub other: bool,
+}
+
+impl Step {
+    pub fn at(&self, t: f64) -> Axes {
+        let mut at: Axes = std::array::from_fn(|k| self.from[k] * (1.0 - t) + self.to[k] * t);
+        if let Some(arc) = self.arc {
+            let angle = arc.from_angle + arc.sweep * t;
+            let radius = arc.radii[0] * (1.0 - t) + arc.radii[1] * t;
+            at[arc.u] = arc.center[0] + radius * angle.cos();
+            at[arc.v] = arc.center[1] + radius * angle.sin();
+        }
+        at
+    }
+
+    /// The line that goes from a to b of this one at another feed.
+    pub fn piece(&self, a: f64, b: f64, feed: f64) -> Step {
+        let arc = self.arc.map(|arc| {
+            let radius = |t: f64| arc.radii[0] * (1.0 - t) + arc.radii[1] * t;
+            Arc {
+                from_angle: arc.from_angle + arc.sweep * a,
+                sweep: arc.sweep * (b - a),
+                radii: [radius(a), radius(b)],
+                ..arc
+            }
+        });
+        Step { from: self.at(a), to: self.at(b), arc, feed, ..*self }
+    }
+
+    /// XYZ length.
+    pub fn path(&self) -> f64 {
+        let d: Axes = std::array::from_fn(|k| self.to[k] - self.from[k]);
+        match self.arc {
+            None => d[0].hypot(d[1]).hypot(d[2]),
+            Some(arc) => {
+                let w = 3 - arc.u - arc.v;
+                (arc.sweep * (arc.radii[0] + arc.radii[1]) / 2.0).hypot(d[w])
+            }
+        }
+    }
+
+    /// Minutes of the part from a to b, at the feed of the whole.
+    pub fn minutes(&self, machine: &Machine, a: f64, b: f64) -> f64 {
+        let pieces = if self.arc.is_some() { 32 } else { 1 };
+        let mut total = 0.0;
+        for i in 0..pieces {
+            let t = |i: usize| a + (b - a) * i as f64 / pieces as f64;
+            let (from, to) = (self.at(t(i)), self.at(t(i + 1)));
+            let axes = if machine.rotary.is_some() { 4 } else { 3 };
+            let fastest = (0..axes)
+                .map(|k| (to[k] - from[k]).abs() / machine.max_rate[k])
+                .fold(0.0, f64::max);
+            if self.rapid {
+                total += fastest;
+                continue;
+            }
+            let path = self.path() * (b - a) / pieces as f64;
+            let mut distance = path;
+            if let Some(rotary) = &machine.rotary {
+                let rule = rotary.feed_rule;
+                let degrees = (to[3] - from[3]).abs();
+                let radius = self.to[1].hypot(self.to[2]).max(rule.min_radius);
+                let turn = std::f64::consts::TAU * radius + rule.extra;
+                distance = if self.path() < 1e-9 {
+                    degrees * turn.min(rule.rotary_only_max) / 360.0
+                } else {
+                    path.max(degrees * turn / 360.0)
+                };
+            }
+            total += fastest.max(distance / self.feed);
+        }
+        total
+    }
+}
+
+/// What the controller has once a line has run.
+#[derive(Clone, Copy, Debug)]
+pub struct After {
+    pub at: Axes,
+    pub known: [bool; 4],
+    pub motion: Option<u8>,
+    pub plane: u8,
+    pub absolute: bool,
+    pub feed: f64,
+    pub shift: Axes,
+}
+
+pub struct LineRead<'a> {
+    /// With its line ending.
+    pub text: &'a str,
+    pub step: Option<Step>,
+    /// A line that stays where it is: it has a command that is not a mode.
+    pub barrier: bool,
+    pub after: After,
+}
+
+/// The words of a line, without comments.
+pub fn words(line: &str) -> Vec<(char, f64)> {
+    let mut words: Vec<(char, String)> = Vec::new();
+    let mut comment = false;
+    for c in line.chars() {
+        match c {
+            ')' => comment = false,
+            _ if comment => {}
+            '(' => comment = true,
+            ';' => break,
+            c if c.is_ascii_alphabetic() => words.push((c.to_ascii_uppercase(), String::new())),
+            c if c.is_ascii_digit() || "+-.".contains(c) => {
+                if let Some(word) = words.last_mut() {
+                    word.1.push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    words.into_iter().map(|(c, n)| (c, n.parse().unwrap_or(f64::NAN))).collect()
+}
+
+pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
+    let own_feed = job.machine.dialect.rapid_has_own_feed;
+    let drop_turns = job.machine.dialect.drop_turns.as_deref().map(words);
+    let mentions_a = text.lines().any(|l| words(l).iter().any(|w| w.0 == 'A'));
+    let mut s = After {
+        at: job.start,
+        known: [true; 4],
+        motion: None,
+        plane: 17,
+        absolute: true,
+        feed: 0.0,
+        shift: [0.0; 4],
+    };
+    let mut certain = [false; 4];
+    let (mut selected, mut loaded) = (0, 0);
+    let mut ended = false;
+    let mut lines = Vec::new();
+    for (line, raw) in text.split_inclusive('\n').enumerate() {
+        let mut all = words(raw);
+        all.retain(|w| w.0 != 'N');
+        let mut read = LineRead { text: raw, step: None, barrier: ended, after: s };
+        let dropped = !ended
+            && drop_turns
+                .as_ref()
+                .is_some_and(|d| d.len() == all.len() && d.iter().all(|w| all.contains(w)));
+        if ended {
+            all.clear();
+        }
+        if dropped {
+            let seen = s.at[3] - s.shift[3];
+            if s.known[3] && seen.abs() > 360.0 {
+                s.shift[3] = s.at[3] - ((seen * 1e6).round() / 1e6) % 360.0;
+            }
+            read.barrier = true;
+            all.clear();
+        }
+        let mut axes: [Option<f64>; 4] = [None; 4];
+        let mut offsets: [Option<f64>; 3] = [None; 3];
+        let (mut radius, mut feed, mut code) = (None, None, None);
+        let (mut home, mut g92, mut other, mut change) = (false, None, false, false);
+        for &(letter, value) in &all {
+            if !value.is_finite() {
+                return Err(format!("line {}: a number I cannot read", line + 1));
+            }
+            match letter {
+                'X' | 'Y' | 'Z' | 'A' => axes["XYZA".find(letter).unwrap()] = Some(value),
+                'I' | 'J' | 'K' => offsets["IJK".find(letter).unwrap()] = Some(value),
+                'R' => radius = Some(value),
+                'F' => feed = Some(value),
+                'T' => {
+                    selected = value as u32;
+                    other = true;
+                }
+                'M' => {
+                    other = true;
+                    change |= value == 6.0;
+                    ended |= value == 2.0 || value == 30.0;
+                }
+                'G' => match (value * 10.0).round() as i64 {
+                    g @ (0 | 10 | 20 | 30) => code = Some((g / 10) as u8),
+                    g @ (170 | 180 | 190) => s.plane = (g / 10) as u8,
+                    900 => s.absolute = true,
+                    910 => s.absolute = false,
+                    210 => {}
+                    280 | 300 | 530 => home = true,
+                    920 => g92 = Some(true),
+                    921 | 922 => g92 = Some(false),
+                    _ => other = true,
+                },
+                _ => other = true,
+            }
+        }
+        let has_axes = axes.iter().any(Option::is_some);
+        s.motion = code.or(s.motion);
+        if own_feed && feed.is_some() {
+            if code.is_none() && !has_axes {
+                s.motion = Some(1);
+            } else if s.motion == Some(0) {
+                feed = None;
+            }
+        }
+        s.feed = feed.unwrap_or(s.feed);
+        if change {
+            loaded = selected;
+        }
+        match g92 {
+            Some(true) => {
+                for k in 0..4 {
+                    if let Some(value) = axes[k] {
+                        s.shift[k] = s.at[k] - value;
+                    }
+                }
+            }
+            Some(false) => s.shift = [0.0; 4],
+            None => {}
+        }
+        if home {
+            for k in 0..4 {
+                if (!has_axes || axes[k].is_some()) && (k < 3 || mentions_a) {
+                    s.known[k] = false;
+                }
+            }
+        }
+        if home || change {
+            certain = [false; 4];
+        }
+        read.barrier |= other || home || g92.is_some();
+        let has_center = radius.is_some() || offsets.iter().any(Option::is_some);
+        let arc_mode = matches!(s.motion, Some(2 | 3));
+        if !home && g92 != Some(true) && (has_axes || arc_mode && has_center) {
+            let Some(mode) = s.motion else {
+                return Err(format!("line {}: axis words without a motion", line + 1));
+            };
+            let from = s.at;
+            let mut to = from;
+            for k in 0..4 {
+                if let Some(value) = axes[k] {
+                    to[k] = if s.absolute { value + s.shift[k] } else { from[k] + value };
+                }
+            }
+            if s.known.iter().all(|&k| k) {
+                let arc = if mode >= 2 {
+                    Some(arc(s.plane, mode == 3, from, to, offsets, radius)?)
+                } else {
+                    None
+                };
+                if mode != 0 && !(s.feed > 0.0) {
+                    return Err(format!("line {}: feed move without F", line + 1));
+                }
+                let changes = |k: usize| (to[k] - from[k]).abs() > 1e-9;
+                let stated = |k: usize| s.absolute && axes[k].is_some();
+                let unknown = |k: usize| stated(k) && !certain[k] && from[k] != to[k];
+                let needs = |k: usize| {
+                    changes(k) || arc.is_some_and(|a: Arc| k == a.u || k == a.v)
+                };
+                read.step = Some(Step {
+                    line,
+                    rapid: mode == 0,
+                    from,
+                    to,
+                    arc,
+                    feed: s.feed,
+                    tool: loaded,
+                    known_way: arc.is_some() || !(0..4).any(unknown),
+                    certain: (0..4).all(|k| certain[k] || !needs(k)),
+                    other,
+                });
+                s.at = to;
+            } else {
+                if mode != 0 {
+                    return Err(format!("line {}: cutting from an unknown place", line + 1));
+                }
+                for k in 0..4 {
+                    if axes[k].is_some() {
+                        s.at[k] = to[k];
+                        s.known[k] = true;
+                    }
+                }
+                read.barrier = true;
+            }
+            if s.absolute {
+                for k in 0..4 {
+                    certain[k] |= axes[k].is_some();
+                }
+            }
+        }
+        read.after = s;
+        lines.push(read);
+    }
+    Ok(lines)
+}
+
+fn arc(
+    plane: u8,
+    ccw: bool,
+    from: Axes,
+    to: Axes,
+    offsets: [Option<f64>; 3],
+    radius: Option<f64>,
+) -> Result<Arc, String> {
+    let [u, v] = match plane {
+        17 => [0, 1],
+        18 => [2, 0],
+        _ => [1, 2],
+    };
+    let (du, dv) = (to[u] - from[u], to[v] - from[v]);
+    let closed = du.hypot(dv) < 1e-6;
+    let center = match radius {
+        Some(r) => {
+            let half = du.hypot(dv) / 2.0;
+            let rise = (r * r - half * half).max(0.0).sqrt();
+            let rise = if ccw == (r > 0.0) { rise } else { -rise };
+            [
+                from[u] + du / 2.0 - rise * dv / (2.0 * half),
+                from[v] + dv / 2.0 + rise * du / (2.0 * half),
+            ]
+        }
+        None => [from[u] + offsets[u].unwrap_or(0.0), from[v] + offsets[v].unwrap_or(0.0)],
+    };
+    let angle = |p: Axes| (p[v] - center[1]).atan2(p[u] - center[0]);
+    let turn = angle(to) - angle(from);
+    let full = std::f64::consts::TAU;
+    let sweep = match (closed, ccw) {
+        (true, true) => full,
+        (true, false) => -full,
+        (false, true) => turn.rem_euclid(full),
+        (false, false) => -(-turn).rem_euclid(full),
+    };
+    let radii = [from, to].map(|p| (p[u] - center[0]).hypot(p[v] - center[1]));
+    Ok(Arc { u, v, center, from_angle: angle(from), sweep, radii })
+}
