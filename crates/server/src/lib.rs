@@ -135,6 +135,7 @@ fn first_job(machines: &Path) -> Job {
             clearance: 2.0,
             plunge_gap: 1.0,
             plunge_feed: 300.0,
+            slow_down: None,
         },
     }
 }

@@ -1,6 +1,6 @@
 //! The bodies the results are answered with.
 
-use camulator::analysis::{histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
+use camulator::analysis::{highest_load, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
 use camulator::job::{Optimized, Simulation};
 use camulator::mesh::Mesh;
 use camulator::optimize::{line_fates, LineFate};
@@ -84,6 +84,7 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
             LineFate::Split => "Split",
             LineFate::MadeRapid => "MadeRapid",
             LineFate::Deleted => "Deleted",
+            LineFate::Slowed => "Slowed",
         })
         .collect();
     let r = &after.report;
@@ -96,6 +97,8 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
         "new_rapid_cuts": r.new_rapid_cuts,
         "minutes_before": r.minutes_before,
         "minutes_after": r.minutes_after,
+        "highest_load_before": highest_load(&before.analysis, &before.segments),
+        "highest_load_after": highest_load(&after.simulation.analysis, &after.simulation.segments),
     });
     json!({"report": report, "fates": fates})
 }

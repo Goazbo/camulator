@@ -149,10 +149,23 @@ class Browser:
         node = self.call("DOM.querySelector", nodeId=root, selector=selector)["nodeId"]
         self.call("DOM.setFileInputFiles", nodeId=node, files=[str(path)])
 
-    def shot(self, name):
+    def rect(self, selector):
+        return self.js(f"""(() => {{ const r = document.querySelector({json.dumps(selector)})
+            .getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }})()""")
+
+    def mouse(self, kind, x, y):
+        self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", buttons=1,
+                  clickCount=1)
+
+    def shot(self, name, selector=None):
         if SHOTS:
             SHOTS.mkdir(parents=True, exist_ok=True)
-            data = self.call("Page.captureScreenshot")["data"]
+            clip = {}
+            if selector:
+                self.js(f"document.querySelector({json.dumps(selector)}).scrollIntoView()")
+                x, y, width, height = self.rect(selector)
+                clip = {"clip": {"x": x - 10, "y": y, "width": width + 20, "height": height + 6, "scale": 2}}
+            data = self.call("Page.captureScreenshot", **clip)["data"]
             (SHOTS / f"{name}.png").write_bytes(base64.b64decode(data))
 
 
@@ -179,6 +192,166 @@ def status(b, word, seconds=60):
 
 def path(name):
     return f'[data-path="{name}"]'
+
+
+def server_job(b):
+    return b.js("fetch('/api/job').then((r) => r.json())")
+
+
+def wait_slow(b, expected):
+    """Until the server's job has this slow_down, and the page is idle again."""
+    end = time.time() + 10
+    while server_job(b)["optimize"]["slow_down"] != expected:
+        assert time.time() < end, (server_job(b)["optimize"]["slow_down"], expected)
+        b.sleep(0.1)
+    status(b, "Simulated")
+    b.wait("!document.querySelector('#optimize').disabled")
+
+
+def value(b, selector):
+    return b.js(f"document.querySelector({json.dumps(selector)}).value")
+
+
+def over(b):
+    return b.js("document.querySelectorAll('#histogram button.over').length")
+
+
+def slow_down(b):
+    """The load limit under the histogram. Starts and ends optimized."""
+    assert disabled(b, "#slowLimit") and disabled(b, "#slowFeed")
+    assert b.js("document.querySelector('#slowRange').hidden && document.querySelector('#limitLine').hidden")
+    assert server_job(b)["optimize"]["slow_down"] is None and over(b) == 0
+    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.bins.at(-1).to)")
+    b.requests.clear()
+
+    # On: half the highest load. The simulation and what shows it stay.
+    b.click("#slowOn")
+    half = float(f"{highest / 2:.2g}")
+    wait_slow(b, {"max_load": half, "min_feed": 50})
+    assert float(value(b, "#slowLimit")) == half and value(b, "#slowFeed") == "50"
+    assert over(b) > 0 and "min longer" in text(b, "#slowExpect") and "all tools" in text(b, "#slowExpect")
+    assert b.js("!!document.querySelector('#summary table') && !document.querySelector('#report table')")
+    assert disabled(b, "#save")
+
+    # The keyboard, on the range under the bars.
+    b.js("document.querySelector('#slowRange').focus()")
+    step = float(b.js("document.querySelector('#slowRange').step"))
+    before = float(value(b, "#slowRange"))
+    b.key("ArrowRight", 39)
+    after = float(value(b, "#slowLimit"))
+    assert 0 < after - before <= 1.5 * step, (before, after, step)
+    wait_slow(b, {"max_load": after, "min_feed": 50})
+    assert b.js("document.activeElement.id") == "slowRange", "the range lost the focus"
+
+    # A drag, with a pause in which the job is sent.
+    b.js("document.querySelector('#slowRange').scrollIntoView({block: 'center'})")
+    b.sleep(0.2)
+    x, y, width, height = b.rect("#histogram")
+    at = b.rect("#slowRange")[1] + b.rect("#slowRange")[3] / 2
+    b.mouse("mousePressed", x + width * 0.25, at)
+    b.mouse("mouseMoved", x + width * 0.4, at)
+    b.sleep(1)
+    b.mouse("mouseMoved", x + width * 0.75, at)
+    b.mouse("mouseReleased", x + width * 0.75, at)
+    limit = float(value(b, "#slowLimit"))
+    assert abs(limit / highest - 0.75) < 0.02, (limit, highest)
+    line = b.rect("#limitLine")
+    assert abs(line[0] + 1 - (x + width * limit / highest)) < 1.5, (line, x, width)
+    wait_slow(b, {"max_load": limit, "min_feed": 50})
+    assert b.js("document.activeElement.id") == "slowRange"
+
+    # The number inputs. A bad value blocks Optimize and is not sent.
+    b.enter("#slowLimit", 100)
+    b.enter("#slowFeed", 80)
+    wait_slow(b, {"max_load": 100, "min_feed": 80})
+    assert float(value(b, "#slowRange")) == 100
+    for selector, good in (("#slowLimit", 100), ("#slowFeed", 80)):
+        for bad in ("", "0", "-5"):
+            b.requests.clear()
+            b.enter(selector, bad)
+            assert b.js(f"document.querySelector('{selector}').classList.contains('invalid')"), bad
+            assert disabled(b, "#optimize") and not disabled(b, "#simulate"), bad
+            b.sleep(0.6)
+            assert not any(m == "PUT" for m, _ in b.requests), bad
+        b.enter(selector, good)
+        b.wait("!document.querySelector('#optimize').disabled")
+
+    # The simulation was never loaded again.
+    b.requests.clear()
+    b.enter("#slowLimit", 120)
+    wait_slow(b, {"max_load": 120, "min_feed": 80})
+    loads = [u for _, u in b.requests if u.endswith(("/api/result", "/histogram", "/segments"))]
+    assert not loads, loads
+
+    for scheme in ("light", "dark"):
+        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        b.enter("#slowLimit", float(f"{highest * 0.4:.2g}"))
+        b.sleep(0.6)
+        b.shot(f"slow_{scheme}", "#histogramBox")
+    b.call("Emulation.setEmulatedMedia", features=[])
+
+    # Nothing sticks out to the side.
+    for wide in (1280, 800):
+        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=800, deviceScaleFactor=1, mobile=False)
+        b.sleep(0.3)
+        assert b.js("document.documentElement.scrollWidth") <= wide, (wide, b.js("document.documentElement.scrollWidth"))
+        assert b.js("(() => { const r = document.querySelector('#results'); return r.scrollWidth <= r.clientWidth; })()"), wide
+        b.shot(f"slow_{wide}")
+    b.call("Emulation.clearDeviceMetricsOverride")
+
+    # A limit above the highest load is kept and shown, also after a reload.
+    b.enter("#slowLimit", 1000000)
+    wait_slow(b, {"max_load": 1000000, "min_feed": 80})
+    b.call("Page.reload")
+    b.sleep(0.5)
+    status(b, "Simulated")
+    b.wait("document.querySelector('#histogram button') && document.querySelector('#slowOn').checked")
+    assert value(b, "#slowLimit") == "1000000" and value(b, "#slowFeed") == "80"
+    assert over(b) == 0 and "No cutting is above" in text(b, "#slowExpect")
+    assert b.js("document.querySelector('#limitLine').hidden")
+
+    # The server does not slow anything here, so the page is told it did.
+    b.enter("#slowLimit", 100)
+    wait_slow(b, {"max_load": 100, "min_feed": 80})
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
+        const answer = await real(url, options);
+        if (url !== "/api/optimized") return answer;
+        const body = await answer.json();
+        body.fates[6] = "Slowed";
+        body.report.minutes_after = body.report.minutes_before + 1.5;
+        return new Response(JSON.stringify(body)); }; })()""")
+    # Locked while the run goes, like the settings.
+    locked = b.js("""(async () => { document.querySelector('#optimize').click();
+        await new Promise((r) => setTimeout(r));
+        return ['#slowOn', '#slowRange', '#slowLimit', '#slowFeed']
+            .every((s) => document.querySelector(s).matches(':disabled')); })()""")
+    assert locked, "not locked during a run"
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table') && document.querySelector('#line6.Slowed')")
+    assert not disabled(b, "#slowOn") and not disabled(b, "#slowLimit")
+    assert text(b, "#line6 i") == "slow"
+    report = " ".join(text(b, "#report").split())
+    assert "Longer by 1.50 min" in report and "Saved" not in report, report
+    assert "Highest load before" in report and "Highest load after" in report, report
+    b.shot("slow_report")
+    b.call("Page.reload")
+    b.sleep(0.5)
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table') && document.querySelector('#slowOn').checked")
+    b.wait("document.querySelector('#report').textContent.includes('Highest load after')")
+    assert value(b, "#slowLimit") == "100"
+    # The marks of the lines come back too.
+    b.sleep(1)
+    assert b.js("!!document.querySelector('#line8.Deleted')"), "the marks are gone after a reload"
+
+    b.click("#slowOn")
+    wait_slow(b, None)
+    assert disabled(b, "#slowLimit") and over(b) == 0
+    assert b.js("document.querySelector('#slowRange').hidden && document.querySelector('#slowExpect').hidden")
+    b.click("#optimize")
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table')")
+    assert "Highest load" not in text(b, "#report")
 
 
 def flow(b, url, work, server_box):
@@ -279,6 +452,8 @@ def flow(b, url, work, server_box):
     b.wait("document.querySelector('#tool1') && document.querySelector('#tool1').value === '0'")
     assert b.js(f"document.querySelector('{path('voxel')}').value") == "0.25"
     assert "gen_3axis_pocket_air.nc: 92 lines" in text(b, "#fileInfo")
+
+    slow_down(b)
 
     # Changes to the tool library are not lost without a question.
     b.click("#editTools")

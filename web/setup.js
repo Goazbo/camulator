@@ -52,6 +52,7 @@ export function createSetup(app) {
     $("#zzero").value = job.stock.z_zero;
     for (const input of inputs) fill(input);
     drawMachines();
+    fillSlow();
     draw();
   }
 
@@ -86,6 +87,52 @@ export function createSetup(app) {
     changed();
   };
   $("#zzero").onchange = () => { job.stock.z_zero = $("#zzero").value; changed(); };
+
+  // Slowing down for load. The controls are under the histogram.
+
+  const slowOn = $("#slowOn");
+  const slowLimit = $("#slowLimit");
+  const slowFeed = $("#slowFeed");
+
+  /// Puts the job's values into the controls.
+  function fillSlow() {
+    const slow = job.optimize.slow_down;
+    slowOn.checked = Boolean(slow);
+    for (const [input, value] of [[slowLimit, slow?.max_load], [slowFeed, slow?.min_feed]]) {
+      input.value = value ?? "";
+      input.disabled = !slow;
+      input.classList.remove("invalid");
+    }
+    app.slowDown(slow);
+  }
+
+  slowOn.onchange = () => {
+    const half = Number((app.highestLoad() / 2).toPrecision(2));
+    job.optimize.slow_down = slowOn.checked ? { max_load: half, min_feed: 50 } : null;
+    fillSlow();
+    changed();
+  };
+
+  for (const [input, key] of [[slowLimit, "max_load"], [slowFeed, "min_feed"]]) {
+    input.oninput = () => {
+      const ok = Number(input.value) > 0;
+      input.classList.toggle("invalid", !ok);
+      if (!ok) return app.update();
+      job.optimize.slow_down[key] = Number(input.value);
+      app.slowDown(job.optimize.slow_down);
+      changed();
+    };
+  }
+
+  $("#slowRange").oninput = (event) => {
+    const range = event.target;
+    // No limit of zero. toPrecision hides what the steps leave of rounding.
+    const value = Math.max(Number(range.value), Number(range.step));
+    slowLimit.value = job.optimize.slow_down.max_load = Number(value.toPrecision(6));
+    slowLimit.classList.remove("invalid");
+    app.slowDown(job.optimize.slow_down);
+    changed();
+  };
 
   // Machine
 
@@ -220,6 +267,8 @@ export function createSetup(app) {
     estimate: fetchEstimate,
     loadLists,
     fileName,
+    // Blocks only Optimize: the controls are not there before a simulation.
+    slowReady: () => !document.querySelector("#slow input.invalid"),
     ready: () => Boolean(job?.gcode && estimate && estimate.bytes !== null && !invalid.size && !missing().length),
   };
 }

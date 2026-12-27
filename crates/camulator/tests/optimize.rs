@@ -1,5 +1,5 @@
 //! Tests for the optimize module, written from clarified_architecture.txt
-//! sections 6.1 and 6.2.
+//! sections 6.1, 6.2 and 6.3.
 //!
 //! Segments and analyses are built by hand, so nothing here depends on the
 //! segment, cut or sim modules. Each move is described by one string with one
@@ -16,7 +16,7 @@ use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
 use camulator::machine::{Dialect, Machine};
 use camulator::optimize::{
-    line_fates, plan, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement,
+    line_fates, plan, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
 };
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
@@ -57,6 +57,7 @@ fn settings() -> OptimizeSettings {
         clearance: 5.0,
         plunge_gap: 1.0,
         plunge_feed: 200.0,
+        slow_down: None,
     }
 }
 
@@ -203,6 +204,7 @@ fn same_edit(a: &Edit, b: &Edit) -> bool {
                 plunge_feed: f2,
             },
         ) => close(*c1, *c2) && close(*p1, *p2) && close(*f1, *f2),
+        (Replacement::Slow { feed: f1 }, Replacement::Slow { feed: f2 }) => close(*f1, *f2),
         _ => false,
     };
     cursor(a.from, b.from) && cursor(a.to, b.to) && replacement
@@ -624,6 +626,7 @@ fn the_plunge_feed_and_gap_come_from_the_settings() {
     let settings = OptimizeSettings {
         plunge_gap: 2.5,
         plunge_feed: 75.0,
+        slow_down: None,
         ..settings()
     };
     let program = program("G1 X10 Z-3 F600\n");
@@ -1104,6 +1107,311 @@ fn a_blocked_run_does_not_block_a_later_one() {
     assert_plan(plan, &[rapid((1, 0.0), (1, 1.0))]);
 }
 
+// ---------------------------------------------------------------- slowing down for load
+
+/// Each move is split into as many equal segments as it has loads, with the
+/// times the machine gives them. No load is air, any other is cutting.
+fn loaded(program: &Program, loads: &[&[f64]], machine: &Machine) -> (Vec<Segment>, Analysis) {
+    let letters: Vec<String> = loads
+        .iter()
+        .map(|l| l.iter().map(|&load| if load > 0.0 { 'o' } else { 'a' }).collect())
+        .collect();
+    let letters: Vec<&str> = letters.iter().map(String::as_str).collect();
+    let (mut segments, mut analysis) = analysed(program, &letters);
+    for (s, (result, &load)) in segments
+        .iter_mut()
+        .zip(analysis.results.iter_mut().zip(loads.iter().copied().flatten()))
+    {
+        let m = &program.moves[s.move_id as usize];
+        let count = loads[s.move_id as usize].len() as f64;
+        s.minutes = machine.duration(&m.start, &m.end, m.path_mm(), m.feed) / count;
+        result.load = load;
+        if load > 0.0 {
+            // Cutting, so that the air edits leave it alone.
+            result.class = Class::Cutting;
+            result.volume = load * s.minutes;
+        }
+    }
+    (segments, analysis)
+}
+
+/// Limit 100, and no lead-in unless a case sets one.
+fn slowing() -> OptimizeSettings {
+    OptimizeSettings {
+        lead_in: 0.0,
+        slow_down: Some(SlowDown { max_load: 100.0, min_feed: 1.0 }),
+        ..settings()
+    }
+}
+
+fn slow_plan_on(program: &Program, loads: &[&[f64]], machine: &Machine, settings: &OptimizeSettings) -> Plan {
+    let (segments, analysis) = loaded(program, loads, machine);
+    plan(program, &segments, &analysis, machine, &stock(), settings).unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn slow_plan(text: &str, loads: &[&[f64]], lead_in: f64) -> Plan {
+    let settings = OptimizeSettings { lead_in, ..slowing() };
+    slow_plan_on(&program(text), loads, &machine(), &settings)
+}
+
+fn slow(from: (u32, f64), to: (u32, f64), feed: f64) -> Edit {
+    edit(from, to, Replacement::Slow { feed })
+}
+
+/// F 600 slowed by this many steps.
+fn f(steps: i32) -> f64 {
+    600.0 * 0.9_f64.powi(steps)
+}
+
+/// Ten 1 mm segments with these loads at these places, air or light elsewhere.
+fn ten(heavy: &[(usize, f64)]) -> [f64; 10] {
+    let mut loads = [50.0; 10];
+    for &(at, load) in heavy {
+        loads[at] = load;
+    }
+    loads
+}
+
+const LINE: &str = "G1 X10 F600\n";
+
+#[test]
+fn without_slow_down_no_feed_is_lowered() {
+    let settings = OptimizeSettings { slow_down: None, ..slowing() };
+    let plan = slow_plan_on(&program(LINE), &[&ten(&[(4, 1000.0)])], &machine(), &settings);
+    assert_plan(plan, &[]);
+}
+
+#[test]
+fn the_speed_is_a_power_of_0_9_that_keeps_the_load_within_the_limit() {
+    let cases = [
+        (100.0, None),
+        (100.0001, Some(1)),
+        (100.0 / 0.9, Some(1)),
+        (100.0 / 0.9 + 0.001, Some(2)),
+        (100.0 / 0.81, Some(2)),
+        (100.0 / 0.81 + 0.001, Some(3)),
+        // 0.9^6 is 0.53, 0.9^7 is 0.48.
+        (200.0, Some(7)),
+    ];
+    for (load, steps) in cases {
+        let expected: Vec<Edit> =
+            steps.map(|n| slow((0, 0.4), (0, 0.5), f(n))).into_iter().collect();
+        assert_case(&format!("load {load}"), slow_plan(LINE, &[&ten(&[(4, load)])], 0.0), &expected);
+    }
+}
+
+#[test]
+fn a_segment_slows_for_the_ones_that_start_within_the_lead_in_after_it() {
+    let loads = ten(&[(6, 105.0)]);
+    for (lead_in, first) in [(0.0, 6), (0.5, 5), (1.0, 5), (1.5, 4), (3.0, 3), (100.0, 0)] {
+        let expected = [slow((0, f64::from(first) / 10.0), (0, 0.7), f(1))];
+        assert_case(&format!("lead-in {lead_in}"), slow_plan(LINE, &[&loads], lead_in), &expected);
+    }
+}
+
+#[test]
+fn the_lowest_speed_within_reach_counts() {
+    // Segments 2 and 3 see only 3, segments 4 and 5 see the heavier 5 or 6.
+    let loads = ten(&[(3, 105.0), (6, 120.0)]);
+    let expected = [slow((0, 0.1), (0, 0.4), f(1)), slow((0, 0.4), (0, 0.7), f(2))];
+    assert_plan(slow_plan(LINE, &[&loads], 2.0), &expected);
+    // A heavier place that is nearer wins over a farther lighter one too.
+    let loads = ten(&[(3, 120.0), (6, 105.0)]);
+    let expected = [slow((0, 0.1), (0, 0.4), f(2)), slow((0, 0.4), (0, 0.7), f(1))];
+    assert_plan(slow_plan(LINE, &[&loads], 2.0), &expected);
+}
+
+#[test]
+fn heavy_places_close_together_and_equal_steps_are_one_edit() {
+    let loads = ten(&[(3, 105.0), (5, 110.0)]);
+    assert_plan(slow_plan(LINE, &[&loads], 1.0), &[slow((0, 0.2), (0, 0.6), f(1))]);
+    let apart = [slow((0, 0.3), (0, 0.4), f(1)), slow((0, 0.5), (0, 0.6), f(1))];
+    assert_plan(slow_plan(LINE, &[&loads], 0.0), &apart);
+}
+
+#[test]
+fn the_look_ahead_reaches_earlier_moves_and_each_move_has_its_own_edit() {
+    let loads: [&[f64]; 2] = [&[50.0; 5], &[105.0, 50.0, 50.0, 50.0, 50.0]];
+    let expected = [slow((0, 0.6), (0, 1.0), f(1)), slow((1, 0.0), (1, 0.2), f(1))];
+    for between in ["", "F600\n", "(note)\n\n", "G90\n"] {
+        let text = format!("G1 X5 F600\n{between}G1 X10\n");
+        assert_case(between, slow_plan(&text, &loads, 2.0), &expected);
+    }
+}
+
+#[test]
+fn rapids_and_barriers_end_the_look_ahead() {
+    let heavy: &[f64] = &[105.0, 50.0, 50.0, 50.0, 50.0];
+    for between in ["M8", "M5", "G4 P1", "T2", "G92 X5"] {
+        let text = format!("G1 X5 F600\n{between}\nG1 X10\n");
+        let plan = slow_plan(&text, &[&[50.0; 5], heavy], 5.0);
+        assert_case(between, plan, &[slow((1, 0.0), (1, 0.2), f(1))]);
+    }
+    let plan = slow_plan("G1 X5 F600\nG0 X6\nG1 X11\n", &[&[50.0; 5], &[0.0], heavy], 5.0);
+    assert_plan(plan, &[slow((2, 0.0), (2, 0.2), f(1))]);
+}
+
+#[test]
+fn a_load_that_cannot_be_slowed_still_slows_what_comes_before() {
+    let heavy: &[f64] = &[105.0, 50.0];
+    let before = [slow((0, 0.6), (0, 1.0), f(1))];
+    // On a line with another command.
+    let plan = slow_plan("G1 X5 F600\nG1 X7 M5\n", &[&[50.0; 5], heavy], 2.0);
+    assert_plan(plan, &before);
+    // In a move that changes an axis no line has stated before.
+    let program = parsed("G0 Y0 Z0\nG1 Y5 F600\nG1 X2\n", ZERO);
+    let settings = OptimizeSettings { lead_in: 2.0, ..slowing() };
+    let loads: [&[f64]; 3] = [&[], &[50.0; 5], heavy];
+    let plan = slow_plan_on(&program, &loads, &machine(), &settings);
+    assert_plan(plan, &[slow((1, 0.6), (1, 1.0), f(1))]);
+}
+
+#[test]
+fn only_moves_that_change_certain_axes_are_slowed() {
+    let cases: [(&str, usize); 4] = [
+        ("G1 X10 F600\n", 0),
+        ("G0 X0\nG1 X10 F600\n", 1),
+        ("G0 X0 Y0\nG1 X10 Y1 F600\n", 1),
+        ("G0 X0\nG1 X10 Y1 F600\n", 0),
+    ];
+    for (text, edits) in cases {
+        let program = parsed(text, ZERO);
+        let loads: Vec<&[f64]> = program
+            .moves
+            .iter()
+            .map(|m| if m.motion == Motion::Rapid { &[] as &[f64] } else { &[200.0; 5] })
+            .collect();
+        let plan = slow_plan_on(&program, &loads, &machine(), &slowing());
+        assert_eq!(plan.edits.len(), edits, "{text}: {:?}", plan.edits);
+    }
+}
+
+#[test]
+fn f_is_not_lowered_below_the_lowest_feed_and_no_move_gets_faster() {
+    for (min_feed, expected) in
+        [(100.0, Some(f(7))), (300.0, Some(300.0)), (599.0, Some(599.0)), (600.0, None), (700.0, None)]
+    {
+        let settings = OptimizeSettings {
+            slow_down: Some(SlowDown { max_load: 100.0, min_feed }),
+            ..slowing()
+        };
+        let plan = slow_plan_on(&program(LINE), &[&[200.0; 10]], &machine(), &settings);
+        let expected: Vec<Edit> =
+            expected.map(|feed| slow((0, 0.0), (0, 1.0), feed)).into_iter().collect();
+        assert_case(&format!("lowest feed {min_feed}"), plan, &expected);
+    }
+}
+
+#[test]
+fn a_move_that_an_axis_limit_slows_gets_an_f_that_slows_it_further() {
+    // Z goes 1000 mm/min at most, so F3000 takes 10 mm / 1000.
+    let program = program("G1 Z-10 F3000\n");
+    let plan = |min_feed| {
+        let settings = OptimizeSettings {
+            slow_down: Some(SlowDown { max_load: 100.0, min_feed }),
+            ..slowing()
+        };
+        slow_plan_on(&program, &[&[105.0; 10]], &machine(), &settings)
+    };
+    assert_plan(plan(1.0), &[slow((0, 0.0), (0, 1.0), 900.0)]);
+    assert_plan(plan(950.0), &[slow((0, 0.0), (0, 1.0), 950.0)]);
+    // At 1000 or more it would take as long as before.
+    for min_feed in [1000.0, 2000.0] {
+        assert_plan(plan(min_feed), &[]);
+    }
+}
+
+#[test]
+fn turning_moves_are_slowed_by_the_feed_distance() {
+    // At radius 100 a turn counts as 360 mm or more, so F is degrees/min when
+    // only A turns. At radius 10 a turn counts as 62.8 mm, more than the X path.
+    for text in ["G0 Z100\nG1 A90 F600\n", "G0 Z10\nG1 X10 A360 F600\n"] {
+        let program = program(text);
+        let loads: [&[f64]; 2] = [&[], &[105.0; 4]];
+        let plan = slow_plan_on(&program, &loads, &machine(), &slowing());
+        assert_case(text, plan, &[slow((1, 0.0), (1, 1.0), f(1))]);
+    }
+}
+
+#[test]
+fn a_part_of_a_turning_move_gets_an_f_for_its_own_radius() {
+    let machine = machine();
+    // Where the radius grows the first half counts less than its share. Where it
+    // shrinks it counts more, so its F is above that of the line, though slower.
+    for (text, above) in
+        [("G0 Z10\nG1 X10 Z20 A360 F60\n", false), ("G0 Z20\nG1 X10 Z10 A360 F60\n", true)]
+    {
+        let program = program(text);
+        let m = &program.moves[1];
+        let plan = slow_plan_on(&program, &[&[], &[105.0, 50.0]], &machine, &slowing());
+        let minutes = machine.duration(&m.start, &m.end, m.path_mm(), m.feed) / 2.0;
+        let distance = machine.feed_distance(&m.at(0.0), &m.at(0.5), m.path_mm() / 2.0);
+        let feed = distance / (minutes / 0.9);
+        assert_eq!(feed > 60.0, above, "{text}: F{feed}");
+        assert_case(text, plan, &[slow((1, 0.0), (1, 0.5), feed)]);
+    }
+}
+
+#[test]
+fn a_full_circle_is_slowed() {
+    let program = program("F600\nG2 I5\n");
+    let plan = slow_plan_on(&program, &[&[105.0; 8]], &machine(), &slowing());
+    assert_plan(plan, &[slow((0, 0.0), (0, 1.0), f(1))]);
+}
+
+#[test]
+fn slow_edits_fill_what_the_air_edits_leave() {
+    // X0 to X9 becomes G0; the millimeter of lead-in slows for the cut after it.
+    let mut loads = [0.0; 20];
+    loads[10..].fill(105.0);
+    let settings = OptimizeSettings { lead_in: 1.0, ..slowing() };
+    let plan = slow_plan_on(&program("G1 X20 F600\n"), &[&loads], &machine(), &settings);
+    assert_plan(plan, &[rapid((0, 0.0), (0, 0.45)), slow((0, 0.45), (0, 1.0), f(1))]);
+    // With a long look ahead the air still is rapid, not slowed.
+    let text = "G1 X20 F600\nG1 X30\n";
+    let settings = OptimizeSettings { lead_in: 5.0, ..slowing() };
+    let loads: [&[f64]; 2] = [&[0.0; 20], &[105.0; 10]];
+    let plan = slow_plan_on(&program(text), &loads, &machine(), &settings);
+    let expected = [
+        rapid((0, 0.0), (0, 0.75)),
+        slow((0, 0.75), (0, 1.0), f(1)),
+        slow((1, 0.0), (1, 1.0), f(1)),
+    ];
+    assert_plan(plan, &expected);
+}
+
+#[test]
+fn a_line_with_a_slow_edit_is_slowed() {
+    let program = program("G1 X10 F600\nG1 X20\n");
+    let edits = vec![
+        rapid((0, 0.0), (0, 0.5)),
+        slow((0, 0.5), (0, 0.75), 100.0),
+        slow((1, 0.0), (1, 1.0), 100.0),
+    ];
+    let fates = line_fates(&program, &Plan { edits });
+    assert_eq!(fates, [LineFate::Slowed, LineFate::Slowed]);
+}
+
+#[test]
+fn a_load_limit_and_lowest_feed_of_zero_or_less_are_errors() {
+    // Also when nothing would be slowed.
+    let program = program("G1 X10 F600\n");
+    let (segments, analysis) = loaded(&program, &[&[1.0; 2]], &machine());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for (name, max_load, min_feed) in
+            [("the load limit", bad, 50.0), ("the lowest feed", 100.0, bad)]
+        {
+            let settings = OptimizeSettings {
+                slow_down: Some(SlowDown { max_load, min_feed }),
+                ..settings()
+            };
+            let result = plan(&program, &segments, &analysis, &machine(), &stock(), &settings);
+            let error = result.expect_err(name).message;
+            assert!(error.starts_with(name), "{error}");
+        }
+    }
+}
+
 // ---------------------------------------------------------------- random analyses
 
 fn random_program(random: &mut Random) -> String {
@@ -1130,6 +1438,31 @@ fn random_program(random: &mut Random) -> String {
     text
 }
 
+/// What the slow edits of a plan must satisfy, and that those for air are the
+/// same with and without them.
+fn assert_slow_sound(program: &Program, plan: &Plan, without: &Plan, slow_down: &SlowDown) {
+    let (slows, others): (Vec<&Edit>, Vec<&Edit>) =
+        plan.edits.iter().partition(|e| matches!(e.replacement, Replacement::Slow { .. }));
+    assert_eq!(others, without.edits.iter().collect::<Vec<_>>());
+    for pair in plan.edits.windows(2) {
+        assert!((pair[0].to.move_id, pair[0].to.t) <= (pair[1].from.move_id, pair[1].from.t));
+    }
+    for e in slows {
+        let Replacement::Slow { feed } = e.replacement else { unreachable!() };
+        let m = &program.moves[e.from.move_id as usize];
+        assert_eq!(e.from.move_id, e.to.move_id, "{e:?}");
+        assert!(e.from.t < e.to.t && m.motion != Motion::Rapid, "{e:?}");
+        assert!(feed >= slow_down.min_feed && feed < m.feed.unwrap(), "{e:?}");
+        let content = &program.lines[m.line as usize].content;
+        assert!(
+            matches!(content, camulator::gcode::LineContent::Move { has_other_commands: false, .. }),
+            "{e:?}"
+        );
+        let changes = |k: usize| (m.end[k] - m.start[k]).abs() > 1e-9;
+        assert!((0..4).all(|k| m.certain[k] || !changes(k)), "{e:?}");
+    }
+}
+
 /// What every plan must satisfy, whatever the program and the analysis.
 fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, plan: &Plan) {
     let settings = settings();
@@ -1137,7 +1470,8 @@ fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, pl
     for pair in plan.edits.windows(2) {
         assert!(key(pair[0].to) <= key(pair[1].from), "{pair:?}");
     }
-    for e in &plan.edits {
+    let for_air = |e: &&Edit| !matches!(e.replacement, Replacement::Slow { .. });
+    for e in plan.edits.iter().filter(for_air) {
         assert!(key(e.from) < key(e.to), "{e:?}");
         let covered: Vec<&Segment> = segments
             .iter()
@@ -1178,7 +1512,8 @@ fn assert_sound(program: &Program, segments: &[Segment], analysis: &Analysis, pl
 }
 
 fn plan_random_analyses(seeds: std::ops::Range<u64>, programs: usize) {
-    let (mut edits, mut tried) = (0, 0);
+    let (mut edits, mut tried, mut slows) = (0, 0, 0);
+    let plan_fn = plan;
     for seed in seeds {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         for _ in 0..programs {
@@ -1213,10 +1548,33 @@ fn plan_random_analyses(seeds: std::ops::Range<u64>, programs: usize) {
                 }
                 edits += plan.edits.len();
                 tried += 1;
+
+                // Slowing compares F with the time a part takes: real times here.
+                let mut timed = segments.clone();
+                for s in &mut timed {
+                    let m = &program.moves[s.move_id as usize];
+                    let minutes = machine.duration(&m.start, &m.end, m.path_mm(), m.feed);
+                    s.minutes = minutes * (s.t1 - s.t0);
+                }
+                let slow_down =
+                    SlowDown { max_load: [30.0, 99.0, 100.0][random.below(3)], min_feed: 50.0 };
+                let slowing = OptimizeSettings {
+                    lead_in: [0.0, 1.0, 7.0][random.below(3)],
+                    ..settings()
+                };
+                let slowed = OptimizeSettings { slow_down: Some(slow_down), ..slowing.clone() };
+                let plan_with = |settings: &OptimizeSettings| {
+                    plan_fn(&program, &timed, &analysis, &machine, &stock(), settings)
+                        .unwrap_or_else(|e| panic!("{e} for {text}"))
+                };
+                let (with, without) = (plan_with(&slowed), plan_with(&slowing));
+                assert_slow_sound(&program, &with, &without, &slow_down);
+                slows += with.edits.len() - without.edits.len();
             }
         }
     }
     assert!(edits > tried, "only {edits} edits in {tried} plans");
+    assert!(slows > tried, "only {slows} slow edits in {tried} plans");
 }
 
 #[test]

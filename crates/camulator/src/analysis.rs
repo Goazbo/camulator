@@ -159,7 +159,7 @@ pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<
     if cutting.is_empty() || bins == 0 {
         return Vec::new();
     }
-    let highest = cutting.iter().map(|&(load, _)| load).fold(0.0, f64::max);
+    let highest = highest_load(analysis, segments);
     // The last edge is exactly the highest load, whatever the division gives.
     let edge = |i: usize| if i == bins { highest } else { highest * i as f64 / bins as f64 };
     let mut histogram: Vec<Bin> =
@@ -169,6 +169,11 @@ pub fn histogram(analysis: &Analysis, segments: &[Segment], bins: usize) -> Vec<
         histogram[index.min(bins - 1)].minutes += segment.minutes;
     }
     histogram
+}
+
+/// Of the feed segments, 0 if none cuts.
+pub fn highest_load(analysis: &Analysis, segments: &[Segment]) -> f64 {
+    cutting_feeds(analysis, segments).map(|(load, _)| load).fold(0.0, f64::max)
 }
 
 /// Lines with load in the range, highest first.

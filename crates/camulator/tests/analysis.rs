@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use camulator::analysis::{
-    analyze, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
+    analyze, highest_load, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
     SegmentResult, Settings, Tally, Totals,
 };
 use camulator::geom::{LineId, SegmentId, Vec3};
@@ -499,6 +499,16 @@ fn histogram_of_equal_loads_has_them_all_in_the_last_bin() {
 fn histogram_with_0_bins_is_empty() {
     let (a, s) = four_loads();
     assert!(histogram(&a, &s, 0).is_empty());
+}
+
+#[test]
+fn the_highest_load_is_that_of_the_cutting_feeds_or_0() {
+    let (a, s) = four_loads();
+    assert_eq!(highest_load(&a, &s), 100.0);
+    let (a, s) = made(&[(0, Class::Cutting, 50.0, 1.0, true), (1, Class::Air, 0.0, 1.0, false)]);
+    assert_eq!(highest_load(&a, &s), 0.0);
+    let (a, s) = made(&[]);
+    assert_eq!(highest_load(&a, &s), 0.0);
 }
 
 #[test]

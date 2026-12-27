@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use camulator::analysis::{Analysis, Class, Settings};
+use camulator::analysis::{highest_load, Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::parse;
 use camulator::geom::Axes;
 use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
-use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement};
+use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement, SlowDown};
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
@@ -76,6 +76,7 @@ fn job(gcode: &str) -> Job {
             clearance: 2.0,
             plunge_gap: 1.0,
             plunge_feed: 300.0,
+            slow_down: None,
         },
     }
 }
@@ -192,6 +193,7 @@ fn unusual_job() -> Job {
             clearance: 3.5,
             plunge_gap: 0.75,
             plunge_feed: 123.0,
+            slow_down: Some(SlowDown { max_load: 1234.5, min_feed: 67.0 }),
         },
     }
 }
@@ -297,6 +299,42 @@ fn loading_broken_json_is_an_error_that_names_the_file() {
     }
 }
 
+/// A shallow slot that gets deeper on the way, after a long way through air.
+const DEEPER: &str =
+    "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-0.5\nG1 X8 F600\nG1 Z-3 F200\nG1 X23 F600\nG0 Z5\n";
+
+#[test]
+fn a_high_load_is_slowed_down_to_the_limit_and_the_part_is_the_same() {
+    let mut job = job(DEEPER);
+    let highest = {
+        let before = simulate(&job);
+        highest_load(&before.analysis, &before.segments)
+    };
+    let limit = 0.6 * highest;
+    job.optimize.slow_down = Some(SlowDown { max_load: limit, min_feed: 1.0 });
+    let (before, optimized) = optimize(&job);
+    assert_passed(&optimized);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
+    let slowed = |e: &camulator::optimize::Edit| matches!(e.replacement, Replacement::Slow { .. });
+    assert!(optimized.plan.edits.iter().any(slowed), "{:?}", optimized.plan);
+    assert!(line_fates(&before.program, &optimized.plan).contains(&LineFate::Slowed));
+    let after = &optimized.simulation;
+    let now = highest_load(&after.analysis, &after.segments);
+    // Splitting a move moves the ends of its segments, and with them which
+    // segment a voxel is counted for.
+    assert!(now <= 1.05 * limit, "{now} over {limit}, from {highest}");
+}
+
+#[test]
+fn a_job_saved_without_slow_down_loads_with_none() {
+    let dir = TempDir::new();
+    let path = dir.file("old.job");
+    let mut old = saved_json(&path);
+    old["optimize"].as_object_mut().unwrap().remove("slow_down").unwrap();
+    std::fs::write(&path, old.to_string()).unwrap();
+    assert_eq!(Job::load(&path).unwrap().optimize.slow_down, None);
+}
+
 /// A saved job as JSON, for a test to damage.
 fn saved_json(path: &Path) -> serde_json::Value {
     unusual_job().save(path).unwrap();
@@ -311,7 +349,7 @@ fn loading_a_job_with_an_unknown_field_is_an_error() {
 
     let places = [
         "", "/machine", "/stock", "/stock/shape/Cylinder", "/tools/0", "/tools/0/shape/V",
-        "/analysis", "/optimize",
+        "/analysis", "/optimize", "/optimize/slow_down",
     ];
     for place in places {
         let mut bad = good.clone();

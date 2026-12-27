@@ -382,7 +382,7 @@ fn job(gcode: &str) -> Value {
         "analysis": {"air_margin": 0.5, "workers": 2},
         "optimize": {
             "min_air_run": 5.0, "lead_in": 1.0, "clearance": 2.0,
-            "plunge_gap": 1.0, "plunge_feed": 300.0
+            "plunge_gap": 1.0, "plunge_feed": 300.0, "slow_down": null
         }
     })
 }
@@ -815,15 +815,100 @@ fn the_state_comes_first_and_follows_new_runs_and_jobs() {
     server.fetch("/api/result");
     server.get("/api/optimized").error(409);
 
-    // A new job, also an equal one, and every client hears of it.
+    // A new job, and every client hears of it.
     let (mut other, _) = server.events();
     server.set_job(&job(AIR));
     for client in [&mut events, &mut other] {
-        let state = client.expect("state");
-        assert_eq!((&state["simulated"], &state["optimized"]), (&json!(false), &json!(false)));
+        assert_eq!(client.expect("state"), idle(false, false));
     }
     server.get("/api/result").error(409);
     server.get("/api/optimized").error(409);
+}
+
+/// The results the state says are there, after putting `job`.
+#[track_caller]
+fn put_keeps(server: &Server, events: &mut Events, job: &Value, simulated: bool) {
+    server.set_job(job);
+    let state = json!({"running": null, "simulated": simulated, "optimized": false});
+    assert_eq!(events.expect("state"), state);
+    assert_eq!(server.get("/api/result").status, if simulated { 200 } else { 409 });
+    server.get("/api/optimized").error(409);
+    server.get("/api/result/mesh?which=after").error(409);
+}
+
+#[test]
+fn a_change_of_only_the_optimize_settings_keeps_the_simulation() {
+    let server = Server::new();
+    let mut events = server.optimize(&job(AIR));
+    let result = server.fetch("/api/result");
+
+    // An equal job.
+    put_keeps(&server, &mut events, &job(AIR), true);
+
+    let mut other = job(AIR);
+    other["optimize"]["lead_in"] = json!(2.0);
+    other["optimize"]["slow_down"] = json!({"max_load": 1000.0, "min_feed": 50.0});
+    server.start("optimize");
+    events.done("optimize");
+    put_keeps(&server, &mut events, &other, true);
+    assert_eq!(server.fetch("/api/job"), other);
+    assert_eq!(server.fetch("/api/result"), result);
+    // The kept simulation can be optimized.
+    server.start("optimize");
+    events.done("optimize");
+    server.fetch("/api/optimized");
+}
+
+#[test]
+fn any_other_change_of_the_job_discards_the_simulation() {
+    let server = Server::new();
+    let changes = [
+        ("/gcode", json!(SLOT)),
+        ("/stock/xy_zero/0", json!(1.0)),
+        ("/machine/notes", json!("others")),
+        ("/tools/1/name", json!("renamed")),
+        ("/start/2", json!(11.0)),
+        ("/voxel", json!(1.0)),
+        ("/granularity", json!(2.0)),
+        ("/analysis/workers", json!(1)),
+    ];
+    for (path, value) in changes {
+        let mut events = server.optimize(&job(AIR));
+        let mut changed = job(AIR);
+        *changed.pointer_mut(path).expect(path) = value;
+        // Also when the optimize settings change with it.
+        if path == "/voxel" {
+            changed["optimize"]["lead_in"] = json!(2.0);
+        }
+        put_keeps(&server, &mut events, &changed, false);
+    }
+}
+
+#[test]
+fn the_slow_down_settings_are_kept_and_a_wrong_one_is_refused() {
+    let server = Server::new();
+    let mut slow = job(SLOT);
+    slow["optimize"]["slow_down"] = json!({"max_load": 1234.5, "min_feed": 50.0});
+    server.set_job(&slow);
+    assert_eq!(server.fetch("/api/job"), slow);
+
+    for wrong in [
+        json!({"max_load": 1.0, "min_feed": 1.0, "max_feed": 1.0}),
+        json!({"max_load": 1.0}),
+        json!({"max_load": "high", "min_feed": 1.0}),
+        json!(1.0),
+    ] {
+        let mut bad = job(SLOT);
+        bad["optimize"]["slow_down"] = wrong;
+        server.put("/api/job", &bad).error(400);
+    }
+    assert_eq!(server.fetch("/api/job"), slow);
+
+    // It may be left out.
+    let mut without = job(SLOT);
+    without["optimize"].as_object_mut().unwrap().remove("slow_down");
+    server.set_job(&without);
+    assert_eq!(server.fetch("/api/job"), job(SLOT));
 }
 
 #[test]
@@ -1096,7 +1181,8 @@ fn optimize_removes_the_air_and_nothing_else() {
     assert_keys(
         report,
         &["passed", "surface_differences", "surface_voxels", "deep_differences",
-          "largest_cluster", "new_rapid_cuts", "minutes_before", "minutes_after"],
+          "largest_cluster", "new_rapid_cuts", "minutes_before", "minutes_after",
+          "highest_load_before", "highest_load_after"],
     );
     assert_eq!(report["passed"], true);
     assert_eq!(report["surface_differences"], 0);
@@ -1106,6 +1192,9 @@ fn optimize_removes_the_air_and_nothing_else() {
     assert!(report["surface_voxels"].as_u64().unwrap() > 0);
     close(&report["minutes_before"], 103.0 / 1200.0);
     close(&report["minutes_after"], 92.0 / 1200.0);
+    // No cut changes, only air.
+    close(&report["highest_load_before"], 2400.0);
+    close(&report["highest_load_after"], 2400.0);
 
     let file = server.get("/api/optimized/gcode");
     assert_eq!(file.status, 200);

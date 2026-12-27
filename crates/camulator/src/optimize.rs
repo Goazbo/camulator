@@ -6,10 +6,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{plane_axes, Motion, Move, Program};
-use crate::geom::{zero_or_more, Axes, Error, LineId, MoveId, Result};
+use crate::geom::{positive, zero_or_more, Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::segment::Segment;
 use crate::stock::Stock;
+
+mod slow;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +23,19 @@ pub struct OptimizeSettings {
     /// Gap where the rapid down ends and the plunge feed starts.
     pub plunge_gap: f64,
     pub plunge_feed: f64,
+    /// None leaves every feed as it is.
+    #[serde(default)]
+    pub slow_down: Option<SlowDown>,
+}
+
+/// Feed moves with a higher load get a lower F.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlowDown {
+    /// mm3/min
+    pub max_load: f64,
+    /// No F is lowered below this.
+    pub min_feed: f64,
 }
 
 /// A position inside the program: move and t in 0..1.
@@ -37,6 +52,8 @@ pub enum Replacement {
     Rapid,
     /// Retract to clear_z, travel, go down.
     Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64 },
+    /// The same path at this F. Within one feed move.
+    Slow { feed: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +87,8 @@ pub enum LineFate {
     Split,
     MadeRapid,
     Deleted,
+    /// At least a part of it got a lower F.
+    Slowed,
 }
 
 pub fn plan(
@@ -106,6 +125,14 @@ pub fn plan(
         edits.extend(planner.edits(at, planner.lead_in(at, end))?);
         at = end;
     }
+    if let Some(slow_down) = &settings.slow_down {
+        let slowed = slow::edits(&planner, analysis, &edits, slow_down)?;
+        edits.extend(slowed);
+        // Neither list overlaps itself or the other.
+        edits.sort_by(|a, b| {
+            (a.from.move_id.cmp(&b.from.move_id)).then(a.from.t.total_cmp(&b.from.t))
+        });
+    }
     Ok(Plan { edits })
 }
 
@@ -120,27 +147,31 @@ pub(crate) fn check_mm(program: &Program) -> Result<()> {
 /// One entry per program line.
 pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate> {
     // For each line with an edit: how much of its move is covered, and whether
-    // any of that is relinked.
-    let mut covered = vec![(0.0, false); program.lines.len()];
+    // any of that is relinked or slowed.
+    let mut covered = vec![(0.0, false, false); program.lines.len()];
     for edit in &plan.edits {
         let relink = matches!(edit.replacement, Replacement::Relink { .. });
+        let slow = matches!(edit.replacement, Replacement::Slow { .. });
         for id in edit.from.move_id..=edit.to.move_id {
             let Some(m) = program.moves.get(id as usize) else {
                 break;
             };
             let from = if id == edit.from.move_id { edit.from.t } else { 0.0 };
             let to = if id == edit.to.move_id { edit.to.t } else { 1.0 };
-            if let Some((length, relinked)) = covered.get_mut(m.line as usize) {
+            if let Some((length, relinked, slowed)) = covered.get_mut(m.line as usize) {
                 *length += (to - from).max(0.0);
                 *relinked |= relink;
+                *slowed |= slow;
             }
         }
     }
     covered
         .into_iter()
-        .map(|(length, relinked)| {
+        .map(|(length, relinked, slowed)| {
             if length <= 0.0 {
                 LineFate::Kept
+            } else if slowed {
+                LineFate::Slowed
             } else if length < 1.0 - SAME {
                 LineFate::Split
             } else if relinked {
@@ -338,6 +369,10 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
     if settings.plunge_feed == 0.0 {
         return Err(Error::new("the plunge feed must be more than zero"));
     }
+    if let Some(slow_down) = &settings.slow_down {
+        positive("the load limit", slow_down.max_load)?;
+        positive("the lowest feed", slow_down.min_feed)?;
+    }
     Ok(())
 }
 
@@ -355,6 +390,13 @@ fn blocked_before(program: &Program) -> Vec<usize> {
         .collect()
 }
 
+fn editable(program: &Program, line: LineId) -> bool {
+    program
+        .lines
+        .get(line as usize)
+        .is_some_and(|line| !line.content.is_blocking())
+}
+
 /// Which segments are air, or a G0 that cuts nothing, on a line that may be
 /// edited.
 fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec<bool> {
@@ -366,19 +408,13 @@ fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec
         .filter(|(s, result)| s.rapid && (result.class != Class::Air || rapid_cuts.contains(&s.id)))
         .map(|(s, _)| s.move_id)
         .collect();
-    let editable = |line: LineId| {
-        program
-            .lines
-            .get(line as usize)
-            .is_some_and(|line| !line.content.is_blocking())
-    };
     segments
         .iter()
         .zip(&analysis.results)
         .map(|(segment, result)| {
             result.class == Class::Air
                 && !cutting_rapids.contains(&segment.move_id)
-                && editable(segment.line)
+                && editable(program, segment.line)
         })
         .collect()
 }

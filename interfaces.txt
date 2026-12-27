@@ -21,7 +21,9 @@ errors, to catch typing mistakes.
              "voxel": mm, "granularity": mm,
              "analysis": {"air_margin": mm, "workers": count},
              "optimize": {"min_air_run","lead_in","clearance","plunge_gap",
-                          "plunge_feed": mm/min}}
+                          "plunge_feed": mm/min,
+                          "slow_down": null
+                                     | {"max_load": mm3/min, "min_feed"}}}
 
     Stock frame: X along the length from 0. For both shapes Y0 Z0 is the
     center of the cross-section, and the cylinder's axis is along X.
@@ -30,7 +32,9 @@ errors, to catch typing mistakes.
     coordinates. granularity: the longest piece of a move that is judged as
     one. tools is a copy, so later changes of the library do not reach the job.
     clearance is above the stock. plunge_gap: how far above the end of the way
-    down G0 ends and plunge_feed begins.
+    down G0 ends and plunge_feed begins. slow_down lowers the F of feed moves with
+    a load above max_load, but not below min_feed (mm/min, or degrees/min when
+    only A moves). It may be left out: null.
 
   Tool      {"id","name","shape": {"Flat": {"diameter"}}
                         | {"Ball": {"diameter"}}
@@ -96,7 +100,8 @@ Job
   GET  /api/job              200 Job
   PUT  /api/job        Job   204. Only the form is checked here; bad values
                              fail the run or the estimate. An accepted PUT,
-                             also of an equal job, discards all results. 409
+                             discards the optimized result, and the
+                             simulation unless only "optimize" differs. 409
                              while a run is going. A refused PUT changes
                              nothing.
   GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T]}
@@ -203,8 +208,9 @@ Optimized result: 409 while there is none.
       200 {"report": {"passed": bool, "surface_differences", "surface_voxels",
                       "deep_differences", "largest_cluster",
                       "new_rapid_cuts": [line of the new program],
-                      "minutes_before", "minutes_after"},
-           "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted"]}
+                      "minutes_before", "minutes_after",
+                      "highest_load_before", "highest_load_after"},
+           "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted" | "Slowed"]}
       fates: one per original line.
   GET /api/optimized/gcode?override=true|false
       200 text/plain; charset=utf-8, the file byte for byte, with
@@ -243,6 +249,8 @@ analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
            "FROM to TO mm3/min: MINUTES min", none without cutting.
 optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.
+           With slow_down also "slow edits: N", and "highest load before X
+           mm3/min", "highest load after X mm3/min", one decimal.
            A reminder that chuck and clamps are not checked. Original G0 moves
            that cut are warnings.
 

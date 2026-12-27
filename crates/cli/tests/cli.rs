@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use camulator::analysis::Settings;
 use camulator::job::Job;
 use camulator::machine::{Dialect, Machine};
-use camulator::optimize::OptimizeSettings;
+use camulator::optimize::{OptimizeSettings, SlowDown};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
 use common::TempDir;
@@ -87,6 +87,7 @@ fn job(gcode: &str) -> Job {
             clearance: 2.0,
             plunge_gap: 1.0,
             plunge_feed: 60.0,
+            slow_down: None,
         },
     }
 }
@@ -470,6 +471,7 @@ fn optimize_writes_the_output_and_says_what_changed() {
     // 11 mm at 120 instead of 60.
     run.assert_minutes("after", before - 11.0 / 120.0);
     assert_eq!(run.edits("rapid"), 1.0);
+    assert!(!run.stdout.contains("mm3") && !run.stdout.contains("slow"), "{}", run.stdout);
     run.assert_reminds_of_clamps();
     assert_eq!(run.stderr, "");
     assert_eq!(dir.names(), ["a.job", "out.nc"]);
@@ -481,6 +483,40 @@ fn optimize_writes_the_output_and_says_what_changed() {
     check.assert_minutes("total", before - 11.0 / 120.0);
     // The 1 mm of lead-in that is left is contact or air.
     check.assert_minutes("cutting", 21.0 / 60.0);
+}
+
+#[test]
+fn optimize_slows_high_loads_and_reports_them() {
+    let dir = TempDir::new();
+    let mut slowing = job(SLOT);
+    slowing.optimize.slow_down = Some(SlowDown { max_load: 150.0, min_feed: 1.0 });
+    dir.job("a.job", &slowing);
+    let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
+    // The slot is 4 wide and 1 deep at F60: about 240 mm3/min.
+    let before = run.value("before", "mm3/min");
+    let after = run.value("after", "mm3/min");
+    assert!(before > 200.0 && before < 300.0, "{}", run.stdout);
+    assert!(after <= 160.0, "{}", run.stdout);
+    assert!(run.value("after", "min") > run.value("before", "min"), "{}", run.stdout);
+    assert!(run.edits("slow") >= 1.0);
+    assert_eq!(run.edits("rapid"), 0.0);
+    assert_eq!(run.edits("relink"), 0.0);
+    run.assert_reminds_of_clamps();
+    assert_eq!(run.stderr, "");
+    assert_ne!(dir.read("out.nc"), SLOT.as_bytes());
+}
+
+#[test]
+fn a_load_limit_above_every_load_is_nothing_to_improve() {
+    let dir = TempDir::new();
+    let mut slowing = job(SLOT);
+    slowing.optimize.slow_down = Some(SlowDown { max_load: 1000.0, min_feed: 1.0 });
+    dir.job("a.job", &slowing);
+    let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
+    assert!(run.stdout.to_lowercase().contains("nothing"), "{}", run.stdout);
+    assert_eq!(run.edits("slow"), 0.0);
+    assert_eq!(run.value("before", "mm3/min"), run.value("after", "mm3/min"));
+    assert_eq!(dir.read("out.nc"), SLOT.as_bytes());
 }
 
 #[test]

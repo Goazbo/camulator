@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use camulator::analysis::{histogram, rapid_cut_lines, totals};
+use camulator::analysis::{highest_load, histogram, rapid_cut_lines, totals};
 use camulator::geom::LineId;
 use camulator::job::{save_gcode, Job, Optimized, Simulation};
 use camulator::optimize::Replacement;
@@ -119,7 +119,12 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
                 let _ = writeln!(err, "warning: G0 cuts material in lines {}", list(&lines));
             }
             let optimized = with_progress("optimizing", |p| job.optimize(&before, p))?;
-            finish(&optimized, &path, override_check, out, err)?;
+            // Loads are reported only when they are to be slowed down.
+            let load_before = job
+                .optimize
+                .slow_down
+                .map(|_| highest_load(&before.analysis, &before.segments));
+            finish(&optimized, load_before, &path, override_check, out, err)?;
         }
         Command::Serve { address } => {
             let config = ServerConfig { address, data_dir: camulator_server::data_dir()? };
@@ -191,6 +196,7 @@ fn report_analysis(simulation: &Simulation, bins: bool, out: &mut dyn Write) -> 
 /// What follows Job::optimize: decide, write, report.
 fn finish(
     optimized: &Optimized,
+    load_before: Option<f64>,
     path: &Path,
     override_check: bool,
     out: &mut dyn Write,
@@ -208,12 +214,21 @@ fn finish(
     writeln!(out, "before {:.2} min", report.minutes_before)?;
     writeln!(out, "after {:.2} min", report.minutes_after)?;
     let edits = &optimized.plan.edits;
+    let count = |wanted: fn(&Replacement) -> bool| {
+        edits.iter().filter(|e| wanted(&e.replacement)).count()
+    };
     if edits.is_empty() {
         writeln!(out, "nothing to improve: the output is the input, unchanged")?;
     } else {
-        let rapid = edits.iter().filter(|e| e.replacement == Replacement::Rapid).count();
-        writeln!(out, "rapid edits: {rapid}")?;
-        writeln!(out, "relink edits: {}", edits.len() - rapid)?;
+        writeln!(out, "rapid edits: {}", count(|r| matches!(r, Replacement::Rapid)))?;
+        writeln!(out, "relink edits: {}", count(|r| matches!(r, Replacement::Relink { .. })))?;
+    }
+    if let Some(load_before) = load_before {
+        let after = &optimized.simulation;
+        writeln!(out, "slow edits: {}", count(|r| matches!(r, Replacement::Slow { .. })))?;
+        writeln!(out, "highest load before {load_before:.1} mm3/min")?;
+        let load_after = highest_load(&after.analysis, &after.segments);
+        writeln!(out, "highest load after {load_after:.1} mm3/min")?;
     }
     writeln!(out, "Chuck and clamps are not checked.")?;
     Ok(())
@@ -311,12 +326,12 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         let (mut out, mut err) = (Vec::new(), Vec::new());
 
-        let error = finish(&failed(), &path, false, &mut out, &mut err).unwrap_err().to_string();
+        let error = finish(&failed(), None, &path, false, &mut out, &mut err).unwrap_err().to_string();
         assert!(error.contains("failed verification"), "{error}");
         assert!(error.contains("lines 3 of the output"), "{error}");
         assert!(!path.exists() && out.is_empty() && err.is_empty());
 
-        finish(&failed(), &path, true, &mut out, &mut err).unwrap();
+        finish(&failed(), None, &path, true, &mut out, &mut err).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"G0 X1\n");
         std::fs::remove_file(&path).unwrap();
         assert_eq!(String::from_utf8(err).unwrap(), format!("warning: {error}\n"));

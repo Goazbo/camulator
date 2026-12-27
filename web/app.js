@@ -17,7 +17,8 @@ let optimized = false;
 let saving = false;
 
 const results = createResults({ message: showMessage });
-const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode), message: showMessage, update: buttons, goto: (line) => results.select(line, true) });
+const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true),
+  slowDown: results.setSlowDown, highestLoad: results.highestLoad });
 
 /// Text in which equal jobs are equal, whatever the order of their keys.
 const canonical = (value) => JSON.stringify(value, (key, v) =>
@@ -100,10 +101,10 @@ async function reload() {
 function buttons() {
   const idle = connected && !running;
   $("#simulate").disabled = !(idle && setup.ready());
-  $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready());
+  $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready() && setup.slowReady());
   $("#cancel").disabled = !(connected && running);
   $("#save").disabled = !(idle && optimized && !dirty && !saving);
-  $("#lock").disabled = !connected || Boolean(running);
+  $("#lock").disabled = $("#slow").disabled = !connected || Boolean(running);
   $("#progress").hidden = !running;
   $("#status").textContent = !connected ? "Disconnected, trying again"
     : running === "simulate" ? "Simulating" : running === "optimize" ? "Optimizing"

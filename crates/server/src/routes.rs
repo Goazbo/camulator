@@ -137,14 +137,20 @@ fn get_job(server: &Server) -> Answer {
 }
 
 fn put_job(server: &Server, body: &[u8]) -> Answer {
-    let job: Job = serde_json::from_slice(body)
+    let mut job: Job = serde_json::from_slice(body)
         .map_err(|e| Failure::new(400, format!("not a job: {e}")))?;
     let mut state = server.state();
     if state.running.is_some() {
         return Err(Failure::new(409, "the job cannot be changed during a run"));
     }
+    // A simulation can take hours and does not depend on the optimize settings:
+    // it stays unless something else differs.
+    let optimize = std::mem::replace(&mut job.optimize, state.job.optimize.clone());
+    let simulated_job = job == *state.job;
+    job.optimize = optimize;
     let old_job = std::mem::replace(&mut state.job, Arc::new(job));
-    let old_results = (state.simulation.take(), state.optimized.take());
+    let old_simulation = if simulated_job { None } else { state.simulation.take() };
+    let old_results = (old_simulation, state.optimized.take());
     let snapshot = state.snapshot();
     state.broadcast(snapshot);
     drop(state);

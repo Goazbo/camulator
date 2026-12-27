@@ -268,8 +268,9 @@ subtracts it again when it writes coordinates. A G92 line is a barrier.
 G28, G30 and G53 moves are kept. The position is unknown after them until each
 axis is given again in absolute coordinates. A cutting move from an unknown
 position is an error. A G0 from an unknown position is a barrier, not a move.
-Axes that no move in the program mentions keep their start value and never
-become unknown. G28/G30/G53 with axis words affect those axes; without, all.
+These moves are taken to be safe and to cut
+nothing. Axes that no move in the program mentions keep their start value and
+never become unknown. G28/G30/G53 with axis words affect those axes; without, all.
 [ASSUMED]
 
 Details [ASSUMED]:
@@ -407,7 +408,40 @@ Lines that are only partly in the run are split. The cutting part is kept.
 
 Settings that are negative, not finite, or a plunge feed of 0 are errors.
 
-6.3 Writing it
+6.3 Slowing down for load
+
+Off unless the user sets a load limit and a lowest feed. It lowers the F of feed
+moves whose load is above the limit, just enough to bring them to it. It makes
+nothing faster, and it changes no path, so the finished part is the same.
+
+  - Only segments outside the edits of 6.2 are looked at, on lines that may be
+    edited, in moves that change only certain axes (as for G0 in place).
+  - The wanted speed of a segment is limit / load, at most 1, as a share of its
+    speed now.
+  - The tool must have slowed down when it gets there: the speed of a feed
+    segment is the lowest that it, or any segment that starts within the lead-in
+    length after its end, wants. Rapids and barriers end this look ahead. This
+    also joins heavy places that are close together.
+  - Speeds are rounded down to a power of 0.9, so that the load stays below the
+    limit, at most 10% of the speed is lost by it, and noise in the load does not
+    give every segment its own F.
+  - Neighboring segments of one move with the same speed become one edit. Its F is
+    what makes it take the sum of its segments' times divided by the speed, by
+    the feed distance of section 4. So a move that an axis limit already slows
+    gets an F that really slows it further. Where turning A comes closer to
+    the axis, that F can be above the one of the line and still be slower.
+  - F is not lowered below the lowest feed. An edit that would not make its part
+    slower is left out.
+
+A load can stay above the limit: at the lowest feed, on a line that also has
+another command, or where a position is not certain. The report gives the
+highest load before and after. One limit counts for all tools.
+
+A line with any such edit is Slowed for the view.
+
+Settings that are not finite, or not more than zero, are errors.
+
+6.4 Writing it
 
   - Lines outside every edit are written exactly as they were.
   - Inside an edit, move lines are replaced. Passive and mode-only lines stay,
@@ -449,6 +483,8 @@ Settings that are negative, not finite, or a plunge feed of 0 are errors.
   - Rapid is an error over several moves or along an arc, and on a machine
     whose G0 is not straight also if more than one axis changes in the edited
     part. Edits that touch without overlapping are fine.
+  - Slow is an error over several moves, on a G0, or with an F that is not more
+    than zero.
   - New lines have the line ending of the line they replace, no line number,
     ASCII only, and no longer than the machine's max_line_length. If that is
     impossible it is an error.

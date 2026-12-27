@@ -1,5 +1,5 @@
 //! Tests for the emit module, written from clarified_architecture.txt section
-//! 6.3. Plans are made by hand.
+//! 6.4. Plans are made by hand.
 //!
 //! The main check, `check`, is semantic: the output is parsed again and its
 //! moves and controller states are compared with what the original program and
@@ -16,7 +16,7 @@ use camulator::emit::emit;
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
 use camulator::geom::{Axes, Pose};
 use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
-use camulator::optimize::{plan, Edit, OptimizeSettings, Plan, Replacement};
+use camulator::optimize::{plan, Edit, OptimizeSettings, Plan, Replacement, SlowDown};
 use camulator::segment::{Path as Cut, Segment};
 use camulator::stock::{Stock, StockShape};
 use common::{edit, machine, seeded, surface_stock, table, Random, UP, ZERO};
@@ -186,6 +186,14 @@ fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
             };
             match e.replacement {
                 Replacement::Rapid => step(Motion::Rapid, start, end, None),
+                // The same path, at its own F.
+                Replacement::Slow { feed } => {
+                    want.push(Want {
+                        feed: Some(feed),
+                        or_feed: Some(feed),
+                        ..Want::piece(m, a, b)
+                    });
+                }
                 Replacement::Relink {
                     clear_z,
                     plunge_from_z,
@@ -1417,6 +1425,94 @@ fn a_speed_within_1_percent_is_left_alone() {
     assert_eq!(out.matches('F').count(), 1, "{out}");
 }
 
+// ---------------------------------------------------------------- slowing down
+
+fn slow(from: (u32, f64), to: (u32, f64), feed: f64) -> Edit {
+    edit(from, to, Replacement::Slow { feed })
+}
+
+#[test]
+fn a_slowed_part_keeps_the_path_and_the_feed_comes_back_after_it() {
+    let cases = [
+        (
+            "the middle of a line",
+            "G1 X10 F600\n",
+            slow((0, 0.4), (0, 0.6), 300.0),
+            "G1 X4 F600\nG1 X6 F300\nG1 X10 F600\n",
+        ),
+        (
+            "the start, and later lines",
+            "G1 X10 F600\nG1 X20\n",
+            slow((0, 0.0), (0, 0.5), 300.0),
+            "G1 X5 F300\nG1 X10 F600\nG1 X20\n",
+        ),
+        (
+            "a whole move, then F for the next",
+            "G1 X10 F600\nG1 X20\n",
+            slow((0, 0.0), (0, 1.0), 300.0),
+            "G1 X10 F300\nF600\nG1 X20\n",
+        ),
+    ];
+    assert_exact_output(&cases);
+}
+
+#[test]
+fn slow_edits_of_lines_arcs_turns_g91_and_g92_mean_the_same_path() {
+    let texts = [
+        "G1 X10 F600\nG1 X20 Y5\nX30\n",
+        "G91\nG1 X10 F600\nX10 Y5\nX10\nG90\nX0\n",
+        "G92 X5 Y1\nG1 X10 F600\nX20 Y5\nX30\n",
+        "F600\nG3 X10 I5\nX20 I5\nG1 X30\n",
+        "G91\nF600\nG2 X10 I5\nX10 I5\nG1 X10\n",
+        "G0 Z10\nG1 X10 A360 F600\nX20 A720\nX30\n",
+        "G0 Z10\nG1 X10 Z20 A360 F600\nX20 Z10\nX30\n",
+    ];
+    for text in texts {
+        let program = program(text);
+        let first = program.moves.iter().position(|m| m.motion != Motion::Rapid).unwrap() as u32;
+        for (a, b) in [(0.0, 1.0), (0.0, 0.5), (0.25, 0.75), (0.5, 1.0)] {
+            // One part, two parts of one move, and parts of following moves.
+            check(text, &[slow((first, a), (first, b), 200.0)]);
+            check(
+                text,
+                &[slow((first, 0.0), (first, 0.25), 200.0), slow((first, 0.5), (first, b.max(0.75)), 100.0)],
+            );
+            check(text, &[slow((first, a), (first, b), 200.0), slow((first + 1, a), (first + 1, b), 100.0)]);
+        }
+    }
+}
+
+#[test]
+fn slow_edits_beside_a_relink_and_a_rapid() {
+    let text = "G0 Z0\nG1 X10 F600\nG1 X20\nG1 X30\n";
+    check(text, &[slow((1, 0.0), (1, 0.5), 100.0), relink(text, (1, 0.5), (2, 0.5)), slow((2, 0.5), (2, 1.0), 100.0)]);
+    check(text, &[relink(text, (1, 0.0), (1, 1.0)), slow((2, 0.0), (2, 1.0), 100.0)]);
+    check(text, &[slow((1, 0.0), (1, 1.0), 100.0), relink(text, (2, 0.0), (3, 1.0))]);
+    check(text, &[slow((1, 0.0), (1, 0.5), 100.0), rapid((1, 0.5), (1, 1.0))]);
+    check(text, &[rapid((1, 0.0), (1, 0.5)), slow((1, 0.5), (1, 1.0), 100.0)]);
+}
+
+#[test]
+fn slow_edits_where_g0_has_its_own_feed() {
+    let mut smoothie = machine();
+    smoothie.dialect.rapid_has_own_feed = true;
+    for text in ["G1 X10 F600\nG0 X20 F3000\nG1 X30\n", "G1 X10 F600\nG0 Z5\nX20\n"] {
+        check_on(text, &[slow((0, 0.0), (0, 0.5), 100.0)], &smoothie);
+        check_on(text, &[slow((0, 0.0), (0, 1.0), 100.0)], &smoothie);
+    }
+    check_on("G1 X10 F600\nG1 X20\n", &[slow((0, 0.5), (0, 1.0), 100.0)], &limited(Some(12)));
+}
+
+#[test]
+fn a_slow_edit_of_more_than_one_move_of_a_g0_or_without_a_feed_is_an_error() {
+    assert_refused(THREE, vec![slow((0, 0.5), (1, 0.5), 100.0)]);
+    assert_refused("G0 X10\n", vec![slow((0, 0.0), (0, 1.0), 100.0)]);
+    for feed in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_refused(THREE, vec![slow((0, 0.0), (0, 1.0), feed)]);
+    }
+    assert_refused("G1 X10 F600 M5\n", vec![slow((0, 0.0), (0, 1.0), 100.0)]);
+}
+
 // ---------------------------------------------------------------- bad plans
 
 const THREE: &str = "G1 X10 F600\nG1 X20\nG1 X30\n";
@@ -1746,7 +1842,10 @@ fn random_plan(random: &mut Random, program: &Program, machine: &Machine) -> Vec
         let from = (first.id, from);
         let straight = i == j && first.motion == Motion::Linear;
         let one_axis = (0..4).filter(|&k| (end[k] - start[k]).abs() > 1e-9).count() <= 1;
-        if straight && (machine.rapid_is_straight || one_axis) && random.chance(2) {
+        if i == j && first.motion != Motion::Rapid && random.chance(2) {
+            let feed = random.pick(&[20.0, 250.0, 3000.0]);
+            edits.push(edit(from, (last.id, to), Replacement::Slow { feed }));
+        } else if straight && (machine.rapid_is_straight || one_axis) && random.chance(2) {
             edits.push(rapid(from, (last.id, to)));
         } else {
             let clear = 50.0_f64.max(start[2]).max(end[2]);
@@ -1913,7 +2012,11 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
             results.push(SegmentResult {
                 class,
                 volume: 0.0,
-                load: 0.0,
+                load: if class == Class::Cutting && !rapid {
+                    random.pick(&[50.0, 110.0, 150.0, 900.0])
+                } else {
+                    0.0
+                },
             });
         }
     }
@@ -1936,6 +2039,7 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
         clearance: 5.0,
         plunge_gap: 1.0,
         plunge_feed: 200.0,
+        slow_down: random.pick(&[None, Some(SlowDown { max_load: 100.0, min_feed: 30.0 })]),
     };
     plan(program, &segments, &analysis, machine, &stock, &settings)
         .unwrap_or_else(|e| panic!("{e}"))

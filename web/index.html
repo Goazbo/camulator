@@ -111,8 +111,15 @@
     <div id="summary"></div>
     <div id="histogramBox" hidden>
       <h2>Load, by time</h2>
-      <div id="histogram"></div>
-      <div class="axis"><span>0</span><span></span></div>
+      <div id="plot"><div id="histogram"></div><i id="limitLine" hidden></i></div>
+      <fieldset id="slow">
+        <input id="slowRange" type="range" min="0" aria-label="Load limit on the histogram (mm³/min)" hidden>
+        <div class="axis"><span>0</span><span id="highest"></span></div>
+        <label><input id="slowOn" type="checkbox"> Slow down cuts with a load above</label>
+        <label class="setting">Load limit (mm³/min) <input id="slowLimit" type="number" step="any" disabled></label>
+        <label class="setting">Lowest feed (mm/min) <input id="slowFeed" type="number" step="any" disabled></label>
+        <p id="slowExpect" class="note" hidden></p>
+      </fieldset>
       <div id="histLines"></div>
     </div>
   </div>

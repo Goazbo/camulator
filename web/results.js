@@ -4,7 +4,7 @@ import { $, el, request, getJson, fixed } from "./api.js";
 import { createView } from "./view.js";
 
 const ROW = 18; // px, as in style.css
-const MARKS = { Split: "split", MadeRapid: "rapid", Deleted: "del" };
+const MARKS = { Split: "split", MadeRapid: "rapid", Deleted: "del", Slowed: "slow" };
 const LISTED = 300; // buttons in a list of lines
 const RAMP = [[60, 90, 200], [40, 170, 160], [235, 200, 50], [210, 50, 40]];
 const WOOD = [185, 165, 135];
@@ -21,6 +21,8 @@ export function createResults(app) {
   let last = [];
   let maxLoad = 0;
   let report = null;
+  let bins = [];        // of the histogram shown
+  let slowDown = null;  // of the job: {max_load, min_feed} or null
   let after = false;
   let lastOwner = 0;  // of the mesh shown, for the optimized stock
   let dragging = false;
@@ -193,12 +195,14 @@ export function createResults(app) {
     choose((selected ?? 0) + step);
   };
 
-  function setGcode(text) {
+  /// `opened`: a file that the user just opened, to which no result belongs. A
+  /// job from the server keeps the fates, which may have been loaded before it.
+  function setGcode(text, opened = false) {
     lines = text.replace(/^\ufeff/, "").split(/\r?\n/);
     if (lines.length > 1 && lines.at(-1) === "") lines.pop();
     selected = null;
     marked = new Set();
-    fates = [];
+    if (opened) fates = [];
     list.scrollTop = 0;
     $("#pickInfo").textContent = "";
     drawLines();
@@ -227,12 +231,13 @@ export function createResults(app) {
     $("#summary").replaceChildren(...parts);
   }
 
-  function drawHistogram(bins) {
+  function drawHistogram(newBins) {
+    bins = newBins;
     $("#histogramBox").hidden = !bins.length;
     $("#histLines").replaceChildren();
     const most = Math.max(...bins.map((b) => b.minutes));
     maxLoad = bins.at(-1)?.to ?? 0;
-    $("#histogramBox .axis").lastElementChild.textContent = `${fixed(maxLoad, 0)} mm³/min`;
+    $("#highest").textContent = `${fixed(maxLoad, 0)} mm³/min`;
     $("#legend span").textContent = fixed(maxLoad, 0);
     const bars = bins.map((bin) => {
       const text = `Load ${fixed(bin.from, 0)} to ${fixed(bin.to, 0)} mm³/min: ${fixed(bin.minutes, 3)} min`;
@@ -243,6 +248,45 @@ export function createResults(app) {
       return bar;
     });
     $("#histogram").replaceChildren(...bars);
+    drawLimit();
+  }
+
+  /// The load limit on the histogram, and what it will cost. A bin counts as
+  /// above it when its middle is.
+  function drawLimit() {
+    const limit = slowDown?.max_load;
+    const range = $("#slowRange");
+    const line = $("#limitLine");
+    range.hidden = $("#slowExpect").hidden = !slowDown;
+    line.hidden = !slowDown || !(limit <= maxLoad);
+    line.style.left = `${(100 * limit) / maxLoad}%`;
+    let above = 0;
+    let longer = 0;
+    bins.forEach((bin, i) => {
+      const middle = (bin.from + bin.to) / 2;
+      const over = middle > limit;
+      $("#histogram").children[i].classList.toggle("over", over);
+      if (over) {
+        above += bin.minutes;
+        longer += bin.minutes * (middle / limit - 1);
+      }
+    });
+    if (!slowDown) return;
+    // About 100 to 1000 steps, of a round size.
+    range.step = 10 ** Math.floor(Math.log10(maxLoad / 100 || 1));
+    range.max = maxLoad;
+    range.value = limit;
+    const expect = above
+      ? `About ${fixed(above)} min of cutting is above the limit, and will take about ${fixed(longer)} min longer.`
+      : "No cutting is above the limit.";
+    $("#slowExpect").textContent = `${expect} One limit counts for all tools.`;
+  }
+
+  /// The setting of the job, which setup.js edits.
+  function setSlowDown(value) {
+    slowDown = value;
+    drawLimit();
+    drawReport();
   }
 
   async function chooseBin(bar, bin, text) {
@@ -267,10 +311,15 @@ export function createResults(app) {
     if (!report) return $("#report").replaceChildren();
     const same = fates.every((fate) => fate === "Kept");
     const saved = report.minutes_before - report.minutes_after;
+    // Slowing down can make the program longer. Less than shows is no change.
+    const change = saved < -0.005 ? ["Longer by", `${fixed(-saved)} min`] : ["Saved", `${fixed(Math.max(saved, 0))} min`];
+    const loads = !slowDown ? [] : [
+      ["Highest load before", `${fixed(report.highest_load_before, 0)} mm³/min`],
+      ["Highest load after", `${fixed(report.highest_load_after, 0)} mm³/min`]];
     const parts = [
       el("h2", {}, "Optimization"),
       el("p", { className: report.passed ? "good" : "bad" }, report.passed ? "Verification passed." : "Verification FAILED. Do not run this file without checking it."),
-      table([["Before", `${fixed(report.minutes_before)} min`], ["After", `${fixed(report.minutes_after)} min`], ["Saved", `${fixed(saved)} min`]]),
+      table([["Before", `${fixed(report.minutes_before)} min`], ["After", `${fixed(report.minutes_after)} min`], change, ...loads]),
     ];
     if (same) parts.push(el("p", {}, "There is nothing to improve: the file is unchanged."));
     if (!report.passed) {
@@ -378,5 +427,5 @@ export function createResults(app) {
   $("#colorLoad").onchange = colors;
   $("#fit").onclick = () => view?.fit();
 
-  return { show, setGcode, select, passed: () => report?.passed === true };
+  return { show, setGcode, select, setSlowDown, highestLoad: () => maxLoad, passed: () => report?.passed === true };
 }

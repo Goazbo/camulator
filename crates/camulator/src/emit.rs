@@ -174,6 +174,9 @@ impl<'a> Writer<'a> {
                     self.stated_written = Some(first.id);
                 }
             }
+            Replacement::Slow { feed } => {
+                self.part(first, edit.from.t, edit.to.t, Some(feed))?;
+            }
             Replacement::Relink {
                 clear_z,
                 plunge_from_z,
@@ -212,6 +215,11 @@ impl<'a> Writer<'a> {
 
     /// Writes the part of a move from a to b that is kept.
     fn piece(&mut self, m: &Move, a: f64, b: f64) -> Result<()> {
+        self.part(m, a, b, self.piece_feed(m, a, b))
+    }
+
+    /// Writes the part of a move from a to b along its own path.
+    fn part(&mut self, m: &Move, a: f64, b: f64, feed: Option<f64>) -> Result<()> {
         self.set_source(m.line);
         let (from, to) = (m.at(a), m.at(b));
         let mut motion = m.motion;
@@ -223,7 +231,7 @@ impl<'a> Writer<'a> {
             from,
             to,
             stated: self.stated_of(m),
-            feed: self.piece_feed(m, a, b),
+            feed,
         };
         if self.motion_line(line)? {
             self.stated_written = Some(m.id);
