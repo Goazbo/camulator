@@ -108,7 +108,9 @@ pub(super) fn a_number(text: &str) -> Option<Range<usize>> {
 
 /// Smoothieware cuts a line up into commands at its G, M and T words. A word
 /// that its command has no use for is dropped in silence, as are lower case
-/// words and what follows a comment. Fails if that happens on this line.
+/// words and what follows a comment. It runs them in the order written, while
+/// here the move is the last thing that a line does. Fails if either matters on
+/// this line.
 pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
     let mut words = Vec::new();
     let mut scanner = Scanner::new(text);
@@ -133,10 +135,19 @@ pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
     let has_m = words.iter().any(|w| w.0 == b'M');
     // The word that the next ones belong to. None is the motion in effect.
     let mut command = None;
+    // Whether a command with axes or F came before.
+    let mut done = false;
     for (i, &(letter, value)) in words.iter().enumerate() {
         match letter {
             // Taken to the front of the line, wherever it is.
             b'G' if i > 0 && (value == 90.0 || value == 91.0) => {}
+            b'G' | b'M' if done && (letter == b'G' || value == 6.0) => {
+                return Err(format!(
+                    "this machine does {}{value} after what is before it on the line: \
+                    write it on a line of its own",
+                    char::from(letter)
+                ));
+            }
             b'G' | b'M' | b'T' => command = Some((letter, value)),
             b'S' if i == 0 || has_m => command = Some((letter, value)),
             b'X' | b'Y' | b'Z' | b'A' | b'F' | b'I' | b'J' | b'K' | b'R' => {
@@ -157,6 +168,7 @@ pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
                         char::from(letter)
                     ));
                 }
+                done = true;
             }
             _ => {}
         }

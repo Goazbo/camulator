@@ -1667,11 +1667,29 @@ fn a_line_of_which_smoothieware_drops_a_part_is_refused() {
     for line in [
         "G1 X10", "X10 F300", "F300", "G17", "G0 G90 X10", "G90 G1 X10 F300", "G17 G1 X10", "G53 G0 Z5",
         "G28 X0", "G92 X0", "G1 X10 M8", "M3 S100 G1 X10", "T1 M6", "M6 T1", "G1 X10 S100 F50",
-        "G1 X10 F300 G17 G90", "G4 P1", "G2 X2 I1 J0", "G1 X10 (to) ; Y5", "  G1 X10", "(note)", "%", "G1X10Y5",
+        "G1 X10 F300 G90", "G91 G1 X10 M5", "G4 P1", "G2 X2 I1 J0", "G1 X10 (to) ; Y5", "  G1 X10", "(note)", "%", "G1X10Y5",
         "N10", "", "M30",
     ] {
         assert!(with(line).is_ok(), "{line}: {:?}", with(line).err());
     }
+}
+
+/// Smoothieware runs the commands of a line in the order written, G90 and G91
+/// first. LinuxCNC has an order of its own, in which the move is last.
+#[test]
+fn what_smoothieware_would_do_after_the_move_is_refused() {
+    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    for line in [
+        "G1 X10 F100 G20", "X10 G21", "G2 X10 Y0 I5 F100 G18", "G1 X10 G17", "G0 X10 T1 M6", "G1 X10 M6",
+        "G1 X10 F100 G28", "G0 X10 G53", "G1 X10 G54", "G1 X10 G94", "G1 F100 G20", "F100 G20",
+        "G92 X0 G1 Y5", "G28 Z0 G0 X5",
+    ] {
+        let text = format!("G0 X0 Y0 Z0\nG1 F100\n{line}\n");
+        let error = parse(&text, ZERO, &smoothie).expect_err(line);
+        assert_eq!(error.line, Some(2), "{line}");
+    }
+    let program = parse("G0 X0 Y0 Z0\nG18 G2 X10 I5 F100\n", ZERO, &smoothie).unwrap();
+    assert_eq!(program.moves.len(), 2);
 }
 
 #[test]
