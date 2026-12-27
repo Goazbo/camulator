@@ -1,0 +1,19 @@
+{
+  "name": "Tormach 770MX and 1100MX (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The makers' controller is based on LinuxCNC, where G0 is straight. X and Y are from the maker's comparison, Z is from memory.",
+  "rotary": null,
+  "max_rate": [
+    7620.0,
+    7620.0,
+    5842.0,
+    3600.0
+  ],
+  "rapid_is_straight": true,
+  "decimals": 4,
+  "dialect": {
+    "drop_turns": null,
+    "return_a": null,
+    "max_line_length": 255,
+    "rapid_has_own_feed": false
+  }
+}

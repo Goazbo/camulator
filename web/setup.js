@@ -12,6 +12,7 @@ export function createSetup(app) {
   let estimates = 0;     // requests made, so that a late answer is dropped
   let library = [];
   let machines = [];
+  let presets = { machines: [], tools: [] }; // come with the program, after the user's own
   const invalid = new Set(); // inputs that do not hold a number
   const inputs = [...document.querySelectorAll("[data-path]")];
   const marginInput = $("[data-path='analysis.air_margin']");
@@ -138,8 +139,8 @@ export function createSetup(app) {
 
   function drawMachines() {
     const list = $("#machine");
-    list.replaceChildren(...machines.map((m, i) => el("option", { value: i }, m.machine.name)));
-    const index = machines.findIndex((m) => m.machine.name === job?.machine.name);
+    list.replaceChildren(...machines.map((m, i) => el("option", { value: i }, m.name)));
+    const index = machines.findIndex((m) => m.name === job?.machine.name);
     if (index < 0 && job) list.append(el("option", { value: -1 }, `${job.machine.name} (from the job)`));
     list.value = index;
   }
@@ -147,7 +148,7 @@ export function createSetup(app) {
   $("#machine").onchange = () => {
     const profile = machines[$("#machine").value];
     if (!profile) return;
-    job.machine = structuredClone(profile.machine);
+    job.machine = structuredClone(profile);
     for (const input of inputs) if (input.dataset.path.startsWith("machine.")) fill(input);
     changed();
   };
@@ -228,17 +229,18 @@ export function createSetup(app) {
   function drawTools() {
     drawMemory();
     const used = estimate?.tools_used ?? [];
+    const choices = [...library, ...presets.tools];
     const rows = used.map((t) => {
       const assigned = job.tools[t];
       const pick = el("select", { id: `tool${t}` }, el("option", { value: "" }, "choose a tool"));
-      pick.append(...library.map((tool, i) => el("option", { value: i }, describe(tool))));
-      const index = library.findIndex((tool) => assigned && same(tool, assigned));
+      pick.append(...choices.map((tool, i) => el("option", { value: i }, describe(tool))));
+      const index = choices.findIndex((tool) => assigned && same(tool, assigned));
       if (assigned && index < 0) pick.append(el("option", { value: "job" }, `${describe(assigned)} (as in the job)`));
       pick.value = !assigned ? "" : index < 0 ? "job" : index;
       pick.onchange = () => {
         if (pick.value === "job") return;
         if (pick.value === "") delete job.tools[t];
-        else job.tools[t] = structuredClone(library[pick.value]);
+        else job.tools[t] = structuredClone(choices[pick.value]);
         changed();
         $(`#tool${t}`)?.focus();
       };
@@ -253,9 +255,12 @@ export function createSetup(app) {
   }
 
   async function loadLists() {
-    const [tools, profiles] = await Promise.all([getJson("/api/tools"), getJson("/api/machines")]);
+    const [tools, profiles, included] = await Promise.all(["tools", "machines", "presets"].map((list) => getJson(`/api/${list}`)));
     library = tools.tools;
-    machines = profiles.machines;
+    presets = included;
+    // A file of the user's replaces the preset of the same name.
+    const own = profiles.machines.map((m) => m.machine);
+    machines = [...own, ...presets.machines.filter((m) => !own.some((o) => o.name === m.name))];
     if (job) { drawMachines(); draw(); }
   }
 

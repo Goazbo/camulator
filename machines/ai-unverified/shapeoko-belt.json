@@ -1,0 +1,19 @@
+{
+  "name": "Shapeoko, belt drive (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. X and Y are from a forum post, older ones report 5000; Z is a guess. GRBL reports its speed limits as $110, $111 and $112 when you send $$. Its line limit is set a little low, to be safe.",
+  "rotary": null,
+  "max_rate": [
+    10000.0,
+    10000.0,
+    5000.0,
+    3600.0
+  ],
+  "rapid_is_straight": true,
+  "decimals": 3,
+  "dialect": {
+    "drop_turns": null,
+    "return_a": null,
+    "max_line_length": 70,
+    "rapid_has_own_feed": false
+  }
+}

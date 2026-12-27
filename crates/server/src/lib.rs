@@ -6,6 +6,7 @@
 //! meshing or writing to a socket; results are in an Arc for that.
 
 mod http;
+mod presets;
 mod results;
 mod routes;
 

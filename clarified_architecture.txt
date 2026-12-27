@@ -238,6 +238,13 @@ machines/, which the user can edit or copy: axes, limits, and a
 "dialect" for gcode that only this controller has. Its notes field says where
 the numbers come from.
 
+machines/ai-unverified/ and tools/ai-unverified.json were written by an AI from
+published numbers or from memory, and nobody has checked them. Name and notes
+say so. A profile that somebody has checked on the machine loses the mark and
+moves up to machines/. No 4 axis profiles for GRBL, LinuxCNC or Mach3: they
+count F on turning moves in ways that "feed_rule" cannot express, and split
+moves would get a wrong F.
+
 machines/makera-z1-pro.json holds numbers measured on a Makera Z1. How its
 firmware, a modified Smoothieware, moves is taken from the source of the
 firmware: G0 is straight, because it runs as a G1 does, only faster.

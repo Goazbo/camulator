@@ -14,6 +14,7 @@ use camulator::tool::ToolLibrary;
 use serde_json::{json, Value};
 
 use crate::http::{Connection, Failure, Head, Response};
+use crate::presets::presets;
 use crate::{begin, results, run, stream_events, Outcome, Server, Task};
 
 type Answer = Result<Response, Failure>;
@@ -73,6 +74,7 @@ fn route(server: &Arc<Server>, head: &Head, body: &[u8]) -> Answer {
             "PUT" => put_tools(server, body),
             _ => Err(wrong_method()),
         },
+        "/api/presets" => only("GET", method, || ok(presets().map_err(bad_file)?)),
         "/api/machines" => only("GET", method, || get_machines(server)),
         "/api/simulate" => only("POST", method, || simulate(server)),
         "/api/optimize" => only("POST", method, || optimize(server)),

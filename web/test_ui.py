@@ -563,6 +563,17 @@ def flow(b, url, work, server_box):
         b.enter(path(name), value)
     b.enter("#machine", b.js("[...document.querySelector('#machine').options].find(o => o.text.includes('Z1')).value"), "change")
     b.wait("!document.querySelector('#rotary').hidden && document.querySelector('#tool2') !== null")
+    # What comes with the program is offered after the user's own, and marked.
+    pick = "[...document.querySelector('%s').options]"
+    preset = b.js(f"{pick % '#tool1'}.find(o => o.text.startsWith('6 mm flat (AI, unverified)')).value")
+    b.enter("#tool1", preset, "change")
+    assert b.js("document.querySelector('#tool1').selectedOptions[0].text.includes('AI, unverified')")
+    assert b.js(f"{pick % '#machine'}.filter(o => o.text.includes('Z1')).length") == 1
+    z1 = b.js("document.querySelector('#machine').value")
+    b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('Tormach 1100M (AI')).value"), "change")
+    b.wait("document.querySelector('#notes').textContent.startsWith('AI, unverified')")
+    b.shot("presets")
+    b.enter("#machine", z1, "change")
     b.enter("#tool1", "0", "change")
     b.enter("#tool2", "1", "change")
     b.wait("!document.querySelector('#simulate').disabled")

@@ -133,6 +133,11 @@ Tools and machines: read from data_dir at every request.
   GET  /api/machines        200 {"machines": [{"name", "machine": Machine}]}
                             name: the file name without ".json"; sorted by it.
                             Read only: the user edits data_dir/machines/*.json.
+  GET  /api/presets         200 {"machines": [Machine], "tools": [Tool]}
+                            Come with the program: machines/ and tools/ of the
+                            source. The UI offers them after the user's own. A
+                            name that ends in "(AI, unverified)" was made by an
+                            AI and never tried on the machine.
 
 
 Runs: one at a time.

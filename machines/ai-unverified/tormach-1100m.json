@@ -1,0 +1,19 @@
+{
+  "name": "Tormach 1100M (AI, unverified)",
+  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The makers' controller is based on LinuxCNC, where G0 is straight. Speed limits are from the maker's specification sheet.",
+  "rotary": null,
+  "max_rate": [
+    2794.0,
+    2794.0,
+    2286.0,
+    3600.0
+  ],
+  "rapid_is_straight": true,
+  "decimals": 4,
+  "dialect": {
+    "drop_turns": null,
+    "return_a": null,
+    "max_line_length": 255,
+    "rapid_has_own_feed": false
+  }
+}

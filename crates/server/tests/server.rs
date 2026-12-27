@@ -659,13 +659,23 @@ fn machines_are_listed_from_their_files() {
 // routes and access
 
 #[test]
+fn presets_are_offered_beside_the_users_own() {
+    let server = Server::new();
+    let presets = server.fetch("/api/presets");
+    assert!(presets["machines"].as_array().unwrap().len() > 1, "{presets}");
+    // As the user's own library, and not in it.
+    assert_eq!(server.fetch("/api/tools"), json!({"tools": []}));
+    assert_eq!(server.put("/api/tools", &json!({"tools": presets["tools"]})).status, 204);
+}
+
+#[test]
 fn unknown_paths_are_404_and_wrong_methods_405() {
     let server = Server::new();
     for path in "/api /api/ /api/nothing /api/job/nothing /api/tools/x /nothing.xyz /a/b".split(' ') {
         server.get(path).error(404);
     }
     server.post("/api/nothing").error(404);
-    let wrong = "POST job, DELETE job, PUT job/estimate, POST tools, DELETE tools, PUT machines, \
+    let wrong = "POST job, DELETE job, PUT job/estimate, POST tools, DELETE tools, PUT machines, PUT presets, \
         GET simulate, GET optimize, GET cancel, POST events, POST result, PUT result/mesh, \
         DELETE optimized, POST optimized/gcode";
     for request in wrong.split(", ") {
