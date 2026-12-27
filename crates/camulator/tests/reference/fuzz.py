@@ -1032,7 +1032,7 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
     # Half the voxel still misses a film much thinner than that. What only G0
     # cut has no thickness here, so go down in steps.
     seen = getattr(result, "seen_depth", 0)
-    finer = [seen / 2] if 0 < seen < job["voxel"] else []
+    finer = [seen / 2, seen / 4] if 0 < seen < job["voxel"] else []
     if kind == "rapids cut more":
         finer = [job["voxel"] / 4, job["voxel"] / 8]
     for voxel in finer:
