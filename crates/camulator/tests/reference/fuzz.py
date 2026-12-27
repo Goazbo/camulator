@@ -527,8 +527,19 @@ def generate(seed, base_machine):
     # It ignores G93 too.
     if not machine["dialect"]["rapid_has_own_feed"] and r.random() < 0.6:
         p.lines = inverse_time(r, p.lines, header)
-    if machine["dialect"]["rapid_has_own_feed"]:
-        p.lines = tagged(p.lines, machine["dialect"]["max_line_length"])
+    # The community Makera firmware: a seek rate and G93. It ignores R.
+    own = machine["dialect"]["rapid_has_own_feed"]
+    by_radius = any(re.search(r"(?<![A-Z])R\s*[-+.\d]", line.split("(")[0].split(";")[0])
+                    and "G92.4" not in line for line in p.lines)
+    if own and not by_radius and r.random() < 0.5:
+        machine["dialect"]["seek_rate"] = r.choice((800.0, 2000.0, 3000.0))
+        if r.random() < 0.6:
+            machine["rotary"]["feed_rule"] = "SurfaceSpeed"
+        if r.random() < 0.4:
+            p.lines = inverse_time(r, p.lines, header, alone=True)
+    if own:
+        p.lines = tagged(p.lines, machine["dialect"]["max_line_length"],
+                         machine["dialect"].get("seek_rate"))
     ending = "\r\n" if r.random() < 0.15 else "\n"
     gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
 
@@ -546,11 +557,11 @@ def generate(seed, base_machine):
     return job, job_text(refjob), notes
 
 
-def tagged(lines, limit):
+def tagged(lines, limit, seek=None):
     """The G0 lines get a comment of their own, by which check() finds those
     that the output keeps and compares the speed they run at."""
     out = []
-    rows = e2e.rapid_lines("\n".join(lines))
+    rows = e2e.rapid_lines("\n".join(lines), seek)
     for number, (line, parts, _, motion, _) in enumerate(rows):
         code = "".join(s for s in parts if not s.startswith(("(", ";")))
         if motion == 0 and re.search(r"(?i)[XYZA]", code):
@@ -566,9 +577,11 @@ def tagged(lines, limit):
 def wrong_rapids(job, output):
     """The speed of G0, where it has its own: a G0 line that is kept runs at the
     input's, none is faster than the input's fastest, and the program leaves the
-    input's behind."""
+    input's behind. With a seek rate, a new G0 has no F and none is left."""
+    seek = job["machine"]["dialect"].get("seek_rate")
+
     def read(text):
-        rows = list(e2e.rapid_lines(text.rstrip("\r\n")))
+        rows = list(e2e.rapid_lines(text.rstrip("\r\n"), seek))
         tags = {}
         for line, _, _, _, speed in rows:
             for tag in re.findall(r"\(k\d+\)", line):
@@ -583,15 +596,16 @@ def wrong_rapids(job, output):
             return f"the kept line {tag} runs at {speed}, not {had[tag]}"
     if its_fastest > fastest + 0.001:
         return f"a G0 at {its_fastest}, above the input's {fastest}"
-    if abs(its_last - last) > 0.001:
+    if not seek and abs(its_last - last) > 0.001:
         return f"the program ends with G0 at {its_last}, not {last}"
     return None
 
 
-def inverse_time(r, lines, start):
+def inverse_time(r, lines, start, alone=False):
     """The program with G93 from line start on, or with parts in G93: every
     feed line there gets F = 1 / minutes, roughly from its feed and its length,
-    and now and then any F at all. G94 comes back with a feed."""
+    and now and then any F at all. G94 comes back with a feed. `alone`: each
+    mode and its feed on lines of their own, as Smoothieware needs it."""
     whole = r.random() < 0.5
     inverse, motion, feed, absolute = False, None, 300.0, True
     pos = dict.fromkeys("XYZA", 0.0)
@@ -618,7 +632,9 @@ def inverse_time(r, lines, start):
         if switch:
             inverse = not inverse
             mode = "G93" if inverse else f"G94 F{feed:g}"
-            if moves and r.random() < 0.3 and not line.lstrip().upper().startswith("N"):
+            if alone:
+                out.extend(mode.split())
+            elif moves and r.random() < 0.3 and not line.lstrip().upper().startswith("N"):
                 # the line may have its own F
                 prefix = "G93 " if inverse else "G94 " if "F" in code.upper() else mode + " "
             else:
@@ -1019,7 +1035,10 @@ def check(tools, args, job, jobtext, name="case"):
         result.problems[kind] = f"{problem}; {difference}"
     if job["optimize"]["slow_down"] is None:
         # The F of a split turning move is scaled when 1% off.
-        if after.time > before.time * 1.011 + 0.05:
+        # At a surface speed the firmware takes the radius once for each 5 mm,
+        # so the pieces of a line may take a little longer than the whole.
+        surface = job["machine"]["rotary"]["feed_rule"] == "SurfaceSpeed"
+        if after.time > before.time * (1.05 if surface else 1.011) + 0.05:
             result.problems["slower"] = f"{before.time:.2f} -> {after.time:.2f} s"
     wrong = wrong_feeds(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"), job)
     if wrong:

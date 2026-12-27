@@ -1,0 +1,20 @@
+{
+  "name": "Makera Carvera or Carvera Air, community firmware, 4th axis (AI, unverified)",
+  "notes": "AI, unverified: written by an AI, never tried on either machine. For the Carvera community firmware. From its source (Carvera-Community/Carvera_Community_Firmware, config.default, config2.default and Robot.cpp): the speed limits (Z 2000 and A 1800 from the config files; X and Y 3000 are the firmware's default), G0 without F at 3000 (also the default), F on a G0 line for that line only, the feed rule (where A turns, F is the speed of the turn at the tool alone), G93, that G20 halts and the G92.4 lines. Assumed, copied from the Z1 or from nowhere: the direction of A, the rotary center and the line limit (the source reads 128 characters; 63 was measured on the Z1's stock firmware). Try the direction of A first: if it is wrong, cuts away from Y0 are judged wrong.",
+  "rotary": {
+    "center": [0.0, 0.0],
+    "reversed": true,
+    "endless": true,
+    "feed_rule": "SurfaceSpeed"
+  },
+  "max_rate": [3000.0, 3000.0, 2000.0, 1800.0],
+  "rapid_is_straight": true,
+  "decimals": 3,
+  "dialect": {
+    "drop_turns": "G92.4 A0 S0",
+    "return_a": "G92.4 A0 R0",
+    "max_line_length": 63,
+    "rapid_has_own_feed": true,
+    "seek_rate": 3000.0
+  }
+}

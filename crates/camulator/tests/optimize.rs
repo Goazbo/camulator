@@ -215,7 +215,7 @@ fn close(a: f64, b: f64) -> bool {
 /// The number of a feed, speed or minutes.
 fn rate(feed: Feed) -> f64 {
     match feed {
-        Feed::Speed(value) | Feed::Minutes(value) => value,
+        Feed::Speed(value) | Feed::Minutes(value) | Feed::Rapid(value) => value,
     }
 }
 

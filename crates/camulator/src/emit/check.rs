@@ -36,7 +36,7 @@ pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> R
                 if first.id != last.id || first.motion == Motion::Rapid {
                     return Err(Error::at(line, "only part of one feed move can be slowed"));
                 }
-                let (Feed::Speed(value) | Feed::Minutes(value)) = feed;
+                let (Feed::Speed(value) | Feed::Minutes(value) | Feed::Rapid(value)) = feed;
                 if !(value.is_finite() && value > 0.0) {
                     return Err(Error::at(line, "a slowed part has an unusable feed"));
                 }

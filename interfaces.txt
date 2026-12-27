@@ -34,7 +34,7 @@ errors, to catch typing mistakes.
     coordinates. granularity: the longest piece of a move that is judged as
     one. tools is a copy, so later changes of the library do not reach the job.
     gcode may be in G93, inverse time feed, unless the machine's G0 has its own
-    feed. plunge_feed and min_feed are speeds also then.
+    feed and no seek_rate. plunge_feed and min_feed are speeds also then.
     air_margin: less than one voxel is used as one voxel. voxel: at most half
     the thinnest side of the stock, and in practice at most half the thinnest
     pass. A program may have at most 5 million lines and 10 million segments.
@@ -69,7 +69,7 @@ errors, to catch typing mistakes.
       reversed          false: +A turns the tool right handed about +X as seen
                         from the stock
       feed_rule         how F counts turning, see clarified_architecture.txt
-                        section 4: "Path", "AllAxes" or an object of
+                        section 4: "Path", "AllAxes", "SurfaceSpeed" or an object of
         extra           a full turn counts as the circumference at the tool
                         plus this, mm
         min_radius      mm
@@ -94,6 +94,11 @@ errors, to catch typing mistakes.
                         with only an F means G1, as in Smoothieware. Lines of
                         which Smoothieware ignores a part, or runs a part after
                         the move, are then refused. May be left out: false
+      seek_rate         only with rapid_has_own_feed, as in the community Makera
+                        firmware: a G0 without F moves at this speed (mm/min, or
+                        degrees/min when only A moves), an F on a G0 counts for
+                        its line only, G93 is accepted, and G20 and R arcs are
+                        refused. More than 0. Left out when not set
 
 
 --- web API ---

@@ -1,30 +1,18 @@
 {
-  "name": "Makera Carvera, 4th axis (AI, unverified)",
-  "notes": "AI, unverified: written by an AI from specifications and forum posts found online, or from memory, and never tried on this machine. Check every number. The feed rule, straight G0 and F on G0 are those of Makera's firmware source; the direction of A, the rotary center and the line limit are copied from the Z1. X and Y are the firmware's default G0 speed; Z and A are guesses. Try the direction of A first: if it is wrong, cuts away from Y0 are judged wrong.",
+  "name": "Makera Carvera or Carvera Air, 4th axis (AI, unverified)",
+  "notes": "AI, unverified: written by an AI, never tried on either machine. For Makera's own firmware. From its source (MakeraInc/CarveraFirmware): the speed limits (config.default and config2.default: X and Y 3000, Z 2000, A 1800), the feed rule, straight G0, that F on a G0 line is the speed of G0 only, and the G92.4 lines. Assumed, copied from the Z1 or from nowhere: the direction of A, the rotary center and the line limit. Try the direction of A first: if it is wrong, cuts away from Y0 are judged wrong.",
   "rotary": {
-    "center": [
-      0.0,
-      0.0
-    ],
+    "center": [0.0, 0.0],
     "reversed": true,
     "endless": true,
-    "feed_rule": {
-      "extra": 30.0,
-      "min_radius": 1.0,
-      "rotary_only_max": 360.0
-    }
+    "feed_rule": { "extra": 30.0, "min_radius": 1.0, "rotary_only_max": 360.0 }
   },
-  "max_rate": [
-    3000.0,
-    3000.0,
-    1500.0,
-    1800.0
-  ],
+  "max_rate": [3000.0, 3000.0, 2000.0, 1800.0],
   "rapid_is_straight": true,
   "decimals": 3,
   "dialect": {
-    "drop_turns": null,
-    "return_a": null,
+    "drop_turns": "G92.4 A0 S0",
+    "return_a": "G92.4 A0 R0",
     "max_line_length": 63,
     "rapid_has_own_feed": true
   }

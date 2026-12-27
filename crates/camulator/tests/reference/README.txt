@@ -85,6 +85,9 @@ both conventions; the self-test confirms refsim's half of this. V and tapered
 angles are included angles in camulator, half angle for refsim's taper.
 start_tool becomes tool 0. Voxel 0.25 mm (--voxel), air margin one voxel.
 
+A seek rate (the community Makera firmware) is like it, but the F of a G0
+line counts for that line only, and the others run at the seek rate.
+
 A speed of G0. Where the machine has rapid_has_own_feed, F on a G0 line sets
 the speed of G0, which rs274 does not know: e2e.py takes it out of the text
 before rs274 reads it, leaves a comment that says it, and times G0 with it.

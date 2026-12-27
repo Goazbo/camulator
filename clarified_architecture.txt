@@ -237,7 +237,22 @@ turning counts:
              grblHAL with its rotary fix on.
   "AllAxes"  The length over all axes, a degree as long as a mm. FluidNC and
              grblHAL, by their source.
-  numbers    Makera's firmware, by its source. A full turn counts as P mm, with
+  "SurfaceSpeed"  The community Makera firmware, by its source. Where A turns,
+             F is the speed of the turn at the tool alone; the XYZ path has no
+             say, so it may go faster than F. A full turn counts as P mm:
+      P = 2 pi r if r > 0.1, else 2 pi, where r is the distance of the end point
+          from program Y0 Z0
+      XYZ and A together:  degrees * P / 360 / F
+      only A:              degrees * min(P, 360) / 360 / F
+      A still:             XYZ path / F
+             The firmware cuts a line into pieces of 5 mm and takes r at the end
+             of each; so does the time of a move. A part of such a long move, or
+             of an arc, keeps its F: the same F does the same at each radius.
+             An arc the firmware cuts much finer; the time here still takes
+             r once for each 5 mm of it, so it is only near where r changes.
+             By its source it checks the XYZ limits before it speeds a move up,
+             and not after: the time here keeps to them, the machine may not.
+  numbers    Makera's own firmware, by its source. A full turn counts as P mm, with
              three numbers from the machine file:
       P = 2 pi r + extra, where r is the distance of the end point from
           program Y0 Z0, but at least min_radius
@@ -255,6 +270,10 @@ say so. A profile that somebody has checked on the machine loses the mark and
 moves up to machines/. All have an A axis: for 3 axes there are other programs.
 Left out are controllers whose F rule is not known or not one of the three (Haas
 and its Setting 34, Masso, UCCNC), and a rotary that is not A (Snapmaker).
+
+The Makera profiles: makera-z1-pro.json for the Z1 and Z1 Pro on Makera's own
+firmware, and in ai-unverified one for the Carvera and Carvera Air on it, and
+two for the community firmware.
 
 machines/makera-z1-pro.json holds numbers measured on a Makera Z1. How its
 firmware, a modified Smoothieware, moves is taken from the source of the
@@ -279,6 +298,19 @@ the commands of a line in the order written, except G90 and G91, which come
 first: "G1 X10 G20" moves in mm, "G2 X10 I5 G18" in the old plane, and
 "G1 X10 T2 M6" with the old tool. With this setting all such lines are refused.
 
+The community Makera firmware (Carvera-Community, Robot.cpp) differs, and
+"seek_rate" says so. It needs rapid_has_own_feed, and:
+  - A G0 without F moves at seek_rate, along the XYZ path, or in degrees per
+    minute if only A turns, up to the axis limits. An F on a G0 line counts for
+    that line only. New G0s get no F.
+  - G93 works. A G0 does the same in it, and its F is mm/min.
+  - G20 and F0 halt the machine: refused. It reads the center of an arc from I,
+    J and K alone: R is refused.
+  - In G93 it runs an arc shorter than one of its arc pieces, which are within
+    0.002 mm of the arc, at speed 0. A part of an arc that short is written as
+    a G1.
+Its variables, expressions, O-codes, G10 and G41/G42 are refused as for all.
+
 In G93, inverse time feed, F says how long a G1, G2 or G3 takes: 1/F minutes
 for the whole move, whatever the F rule, and never converted from inches. No
 axis goes over its limit for it. G0 ignores F. A part of such a move takes its
@@ -294,7 +326,7 @@ Conventions [ASSUMED]:
     rule about X, so the stock itself turns the other way. "reversed" flips the
     sign. The whole pose (tip and direction) turns about the center.
   - G0 time is the slowest axis at its speed limit, or longer where G0 has a
-    speed of its own (5). Feed time follows the F
+    speed of its own or a seek_rate (4). Feed time follows the F
     rule, but is never faster than any axis's limit allows.
   - Clearance on rotary jobs is measured from the rotary center, as the stock's
     largest radius plus the distance of that center from the stock centerline.
@@ -321,8 +353,8 @@ G93 and G94 are modes, one group; a program starts in G94.
     that moves nothing, as controllers refuse it. An F elsewhere means nothing.
   - After a change of mode, either way, no F is known.
   - They are not barriers.
-  - Where G0 has its own feed (below, Smoothieware) G93 is refused: Makera's
-    firmware ignores it and would take F as mm/min.
+  - Where G0 has its own feed (below, Smoothieware) and no seek_rate, G93 is
+    refused: Makera's own firmware ignores it and would take F as mm/min.
 
 G92 is supported. It moves nothing; it renames the current position, so that
 "G92 X0" makes the program call the current X zero. The parser keeps the shift:
@@ -594,7 +626,8 @@ finished part is the same.
     the lowest that any of them needs alone: what makes its share of the new
     line's feed distance (section 4) take its time divided by the speed. So a
     move that an axis limit already slows gets an F that really slows it further,
-    also the parts of it that the limit slows most. Where turning A comes closer to
+    also the parts of it that the limit slows most. With "SurfaceSpeed" it is
+    also no more than the speed times the F of a part that runs as the line did. Where turning A comes closer to
     the axis, that F can be above the one of the line and still be slower.
   - F is not lowered below the lowest feed. An edit that would not make its part
     slower is left out.
@@ -626,7 +659,8 @@ Settings that are not finite, or not more than zero, are errors.
   - Where G0 has a speed of its own, a G0 line gets an F when the controller's
     G0 speed is not the one it should have: new G0, pieces of the original ones
     and correction lines. Where the F does not fit, a line "G0 F.." goes before
-    it, never a bare F, which is G1.
+    it, never a bare F, which is G1. With a seek_rate only pieces of an original
+    G0 that had an F get one, on each line.
   - After an edit, whatever the replaced lines had set and the new ones did not
     is restored: G93 or G94, then the speed of G0 with a line "G0 F..", then on
     one line F (in G94), plane, G90/G91, and motion G0 or G1. Nothing is written when nothing differs. A G1 is not

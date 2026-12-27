@@ -75,6 +75,50 @@ impl Step {
         }
     }
 
+    /// The distance that F divides from a to b where F is the speed at the
+    /// tool: the turn, at the radius where each 5 mm of a line ends, or each
+    /// of the much shorter parts that the firmware cuts an arc into.
+    fn surface(&self, a: f64, b: f64) -> f64 {
+        let degrees = (self.to[3] - self.from[3]).abs();
+        let turn = |t: f64| {
+            let at = self.at(t);
+            let radius = at[1].hypot(at[2]);
+            std::f64::consts::TAU * if radius > 0.1 { radius } else { 1.0 }
+        };
+        if self.path() <= 1e-5 {
+            return (b - a) * degrees * turn(1.0).min(360.0) / 360.0;
+        }
+        let part = self.arc.map_or(5.0, |arc| {
+            let radius = (arc.radii[0] + arc.radii[1]) / 2.0;
+            2.0 * (0.002 * (2.0 * radius - 0.002).max(0.002)).sqrt()
+        });
+        let count = (self.path() / part).ceil().max(1.0);
+        (0..count as u32)
+            .map(|i| {
+                let (from, to) = (f64::from(i) / count, f64::from(i + 1) / count);
+                (to.min(b) - from.max(a)).max(0.0) * degrees * turn(to) / 360.0
+            })
+            .sum()
+    }
+
+    /// How much, as a share, the time of a part may differ from that of a line
+    /// written for it: the firmware takes the radius once for each 5 mm, and
+    /// camulator does so for an arc too.
+    pub fn wobble(&self, machine: &Machine) -> f64 {
+        let surface = machine.rotary.map_or(false, |r| r.feed_rule == FeedRule::SurfaceSpeed);
+        let one_radius = self.arc.is_none() && self.path() <= 5.0;
+        if !surface || one_radius || self.from[3] == self.to[3] {
+            return 0.0;
+        }
+        let radius = |i: u32| {
+            let at = self.at(f64::from(i) / 64.0);
+            at[1].hypot(at[2]).max(0.1)
+        };
+        let radii = (0..=64).map(radius);
+        let (low, high) = radii.fold((f64::INFINITY, 0.0_f64), |(l, h), r| (l.min(r), h.max(r)));
+        high / low - 1.0
+    }
+
     /// Minutes of the part from a to b, at the feed of the whole.
     pub fn minutes(&self, machine: &Machine, a: f64, b: f64) -> f64 {
         let pieces = if self.arc.is_some() { 32 } else { 1 };
@@ -86,6 +130,17 @@ impl Step {
             let fastest = (0..axes)
                 .map(|k| (to[k] - from[k]).abs() / machine.max_rate[k])
                 .fold(0.0, f64::max);
+            // With a seek rate G0 runs along the path, the turn not counted.
+            if let (true, Some(seek)) = (self.rapid, machine.dialect.seek_rate) {
+                let speed = if self.feed > 0.0 { self.feed } else { seek };
+                let along = if self.path() > 1e-5 {
+                    self.path() * (b - a) / pieces as f64
+                } else {
+                    (to[3] - from[3]).abs()
+                };
+                total += fastest.max(along / speed);
+                continue;
+            }
             if self.rapid && self.feed <= 0.0 {
                 total += fastest;
                 continue;
@@ -100,6 +155,8 @@ impl Step {
                 let degrees = (to[3] - from[3]).abs();
                 let only_turns = self.path() < 1e-9;
                 distance = match rotary.feed_rule {
+                    FeedRule::SurfaceSpeed if degrees <= 1e-5 => path,
+                    FeedRule::SurfaceSpeed => self.surface(t(i), t(i + 1)),
                     FeedRule::Path if only_turns => degrees,
                     FeedRule::Path => path,
                     FeedRule::AllAxes => (path * path + degrees * degrees).sqrt(),
@@ -169,6 +226,7 @@ pub fn words(line: &str) -> Vec<(char, f64)> {
 
 pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
     let own_feed = job.machine.dialect.rapid_has_own_feed;
+    let per_line = job.machine.dialect.seek_rate.is_some();
     let drop_turns = job.machine.dialect.drop_turns.as_deref().map(words);
     let return_a = job.machine.dialect.return_a.as_deref().map(words);
     let mentions_a = text.lines().any(|l| words(l).iter().any(|w| w.0 == 'A'));
@@ -275,13 +333,20 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 _ => other = true,
             }
         }
+        // With a seek rate, the F of a G0 line holds for it alone.
+        let mut line_rapid = 0.0;
         let has_axes = axes.iter().any(Option::is_some);
         s.motion = code.or(s.motion);
         if own_feed && feed.is_some() {
             if code.is_none() && !has_axes {
                 s.motion = Some(1);
             } else if s.motion == Some(0) {
-                s.rapid_feed = feed.take().unwrap_or(0.0);
+                let speed = feed.take().unwrap_or(0.0);
+                if per_line {
+                    line_rapid = speed;
+                } else {
+                    s.rapid_feed = speed;
+                }
             }
         }
         if inverse.is_some_and(|inverse| inverse != s.inverse) {
@@ -352,7 +417,11 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     from,
                     to,
                     arc,
-                    feed: if mode == 0 { s.rapid_feed } else { line_feed },
+                    feed: match mode {
+                        0 if per_line => line_rapid,
+                        0 => s.rapid_feed,
+                        _ => line_feed,
+                    },
                     inverse: s.inverse && mode != 0,
                     tool: loaded,
                     known_way: arc.is_some() || !(0..4).any(unknown),

@@ -210,7 +210,7 @@ fn consistent(program: &Program) -> Result<(), String> {
     for m in &program.moves {
         let mut numbers: Vec<f64> = m.start.iter().chain(&m.end).copied().collect();
         numbers.extend(m.feed.map(|feed| match feed {
-            Feed::Speed(value) | Feed::Minutes(value) => value,
+            Feed::Speed(value) | Feed::Minutes(value) | Feed::Rapid(value) => value,
         }));
         if let Motion::Arc { center, sweep, .. } = m.motion {
             numbers.extend(center);

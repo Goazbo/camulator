@@ -97,7 +97,8 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
             min_radius: r.between(0.5, 5.0),
             rotary_only_max: r.between(20.0, 400.0),
         };
-        let feed_rule = r.pick(&[feed_rule, feed_rule, FeedRule::Path, FeedRule::AllAxes]);
+        let rules = [feed_rule, feed_rule, FeedRule::Path, FeedRule::AllAxes, FeedRule::SurfaceSpeed];
+        let feed_rule = r.pick(&rules);
         RotaryAxis { center, reversed: r.chance(2), feed_rule, endless: r.chance(2) }
     });
     let max_rate = [
@@ -106,7 +107,7 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
         r.between(200.0, 2000.0),
         r.between(600.0, 20000.0),
     ];
-    let dialect = Dialect {
+    let mut dialect = Dialect {
         drop_turns: (rotary.is_some() && r.chance(3)).then(|| "G92.4 A0 S0".to_string()),
         return_a: (rotary.is_some() && r.chance(3)).then(|| "G92.4 A0 R0".to_string()),
         max_line_length: r.chance(2).then(|| {
@@ -118,7 +119,11 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
             }
         }),
         rapid_has_own_feed: r.chance(2),
+        seek_rate: None,
     };
+    if dialect.rapid_has_own_feed && r.chance(2) {
+        dialect.seek_rate = Some(r.between(500.0, 3000.0));
+    }
     Machine {
         name: "fuzz".into(),
         notes: String::new(),
@@ -158,6 +163,8 @@ struct Writer<'a> {
     drop_turns: bool,
     return_a: bool,
     own_feed: bool,
+    /// The community Makera firmware: it follows G93 and ignores R.
+    community: bool,
     /// G93.
     inverse: bool,
     /// The stock in program coordinates.
@@ -205,6 +212,7 @@ impl<'a> Writer<'a> {
             drop_turns: machine.dialect.drop_turns.is_some(),
             return_a: machine.dialect.return_a.is_some(),
             own_feed: machine.dialect.rapid_has_own_feed,
+            community: machine.dialect.seek_rate.is_some(),
             inverse: false,
             low,
             high,
@@ -284,7 +292,7 @@ impl<'a> Writer<'a> {
     /// G93 on, or off with a new F, which is unknown then. Smoothieware
     /// ignores G93.
     fn switch_mode(&mut self) {
-        if self.own_feed {
+        if self.own_feed && !self.community {
             return;
         }
         self.inverse = !self.inverse;
@@ -327,7 +335,8 @@ impl<'a> Writer<'a> {
         self.motion = Some(code);
         words.extend(axes);
         // Now and then G93 starts on the move line itself.
-        if code == 1 && !self.inverse && !self.own_feed && self.r.chance(60) {
+        let g93 = !self.own_feed || self.community;
+        if code == 1 && !self.inverse && g93 && self.r.chance(60) {
             self.inverse = true;
             words.insert(0, "G93".to_string());
         }
@@ -678,7 +687,7 @@ impl<'a> Writer<'a> {
             let from = [self.at[0], self.at[1], self.at[2]];
             let mut to = start(angle);
             to[w] = if self.r.chance(3) { from[w] + self.r.between(-2.0, 2.0) } else { from[w] };
-            let by_radius = !full && (sweep - 180.0).abs() > 30.0 && self.r.chance(3);
+            let by_radius = !full && !self.community && (sweep - 180.0).abs() > 30.0 && self.r.chance(3);
             let mut target = if full && to[w] == from[w] && self.r.chance(2) {
                 [None; 4]
             } else if full {
@@ -864,7 +873,7 @@ impl<'a> Writer<'a> {
             }
             // The mode it is in already, or the other one.
             "G93" | "G94" if (line == "G93") != self.inverse => self.switch_mode(),
-            "G93" if self.own_feed => {}
+            "G93" if self.own_feed && !self.community => {}
             "G90" => {
                 self.absolute = true;
                 self.raw(line);

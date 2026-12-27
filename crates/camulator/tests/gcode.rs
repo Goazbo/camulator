@@ -1847,3 +1847,85 @@ fn g93_is_refused_where_g0_has_its_own_feed() {
     }
     assert!(parse("G94\nG1 X1 F5\n", ZERO, &smoothie).is_ok());
 }
+
+// ---------------------------------------------------------------- the community Makera firmware
+
+/// As the community Carvera firmware: G0 has a speed of its own that no F
+/// changes for longer than its line, G93 works and G20 halts.
+fn community() -> Dialect {
+    Dialect {
+        rapid_has_own_feed: true,
+        seek_rate: Some(2000.0),
+        drop_turns: Some("G92.4 A0 S0".to_string()),
+        return_a: Some("G92.4 A0 R0".to_string()),
+        ..Dialect::default()
+    }
+}
+
+#[test]
+fn an_f_on_a_g0_line_counts_for_that_line_only() {
+    let text = "G1 X1 F500\nG0 X2 F3000\nG0 X3\nX4 F100\nX5\nG1 X6\nG0 F60\nG0 X7\n";
+    let program = parse_with(text, ZERO, &community());
+    let feeds: Vec<Option<Feed>> = program.moves.iter().map(|m| m.feed).collect();
+    let (cut, rapid) = (|f| Some(Feed::Speed(f)), |f| Some(Feed::Rapid(f)));
+    assert_eq!(feeds, [cut(500.0), rapid(3000.0), None, rapid(100.0), None, cut(500.0), None]);
+    for line in &program.lines {
+        assert_eq!(line.state_after.rapid_feed, None, "{}", line.text);
+    }
+    // A line with only an F is a G1, as in the stock firmware.
+    let program = parse_with("G0 X1\nF600\nX2\n", ZERO, &community());
+    assert_eq!(program.moves[1].feed, cut(600.0));
+}
+
+#[test]
+fn g93_is_accepted_where_g0_has_a_seek_rate() {
+    let text = "G0 X0 Y0 Z0 A0\nG93\nG1 X10 F2\nA90 F4\nG0 X0\nG2 X10 I5 F1\nG94\nF100\nG1 X20\n";
+    let program = parse_with(text, ZERO, &community());
+    let feeds: Vec<Option<Feed>> = program.moves.iter().map(|m| m.feed).collect();
+    let minutes = |m| Some(Feed::Minutes(m));
+    assert_eq!(&feeds[1..], [minutes(0.5), minutes(0.25), None, minutes(1.0), Some(Feed::Speed(100.0))]);
+    // A G0 in G93 takes its F as mm/min.
+    let program = parse_with("G0 X0 Y0 Z0\nG93\nG0 X9 F900\n", ZERO, &community());
+    assert_eq!(program.moves[1].feed, Some(Feed::Rapid(900.0)));
+}
+
+#[test]
+fn what_the_community_firmware_halts_at_or_drops_is_refused() {
+    for line in [
+        // G93 without an F of its own, or with F0.
+        "G93\nG1 X1", "G93\nX1", "G93\nG2 X10 I5", "G93\nG1", "G1 X1 F0", "G0 X1 F0", "G0 F0",
+        // Inches.
+        "G20", "G0 X1 G20",
+        // Variables, expressions and O-codes.
+        "#1=5", "#101 = 2", "G1 X#1 F100", "G1 X[1+2] F100", "G1 X1+2 F100", "G1 X10-5 F100",
+        "G1 X2^2 F100", "O100 sub", "O100 endsub", "O100 call", "o100 call", "O1 while [#1 lt 2]",
+        "O1 if [1]",
+        // Offsets, rotation and cutter compensation.
+        "G10 L2 P1 X5", "G10 L2 P1 R90", "G10 L20 P0 A0", "G41 D1", "G42", "G55", "G59.1", "G68 R90",
+        "G38.2 Z-5 F100", "G28.3 X0", "G92.3 X0", "G92.4 X0", "G92.4 A0 S1", "G92.4 A5 R0", "M98 P1",
+        // A radius is ignored by the firmware, which reads I, J and K alone.
+        "G2 X10 R5 F100",
+    ] {
+        let text = format!("G0 X0 Y0 Z0 A0\nF100\n{line}\n");
+        let error = parse(&text, ZERO, &community()).expect_err(&text);
+        assert_eq!(error.line, Some(1 + line.lines().count() as u32), "{line}: {error}");
+    }
+    for line in ["G21", "G1 X1 (a #1)", "G40", "G93\nG1 X1 F1", "G93\nG0 X1", "G93\nF5", "M30", "O100"] {
+        let text = format!("G0 X0 Y0 Z0 A0\nF100\n{line}\n");
+        assert!(parse(&text, ZERO, &community()).is_ok(), "{line}");
+    }
+}
+
+/// Robot.cpp of the community firmware: S drops whole turns only where the work
+/// A is beyond one, and R turns back to zero by what is left.
+#[test]
+fn g92_4_means_the_same_in_the_community_firmware() {
+    let run = |text: &str| parse_with(text, ZERO, &community());
+    let program = run("G0 X0 Y0 Z9 A0\nG0 A100\nG92.4 A0 S0\nG0 A-300\nG92.4 A0 S0\n");
+    assert_eq!(state(&program).shift[3], 0.0);
+    let program = run("G0 X0 Y0 Z9 A0\nG0 A-730\nG92.4 A0 S0\nG0 A0\n");
+    assert_eq!(last_move(&program).start[3], last_move(&program).end[3] - 10.0);
+    let program = run("G0 X0 Y0 Z9 A0\nG0 A370\nG92.4 A0 R0\n");
+    let back = last_move(&program);
+    assert_eq!((back.end[3] - back.start[3], back.feed), (-10.0, None));
+}

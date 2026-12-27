@@ -6,6 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{file_error, read_json, write_json};
+use crate::gcode::{Motion, Move};
 use crate::geom::{positive, sane, zero_or_more, Axes, Error, Pose, Result};
 use crate::stock::Stock;
 
@@ -26,6 +27,13 @@ pub struct Dialect {
     /// a part are refused.
     #[serde(default)]
     pub rapid_has_own_feed: bool,
+    /// A G0 without F moves at this speed (mm/min, or degrees/min when only A
+    /// moves), and an F on a G0 counts for that line only. So it is in the
+    /// community Makera firmware, which also follows G93 and halts at G20: G93
+    /// is accepted and G20 refused where this is set. Only with
+    /// rapid_has_own_feed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seek_rate: Option<f64>,
 }
 
 /// What an F word says about a move.
@@ -35,7 +43,16 @@ pub enum Feed {
     Speed(f64),
     /// The minutes that the whole move takes, G93.
     Minutes(f64),
+    /// The F of a G0 that counts for its line only, see Dialect::seek_rate:
+    /// mm/min along XYZ, or degrees/min when only A moves.
+    Rapid(f64),
 }
+
+/// The community Makera firmware cuts a line into pieces of this many mm, and
+/// times each by the radius where it ends.
+const LINE_PIECE: f64 = 5.0;
+/// Travel that the firmware takes for none, in mm or degrees.
+const NO_TRAVEL: f64 = 1e-5;
 
 /// A table that turns the stock about a line along X.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -59,6 +76,10 @@ pub enum FeedRule {
     Path,
     /// The length over all axes, a degree as long as a mm. As in GRBL.
     AllAxes,
+    /// The turn alone, a full one as the circumference at the tool, also where
+    /// that is faster than F along XYZ. The path where A does not turn. As in
+    /// the community Makera firmware.
+    SurfaceSpeed,
     /// The longer of the path and the turn. As in Makera's firmware. In a
     /// machine file it has no name, just the numbers.
     #[serde(untagged)]
@@ -112,6 +133,12 @@ impl Machine {
             let letter = ['X', 'Y', 'Z', 'A'][index];
             positive(&format!("speed limit of axis {letter}"), self.max_rate[index])?;
         }
+        if let Some(rate) = self.dialect.seek_rate {
+            positive("seek rate", rate)?;
+            if !self.dialect.rapid_has_own_feed {
+                return Err(Error::new("a seek rate needs rapid_has_own_feed"));
+            }
+        }
         if self.dialect.max_line_length == Some(0) {
             return Err(Error::new("maximum line length must be more than zero"));
         }
@@ -136,16 +163,18 @@ impl Machine {
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
-        let travel = |index: usize| (to[index] - from[index]).abs();
-        // The time the slowest axis needs at its own limit.
-        let fastest = self
-            .axes()
-            .map(|index| travel(index) / self.max_rate[index])
-            .fold(0.0, f64::max);
+        let feed = feed.or(self.dialect.seek_rate.map(Feed::Rapid));
+        let fastest = self.limit_minutes(from, to);
         match feed {
             Some(feed) => fastest.max(self.feed_minutes(from, to, path_mm, feed)),
             None => fastest,
         }
+    }
+
+    /// The minutes that the slowest axis needs at its own limit.
+    pub fn limit_minutes(&self, from: &Axes, to: &Axes) -> f64 {
+        let travel = |index: usize| (to[index] - from[index]).abs();
+        self.axes().map(|index| travel(index) / self.max_rate[index]).fold(0.0, f64::max)
     }
 
     /// The time that F asks for. Ignores the axis limits.
@@ -156,6 +185,8 @@ impl Machine {
                 distance => distance / speed,
             },
             Feed::Minutes(minutes) => minutes,
+            Feed::Rapid(speed) if path_mm > NO_TRAVEL => path_mm / speed,
+            Feed::Rapid(speed) => (to[3] - from[3]).abs() / speed,
         }
     }
 
@@ -170,6 +201,7 @@ impl Machine {
         let (extra, min_radius, rotary_only_max) = match a.feed_rule {
             FeedRule::Path if path_mm > 0.0 => return path_mm,
             FeedRule::Path | FeedRule::AllAxes => return path_mm.hypot(degrees),
+            FeedRule::SurfaceSpeed => return surface_distance(from, to, path_mm),
             FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
                 (extra, min_radius, rotary_only_max)
             }
@@ -200,6 +232,50 @@ impl Machine {
     /// Indices into Axes of the axes this machine has.
     fn axes(&self) -> std::ops::Range<usize> {
         0..if self.rotary.is_some() { 4 } else { 3 }
+    }
+}
+
+/// What F divides under FeedRule::SurfaceSpeed.
+fn surface_distance(from: &Axes, to: &Axes, path_mm: f64) -> f64 {
+    let degrees = (to[3] - from[3]).abs();
+    if degrees <= NO_TRAVEL {
+        return path_mm;
+    }
+    // A full turn, at the radius where the share `t` of the way ends.
+    let turn = |t: f64| {
+        let at = |k: usize| from[k] + (to[k] - from[k]) * t;
+        let radius = at(1).hypot(at(2));
+        2.0 * PI * if radius > 0.1 { radius } else { 1.0 }
+    };
+    if path_mm <= NO_TRAVEL {
+        return degrees * turn(1.0).min(360.0) / 360.0;
+    }
+    let pieces = (path_mm / LINE_PIECE).ceil().max(1.0) as u32;
+    let around: f64 = (1..=pieces).map(|i| turn(f64::from(i) / f64::from(pieces))).sum();
+    degrees * around / f64::from(pieces) / 360.0
+}
+
+impl Machine {
+    /// The F for the part from a to b of a move at F `speed`, to run it as the
+    /// whole would.
+    pub(crate) fn piece_speed(&self, m: &Move, a: f64, b: f64, speed: f64) -> f64 {
+        let path = m.path_mm();
+        let surface = self.rotary.map_or(false, |r| r.feed_rule == FeedRule::SurfaceSpeed);
+        // A long move or an arc is cut into pieces by the firmware, each at its
+        // own radius: the same F does the same there.
+        let cut = matches!(m.motion, Motion::Arc { .. }) || path > LINE_PIECE;
+        if surface && cut && (m.end[3] - m.start[3]).abs() > NO_TRAVEL {
+            return speed;
+        }
+        let share = self.feed_distance(&m.start, &m.end, path) * (b - a);
+        let (from, to) = (m.at(a), m.at(b));
+        let own = self.feed_distance(&from, &to, path * (b - a));
+        let ratio = if share > 0.0 { own / share } else { 1.0 };
+        if (ratio - 1.0).abs() > 0.01 {
+            speed * ratio
+        } else {
+            speed
+        }
     }
 }
 

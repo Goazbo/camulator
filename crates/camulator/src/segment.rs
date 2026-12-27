@@ -269,7 +269,7 @@ impl Splitter<'_> {
                     }
                 }
                 // The time at the axis limits for these distances.
-                let limit = self.machine.duration(&[0.0; 4], &moved, 0.0, None);
+                let limit = self.machine.limit_minutes(&[0.0; 4], &moved);
                 minutes = minutes.max(limit);
             }
             (Path::Curved(poses), tip.max(surface), minutes)

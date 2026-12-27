@@ -35,8 +35,8 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// Of a G0 the speed it was given, see Dialect::rapid_has_own_feed. None
-    /// for a G0 at the machine's own.
+    /// Of a G0 the speed it was given, see Dialect::rapid_has_own_feed and
+    /// Dialect::seek_rate. None for a G0 at the machine's own.
     pub feed: Option<Feed>,
     /// T number in the spindle.
     pub tool: u32,
@@ -160,7 +160,8 @@ pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
     let drop_turns = drop_turns.transpose().map_err(failed("drop_turns"))?;
     let return_a = dialect.return_a.as_deref().map(DropTurns::read_return);
     let return_a = return_a.transpose().map_err(failed("return_a"))?;
-    interpreter::run(text, start, drop_turns, return_a, dialect.rapid_has_own_feed)
+    let seek_rate = dialect.seek_rate.is_some();
+    interpreter::run(text, start, drop_turns, return_a, dialect.rapid_has_own_feed, seek_rate)
 }
 
 impl Move {

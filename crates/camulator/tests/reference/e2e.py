@@ -159,6 +159,8 @@ def feed_minutes(rule, p0, p1, path, feed, unit):
         raise Failure("feed move without a feed rate")
     if turn == 0:
         return path / f
+    if rule == "SurfaceSpeed":
+        return surface_distance(p0, p1, path, turn) / f
     if rule == "Path":
         return (turn if path < 1e-9 else path) / f
     if rule == "AllAxes":
@@ -169,12 +171,29 @@ def feed_minutes(rule, p0, p1, path, feed, unit):
     return max(path, turn * around / 360) / f
 
 
+def surface_distance(p0, p1, path, turn):
+    """What F divides where it is the speed at the tool: the turn, at the radius
+    where each 5 mm of the line ends."""
+    def around(t):
+        r = math.hypot(*(p0[i] + (p1[i] - p0[i]) * t for i in (1, 2)))
+        return 2 * math.pi * (r if r > 0.1 else 1.0)
+
+    if turn <= 1e-5:
+        return path
+    if path <= 1e-5:
+        return turn * min(around(1.0), 360.0) / 360
+    n = max(1, math.ceil(path / 5.0))
+    return turn * sum(around(i / n) for i in range(1, n + 1)) / n / 360
+
+
 def seconds(canon, machine):
     """Run time from the moves rs274 reports. No acceleration; a G0 takes as
     long as its slowest axis. The first move is the one to the start. In G93
     rs274 gives each move the rate that makes it take 1/F: the XYZ path, or
     the degrees if only A turns, over that rate."""
     rate, rule = machine["max_rate"], machine["rotary"]["feed_rule"]
+    # With a seek rate G0 runs along the path, whatever the rule.
+    rapid_rule = "Path" if machine["dialect"].get("seek_rate") else rule
     pos, feed, unit, plane, total, first = [0.0] * 4, 0.0, 1.0, (0, 1), 0.0, True
     inverse = False
     rapid = 0.0  # the speed of G0, where it has its own
@@ -226,7 +245,7 @@ def seconds(canon, machine):
                         limits.append(feed_minutes("Path" if inverse else rule,
                                                    pos, end, path, feed, unit))
                     elif rapid:
-                        limits.append(feed_minutes(rule, pos, end, path, rapid * unit, unit))
+                        limits.append(feed_minutes(rapid_rule, pos, end, path, rapid * unit, unit))
                     total += max(limits)
                 pos, first = end, False
     return total * 60
@@ -237,12 +256,13 @@ def seconds(canon, machine):
 WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
 
 
-def rapid_lines(text):
+def rapid_lines(text, seek=None):
     """(line, its parts with the comments apart, whether it is a bare F, the
     motion in effect and the speed of G0 once it has run, 0 before it has one) of a program for a machine
     whose G0 has a speed of its own: there F on a G0 line sets that speed, and a
-    line with only an F means G1."""
-    motion, speed = None, 0.0
+    line with only an F means G1. With a seek rate, such an F counts for its
+    line only, and G0 has that rate from the start."""
+    motion, speed = None, seek or 0.0
     for line in text.split("\n"):
         parts = re.split(r"(\([^)]*\)?|;.*)", line.rstrip("\r"))
         code = "".join(s for s in parts if not s.startswith(("(", ";")))
@@ -254,17 +274,19 @@ def rapid_lines(text):
         bare = letters == {"F"}
         if bare:
             motion = 1
-        elif motion == 0:
+        if seek:
+            speed = dict(words).get("F", seek) if motion == 0 and not bare else seek
+        elif not bare and motion == 0:
             speed = dict(words).get("F", speed)
         yield line, parts, bare, motion, speed
 
 
-def own_rapid_feed(text):
+def own_rapid_feed(text, seek=None):
     """The program as rs274 understands it, which does not know that speed: an F
     on a G0 line is left out, a line with only an F says its G1, and a comment
     says each new speed of G0, for seconds()."""
     out, said = [], 0.0
-    for line, parts, bare, motion, speed in rapid_lines(text):
+    for line, parts, bare, motion, speed in rapid_lines(text, seek):
         if bare:
             line = "G1 " + re.sub(r"^\s*[Nn]\d+", "", line)
         if speed != said:
@@ -294,7 +316,7 @@ class Checker:
         with open(program, newline="") as f:
             text = f.read()
         if machine["dialect"]["rapid_has_own_feed"]:
-            text = own_rapid_feed(text)
+            text = own_rapid_feed(text, machine["dialect"].get("seek_rate"))
         # rs274 assumes it starts at 0 0 0, which may be inside the stock. A
         # move before the program puts it where camulator was told it starts;
         # refsim takes the first move as positioning only.

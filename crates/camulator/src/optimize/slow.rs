@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use super::{editable, Cursor, Edit, Planner, Replacement, SlowDown};
 use crate::analysis::Analysis;
 use crate::geom::Result;
-use crate::machine::Feed;
+use crate::machine::{Feed, FeedRule};
 use crate::segment::Segment;
 
 /// Speeds are whole powers of this share of the present one.
@@ -135,7 +135,14 @@ fn edit(planner: &Planner, part: &[Segment], steps: u32, min_feed: f64) -> Resul
         }
         _ => {
             let speeds = needs.map(|(share, minutes)| distance * share / minutes);
-            Feed::Speed(speeds.fold(f64::INFINITY, f64::min).max(min_feed))
+            let mut speed = speeds.fold(f64::INFINITY, f64::min);
+            // With surface speed, the radius of a part is not that of the whole:
+            // what is worked out from it could be faster than the F it had.
+            let surface = planner.machine.rotary.map(|r| r.feed_rule) == Some(FeedRule::SurfaceSpeed);
+            if let Some(Feed::Speed(had)) = m.feed.filter(|_| surface) {
+                speed = speed.min(planner.machine.piece_speed(m, first.t0, last.t1, had) * slowed);
+            }
+            Feed::Speed(speed.max(min_feed))
         }
     };
     let minutes: f64 = part.iter().map(|s| s.minutes).sum();

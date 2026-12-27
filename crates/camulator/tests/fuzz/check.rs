@@ -332,6 +332,8 @@ struct Wanted {
     new: bool,
     /// Of a G0.
     speed: Speed,
+    /// See Step::wobble.
+    wobble: f64,
 }
 
 /// What speed a G0 must run at, 0 being the machine's own.
@@ -355,6 +357,7 @@ fn part(job: &Job, step: &Step, a: f64, b: f64, rapid: bool, slow: bool) -> Want
         // Not a share of the whole: along an arc the axis limits bite unevenly.
         minutes: (!rapid && !step.rapid).then(|| (step.minutes(&job.machine, a, b), slow)),
         inverse: step.inverse,
+        wobble: step.wobble(&job.machine),
         plunge: None,
         new: false,
         speed: Speed::Kept(if step.rapid { step.feed } else { 0.0 }),
@@ -437,6 +440,7 @@ fn paths(
                                 arc: None,
                                 minutes: None,
                                 inverse: false,
+                                wobble: 0.0,
                                 plunge: (!rapid).then_some(plunge_feed),
                                 new: true,
                                 speed: Speed::New { known, fastest },
@@ -565,7 +569,7 @@ fn compare(job: &Job, w: &Wanted, s: &Step, tol: f64) -> Option<String> {
         let length = s.path().max((s.to[3] - s.from[3]).abs() / 60.0);
         // In G93 F has 6 digits and nothing is left alone.
         let rounding = if s.inverse { 1e-5 } else { 0.013 + resolution / s.feed };
-        let slack = rounding + 4.0 * tol / length.max(1e-9);
+        let slack = rounding + 4.0 * tol / length.max(1e-9) + w.wobble;
         if takes < minutes * (1.0 - slack) - 1e-7 || !slow && takes > minutes * (1.0 + slack) + 1e-7
         {
             return Some(format!("speed: takes {takes} min, was {minutes}, F{}", s.feed));
@@ -846,8 +850,13 @@ fn time(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), String
         })
     };
     let ((before, feed), (after, _)) = (minutes(input), minutes(output));
+    let wobble: f64 = input
+        .iter()
+        .filter_map(|l| l.step)
+        .map(|s| s.wobble(&job.machine) * s.minutes(&job.machine, 0.0, 1.0))
+        .sum();
     // The 1% that emit may be off in F.
-    if after > before + 0.011 * feed + 1e-4 {
+    if after > before + 0.011 * feed + wobble + 1e-4 {
         return Err(format!("takes longer: {before} min before, {after} after"));
     }
     Ok(())
@@ -898,7 +907,7 @@ fn load(
             let (a, b) = (edit.from.t, edit.to.t);
             // As emit writes it: a speed, or one over the minutes.
             let (speed, written) = match feed {
-                Feed::Speed(speed) => (speed, speed),
+                Feed::Speed(speed) | Feed::Rapid(speed) => (speed, speed),
                 Feed::Minutes(minutes) => {
                     let path = step.path() * (b - a);
                     let distance = job.machine.feed_distance(&step.at(a), &step.at(b), path);
@@ -918,7 +927,7 @@ fn load(
         // where an axis limits part of an arc, the two differ a little.
         let after = result.load * segment.minutes
             / (factor * step.minutes(&job.machine, segment.t0, segment.t1));
-        if after > max_load * 1.02 {
+        if after > max_load * (1.02 + step.wobble(&job.machine)) {
             // The F that runs just this part as fast as it goes now: where
             // turning, not that of the line.
             let own = |to: f64| {

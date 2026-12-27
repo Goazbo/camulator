@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::gcode::{
-    a_line, after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane,
-    Program, AXIS_LETTERS,
+    a_line, after_drop_turns, after_return_a, plane_axes, ControllerState, Line, LineContent, Modes, Motion, Move,
+    Plane, Program, AXIS_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::{Feed, Machine};
@@ -63,6 +63,22 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
 }
 
 const NONE: [bool; 4] = [false; 4];
+
+/// The community Makera firmware cuts an arc into pieces that are at most this
+/// far off it, mm, and runs one shorter than such a piece at speed 0 in G93.
+const ARC_ERROR: f64 = 0.002;
+
+/// Whether that share of the arc is shorter than a piece, so that its chord is
+/// within ARC_ERROR of it.
+fn too_short_an_arc(m: &Move, share: f64) -> bool {
+    let Motion::Arc { plane, center, .. } = m.motion else {
+        return false;
+    };
+    let [u, v, _] = plane_axes(plane);
+    let radius = (m.start[u] - center[u]).hypot(m.start[v] - center[v]);
+    let piece = 2.0 * (ARC_ERROR * (2.0 * radius - ARC_ERROR)).max(0.0).sqrt();
+    m.path_mm() * share < 1.01 * piece
+}
 
 /// Of each line that states drifted axes in G93: too short to matter, yet not
 /// so fast that F would be unusable.
@@ -384,6 +400,10 @@ impl<'a> Writer<'a> {
         if let Motion::Arc { sweep, .. } = &mut motion {
             *sweep *= b - a;
         }
+        let tiny = matches!(feed, Some(Feed::Minutes(_))) && self.machine.dialect.seek_rate.is_some();
+        if tiny && too_short_an_arc(m, b - a) {
+            motion = Motion::Linear;
+        }
         let line = MotionLine {
             motion,
             from,
@@ -399,20 +419,11 @@ impl<'a> Writer<'a> {
 
     /// The feed that lets a piece of a move keep the speed of the whole.
     fn piece_feed(&self, m: &Move, a: f64, b: f64) -> Option<Feed> {
-        let speed = match m.feed? {
-            Feed::Speed(speed) => speed,
-            Feed::Minutes(minutes) => return Some(Feed::Minutes(minutes * (b - a))),
-        };
-        let path = m.path_mm();
-        let share = self.machine.feed_distance(&m.start, &m.end, path) * (b - a);
-        let (from, to) = (m.at(a), m.at(b));
-        let own = self.machine.feed_distance(&from, &to, path * (b - a));
-        let ratio = if share > 0.0 { own / share } else { 1.0 };
-        Some(Feed::Speed(if (ratio - 1.0).abs() > 0.01 {
-            speed * ratio
-        } else {
-            speed
-        }))
+        match m.feed? {
+            Feed::Speed(speed) => Some(Feed::Speed(self.machine.piece_speed(m, a, b, speed))),
+            Feed::Minutes(minutes) => Some(Feed::Minutes(minutes * (b - a))),
+            rapid @ Feed::Rapid(_) => Some(rapid),
+        }
     }
 
     fn set_source(&mut self, line: LineId) {
@@ -504,6 +515,7 @@ impl<'a> Writer<'a> {
         let feed = self.last.feed.map(|feed| match feed {
             Feed::Speed(speed) => Feed::Speed(speed),
             Feed::Minutes(_) => Feed::Minutes(CORRECTION_MINUTES),
+            rapid @ Feed::Rapid(_) => rapid,
         });
         let own_f = self.own_f(feed)?;
         let together = with_code(&words);
@@ -525,14 +537,19 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// The F word that a G93 line must have, whatever was written before.
+    /// The F word that a line must have, whatever was written before: in G93,
+    /// and on a G0 whose F counts for its line only.
     fn own_f(&self, feed: Option<Feed>) -> Result<Option<String>> {
-        let Some(Feed::Minutes(minutes)) = feed else {
-            return Ok(None);
-        };
-        match inverse_time(minutes) {
-            Some(word) => Ok(Some(word)),
-            None => Err(Error::at(self.source, "an inverse time feed cannot be written")),
+        match feed {
+            Some(Feed::Minutes(minutes)) => match inverse_time(minutes) {
+                Some(word) => Ok(Some(word)),
+                None => Err(Error::at(self.source, "an inverse time feed cannot be written")),
+            },
+            Some(Feed::Rapid(speed)) => match self.number(speed) {
+                text if text == "0" => Err(Error::at(self.source, "a feed rate rounds to zero")),
+                text => Ok(Some(format!("F{text}"))),
+            },
+            Some(Feed::Speed(_)) | None => Ok(None),
         }
     }
 
@@ -556,6 +573,10 @@ impl<'a> Writer<'a> {
         let Some(feed) = feed else {
             return Ok(None);
         };
+        // G0 does the same in G93 and G94.
+        if matches!(feed, Feed::Rapid(_)) {
+            return Ok(own_f);
+        }
         self.set_feed_mode(matches!(feed, Feed::Minutes(_)))?;
         let Feed::Speed(speed) = feed else {
             return Ok(own_f);
@@ -624,7 +645,10 @@ impl<'a> Writer<'a> {
     fn push_with_feed(&mut self, mut words: Vec<String>, feed: Option<String>) -> Result<()> {
         if let Some(feed) = feed {
             words.push(feed);
-            if !self.modes.inverse_time && fitted(&words, self.machine).is_none() {
+            // An F that counts for its line only must stay on it.
+            let own = self.modes.inverse_time
+                || self.modes.motion == Some(0) && self.machine.dialect.seek_rate.is_some();
+            if !own && fitted(&words, self.machine).is_none() {
                 let mut feed = words.split_off(words.len() - 1);
                 if self.modes.motion == Some(0) && self.machine.dialect.rapid_has_own_feed {
                     feed.insert(0, "G0".to_string());

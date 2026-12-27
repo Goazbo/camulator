@@ -178,6 +178,7 @@ fn unusual_job() -> Job {
             return_a: None,
             max_line_length: Some(63),
             rapid_has_own_feed: true,
+            seek_rate: Some(2500.0),
         },
     };
     let v = CutterShape::V { angle: 90.0, tip_diameter: 0.2, diameter: 6.35 };
@@ -1702,5 +1703,75 @@ fn turns_are_not_left_skipped_where_a_is_homed() {
         assert_passed(&optimized);
         let last = optimized.simulation.program.moves.last().unwrap();
         assert_eq!(last.end[3], 1450.0, "{}", optimized.gcode);
+    }
+}
+
+// the Makera profiles
+
+const PROFILES: [&str; 4] = [
+    "makera-z1-pro.json",
+    "ai-unverified/makera-carvera.json",
+    "ai-unverified/makera-z1-community.json",
+    "ai-unverified/makera-carvera-community.json",
+];
+
+/// As `z1_job`, on another profile.
+fn profile_job(profile: &str, gcode: &str) -> Job {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../machines").join(profile);
+    let mut job = z1_job(gcode);
+    job.machine = Machine::load(&path).expect(profile);
+    job
+}
+
+/// Cuts along and around a cylinder of radius 10, with air in between.
+const AROUND_A_ROD: &str = "T0 M6\nG0 Z15 A0\nG0 X-18 Y0\nG1 Z9 F200\nG1 X-10 F600\nG1 A90\nG1 Z14\n\
+    G1 A360 F2000\nG1 X10\nG1 Z9 F200\nG1 X15 A450 F600\nG1 Z15\nG0 X-18\nG92.4 A0 S0\n\
+    G0 Z15\nG92.4 A0 R0\nM30\n";
+
+#[test]
+fn a_4_axis_program_is_optimized_on_each_makera_profile() {
+    for profile in PROFILES {
+        let job = profile_job(profile, AROUND_A_ROD);
+        let (before, done) = optimize(&job);
+        assert!(done.report.passed, "{profile}: {:?}", done.report);
+        assert!(saved_minutes(&done) > 0.0, "{profile}: {}", done.gcode);
+        assert!(!done.plan.edits.is_empty() && minutes(&before) > 0.0, "{profile}");
+        if job.machine.dialect.seek_rate.is_some() {
+            let new = done.gcode.lines().filter(|l| l.starts_with("G0"));
+            assert!(new.clone().count() > 0 && new.clone().all(|l| !l.contains('F')), "{}", done.gcode);
+        }
+    }
+}
+
+#[test]
+fn a_g93_program_with_a_turns_is_optimized_on_the_community_firmware() {
+    let gcode = "T0 M6\nG0 Z15 A0\nG0 X-18 Y0\nG93\nG1 Z9 F10\nG1 X-10 F20\nG1 A90 F5\nG1 Z14 F10\n\
+        G1 A360 F1\nG1 X10 F4\nG1 Z9 F10\nG1 X15 A450 F4\nG1 Z15 F10\nG0 X-18\nM30\n";
+    let job = profile_job("ai-unverified/makera-z1-community.json", gcode);
+    let (_, done) = optimize(&job);
+    assert_passed(&done);
+    assert!(!done.plan.edits.is_empty(), "{}", done.gcode);
+    for line in done.gcode.lines().filter(|l| l.starts_with("G1")) {
+        assert!(line.contains(" F"), "{}", done.gcode);
+    }
+}
+
+/// With surface speed, F is not scaled down to the radius of a part: slow-down
+/// never raises it.
+#[test]
+fn slow_down_never_raises_a_surface_speed() {
+    // Out from the axis: a part near the end has a larger radius than the
+    // move as a whole.
+    let gcode = "T0 M6\nG0 Z15 A0\nG0 X-18 Y0\nG1 Z2 F200\nG1 X15 Z9 A360 F300\nG0 Z15\nM30\n";
+    let mut job = profile_job("ai-unverified/makera-z1-community.json", gcode);
+    job.optimize.slow_down =
+        Some(SlowDown { max_load: BTreeMap::from([(0, 3000.0)]), min_feed: 1.0 });
+    let (_, done) = optimize(&job);
+    assert_passed(&done);
+    let slowed = done.plan.edits.iter().any(|e| matches!(e.replacement, Replacement::Slow { .. }));
+    assert!(slowed, "{}", done.gcode);
+    let program = parse(&done.gcode, job.start, &job.machine.dialect).unwrap();
+    for m in program.moves.iter().filter(|m| m.motion != Motion::Rapid && m.end[3] != m.start[3]) {
+        assert!(matches!(m.feed, Some(Feed::Speed(f)) if f <= 300.0), "{:?}\n{}", m.feed, done.gcode);
     }
 }

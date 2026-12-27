@@ -256,6 +256,7 @@ fn share_of(feed: Option<Feed>, share: f64) -> Option<Feed> {
     feed.map(|feed| match feed {
         Feed::Speed(speed) => Feed::Speed(speed),
         Feed::Minutes(minutes) => Feed::Minutes(minutes * share),
+        Feed::Rapid(speed) => Feed::Rapid(speed),
     })
 }
 
@@ -2885,4 +2886,99 @@ fn a_slow_edit_in_g93_needs_usable_minutes() {
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_refused("G93\nG1 X10 F2\n", vec![minutes((0, 0.0), (0, 1.0), bad)]);
     }
+}
+
+// ---------------------------------------------------------------- the community Makera firmware
+
+fn community() -> Machine {
+    let mut machine = machine();
+    machine.dialect.rapid_has_own_feed = true;
+    machine.dialect.seek_rate = Some(2000.0);
+    machine
+}
+
+/// The output, and its moves as (G0, end X, feed).
+#[track_caller]
+fn moves_of(text: &str, edits: &[Edit], machine: &Machine) -> (String, Vec<(bool, f64, Option<Feed>)>) {
+    let out = emitted_on(text, edits, machine);
+    let moves = program_on(&out, machine).moves.iter()
+        .map(|m| (m.motion == Motion::Rapid, m.end[0], m.feed))
+        .collect();
+    (out, moves)
+}
+
+#[test]
+fn new_g0_lines_have_no_f_and_later_cuts_keep_theirs() {
+    let (cut, own) = (Some(Feed::Speed(600.0)), Some(Feed::Rapid(3000.0)));
+    let text = "G1 X10 F600\nG1 X20\nG0 X30 F3000\nG0 X40\nG1 X50\n";
+    let (out, moves) = moves_of(text, &[rapid((0, 0.0), (0, 1.0))], &community());
+    assert_eq!(moves, [(true, 10.0, None), (false, 20.0, cut), (true, 30.0, own), (true, 40.0, None), (false, 50.0, cut)], "{out}");
+    // A part of a G0 with its own F keeps it, each line by itself.
+    let text = "G0 X10 F3000\nG1 X20 F600\n";
+    let edit = relink_at((0, 0.5), (1, 0.5), 5.0, 1.0);
+    let (out, moves) = moves_of(text, &[edit], &community());
+    assert_eq!(moves[0], (true, 5.0, own), "{out}");
+    assert_eq!(moves.last(), Some(&(false, 20.0, cut)), "{out}");
+    for line in out.lines().filter(|l| l.starts_with("G0") && !l.contains("X5")) {
+        assert!(!line.contains('F'), "{out}");
+    }
+}
+
+#[test]
+fn a_g0_whose_own_f_does_not_fit_its_line_is_not_split_from_it() {
+    let mut machine = community();
+    machine.dialect.max_line_length = Some(8);
+    let program = program_on("G0 X10 F3000\n", &machine);
+    let plan = Plan { stopped_at: None, edits: vec![relink_at((0, 0.5), (0, 1.0), 5.0, 1.0)] };
+    assert!(emit(&program, &plan, &machine).is_err());
+}
+
+#[test]
+fn a_g93_move_keeps_an_f_on_each_of_its_parts() {
+    let text = "G93\nG1 X10 F2\nG1 X20 F4\n";
+    let minutes = |m| Some(Feed::Minutes(m));
+    let (out, moves) = moves_of(text, &[rapid((0, 0.5), (0, 1.0))], &community());
+    assert_eq!(moves, [(false, 5.0, minutes(0.25)), (true, 10.0, None), (false, 20.0, minutes(0.25))], "{out}");
+    let (out, moves) = moves_of(text, &[slow((0, 0.0), (0, 1.0), 100.0)], &community());
+    assert_eq!(moves.len(), 2, "{out}");
+    let linuxcnc = emitted_on(text, &[slow((0, 0.0), (0, 1.0), 100.0)], &machine());
+    assert_eq!(out, linuxcnc);
+}
+
+/// Shorter than one of the pieces that the firmware cuts an arc into, it would
+/// be run at speed 0 in G93.
+#[test]
+fn a_tiny_part_of_a_g93_arc_is_written_as_a_line() {
+    let text = "G0 X0 Y0 Z0\nG93\nG3 X20 Y0 I10 F2\n";
+    let edits = [rapid_part_of_arc()];
+    let out = emitted_on(text, &edits, &community());
+    assert!(out.contains("G1 X"), "{out}");
+    let usual = emitted_on(text, &edits, &machine());
+    assert!(!usual.contains("G1 X"), "{usual}");
+}
+
+/// Slows all but the first 0.5 percent of the arc, leaving a piece of 0.16 mm.
+fn rapid_part_of_arc() -> Edit {
+    slow((1, 0.005), (1, 1.0), 100.0)
+}
+
+/// With surface speed the firmware times each 5 mm of a line by its own radius:
+/// a part of a long move keeps its F. A short one is timed by the radius where
+/// it ends, so the F of a part of it is scaled to that.
+#[test]
+fn the_f_of_a_part_at_a_surface_speed() {
+    let mut machine = community();
+    machine.rotary = Some(RotaryAxis { feed_rule: FeedRule::SurfaceSpeed, ..table() });
+    let speed_of_rest = |text: &str| {
+        let (out, moves) = moves_of(text, &[rapid((1, 0.0), (1, 0.5))], &machine);
+        match moves.last() {
+            Some(&(false, _, Some(Feed::Speed(speed)))) => speed,
+            other => panic!("{other:?}\n{out}"),
+        }
+    };
+    assert_eq!(speed_of_rest("G0 Z20\nG1 X20 Z10 A90 F600\n"), 600.0);
+    // r ends at 6; the first half ends at 8, so it was run as if at 6.
+    assert_eq!(speed_of_rest("G0 Z10\nG1 Z6 A90 F600\n"), 600.0);
+    let (out, moves) = moves_of("G0 Z10\nG1 Z6 A90 F600\n", &[rapid((1, 0.5), (1, 1.0))], &machine);
+    assert!(matches!(moves[1], (false, _, Some(Feed::Speed(f))) if (f - 800.0).abs() < 0.01), "{out}");
 }

@@ -272,7 +272,7 @@ fn a_machine_file_survives_a_round_trip() {
     let dir = TempDir::new();
     let mut m = machine(Some(table()));
     m.rotary = Some(RotaryAxis { feed_rule: TURN_LENGTH, ..table() });
-    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), return_a: Some("G92.4 A0 R0".to_string()), max_line_length: Some(63), rapid_has_own_feed: true };
+    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), return_a: Some("G92.4 A0 R0".to_string()), max_line_length: Some(63), rapid_has_own_feed: true, seek_rate: Some(2000.0) };
     m.save(&dir.file("m.json")).unwrap();
     assert_eq!(Machine::load(&dir.file("m.json")).unwrap(), m);
 }
@@ -488,4 +488,99 @@ fn an_inverse_time_move_takes_its_minutes_but_no_axis_goes_faster_than_its_limit
         assert_near("A is slower", minutes(axes(1.0, 0.0, 0.0, 7200.0), 1.0, 0.001), 2.0);
         assert_near("nowhere", minutes(ZERO, 0.0, 0.0), 0.0);
     }
+}
+
+// The community Makera firmware: surface speed and the speed of G0
+
+/// Its machine: G0 at 2000, the table as that of the Z1.
+fn community() -> Machine {
+    let mut machine = with_rule(FeedRule::SurfaceSpeed);
+    machine.max_rate = [1200.0, 1200.0, 600.0, 3600.0];
+    machine.dialect.rapid_has_own_feed = true;
+    machine.dialect.seek_rate = Some(2000.0);
+    machine
+}
+
+#[test]
+fn surface_speed_counts_the_turn_alone_when_a_turns() {
+    let m = community();
+    let at = |y: f64, z: f64, a: f64| axes(0.0, y, z, a);
+    let to = |x: f64, y: f64, z: f64, a: f64| axes(x, y, z, a);
+    let p = 20.0 * PI;
+    for (name, from, to, path, feed, minutes) in [
+        // r = 10: 90 degrees are 15.7 mm of turn.
+        ("A alone", at(0.0, 10.0, 0.0), to(0.0, 0.0, 10.0, 90.0), 0.0, 100.0, p / 4.0 / 100.0),
+        // P = 2 pi 100 is more than 360: F is plain degrees per minute.
+        ("A alone, far out", at(0.0, 100.0, 0.0), to(0.0, 0.0, 100.0, 90.0), 0.0, 100.0, 0.9),
+        // Faster than F along XYZ: 40 mm in the time of 15.7.
+        ("with XYZ, longer path", at(0.0, 10.0, 0.0), to(4.0, 0.0, 10.0, 90.0), 4.0, 100.0, p / 4.0 / 100.0),
+        ("with XYZ, far out: no cap", at(0.0, 100.0, 0.0), to(1.0, 0.0, 100.0, 90.0), 1.0, 1000.0, 50.0 * PI / 1000.0),
+        ("A still", at(0.0, 10.0, 5.0), to(4.0, 0.0, 10.0, 5.0), 4.0, 100.0, 0.04),
+        // r at or below 0.1 counts as 1.
+        ("on the axis", at(0.0, 0.0, 0.0), to(0.0, 0.0, 0.0, 180.0), 0.0, 20.0, PI / 20.0),
+        ("just off it", at(0.0, 0.5, 0.0), to(0.0, 0.0, 0.5, 180.0), 0.0, 20.0, 0.5 * PI / 20.0),
+    ] {
+        let got = m.duration(&from, &to, path, Some(Feed::Speed(feed)));
+        assert!((got - minutes).abs() < 1e-9, "{name}: {got} {minutes}");
+    }
+    // Under the A limit: 360 degrees at 3600 per minute.
+    let got = m.duration(&ZERO, &axes(0.0, 0.0, 0.0, 360.0), 0.0, Some(Feed::Speed(1e5)));
+    assert_near("A limit", got, 0.1);
+}
+
+/// The firmware cuts a line into pieces of 5 mm, each timed by the radius where
+/// it ends.
+#[test]
+fn surface_speed_takes_the_radius_of_each_5_mm_of_a_line() {
+    let m = community();
+    // From r = 20 down to 10: the pieces end at 15 and 10, 45 degrees each.
+    let got = m.duration(&axes(0.0, 0.0, 20.0, 0.0), &axes(0.0, 0.0, 10.0, 90.0), 10.0, Some(Feed::Speed(100.0)));
+    assert_near("two pieces", got, (30.0 * PI + 20.0 * PI) / 8.0 / 100.0);
+}
+
+#[test]
+fn a_g0_with_a_seek_rate_takes_path_over_speed() {
+    let mut m = community();
+    m.max_rate = [3000.0, 3000.0, 600.0, 3600.0];
+    let z = axes(0.0, 0.0, 30.0, 0.0);
+    for (name, to, path, feed, minutes) in [
+        ("along the path", axes(30.0, 40.0, 30.0, 0.0), 50.0, None, 50.0 / 2000.0),
+        ("with A, the path counts", axes(100.0, 0.0, 30.0, 90.0), 100.0, None, 0.05),
+        ("A alone, degrees", axes(0.0, 0.0, 30.0, 720.0), 0.0, None, 720.0 / 2000.0),
+        ("Z is slower than that", axes(0.0, 0.0, 0.0, 0.0), 30.0, None, 0.05),
+        ("its own F", axes(30.0, 40.0, 30.0, 0.0), 50.0, Some(Feed::Rapid(100.0)), 0.5),
+        ("own F over the limit", axes(60.0, 0.0, 30.0, 0.0), 60.0, Some(Feed::Rapid(5000.0)), 0.02),
+    ] {
+        let got = m.duration(&z, &to, path, feed);
+        assert!((got - minutes).abs() < 1e-9, "{name}: {got} {minutes}");
+    }
+}
+
+#[test]
+fn surface_speed_has_a_name_in_a_machine_file() {
+    let text = r#""SurfaceSpeed""#;
+    assert_eq!(serde_json::from_str::<FeedRule>(text).unwrap(), FeedRule::SurfaceSpeed);
+    assert_eq!(serde_json::to_string(&FeedRule::SurfaceSpeed).unwrap(), text);
+}
+
+#[test]
+fn a_seek_rate_needs_an_own_feed_of_g0_and_must_be_positive() {
+    let mut m = community();
+    assert!(m.validate().is_ok());
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        m.dialect.seek_rate = Some(bad);
+        assert!(m.validate().is_err(), "{bad}");
+    }
+    m.dialect.seek_rate = Some(2000.0);
+    m.dialect.rapid_has_own_feed = false;
+    assert!(m.validate().is_err());
+}
+
+#[test]
+fn a_file_without_a_seek_rate_loads_and_is_written_as_before() {
+    let dir = TempDir::new();
+    let path = dir.file("m.json");
+    machine(None).save(&path).unwrap();
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("seek_rate"));
+    assert_eq!(Machine::load(&path).unwrap().dialect.seek_rate, None);
 }
