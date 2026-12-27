@@ -38,7 +38,7 @@ TIME_SLACK = 0.01   # seconds
 
 # camulator settings, mm and mm/min
 VOXEL = 0.25
-SETTINGS = {"min_air_run": 5.0, "lead_in": 1.0, "clearance": 5.0,
+SETTINGS = {"min_air_run": 5.0, "lead_in": 1.0, "retract_z": None,
             "plunge_gap": 1.0, "plunge_feed": 150.0}
 START_ABOVE = 30.0  # the start position is this far above the stock
 
@@ -46,8 +46,10 @@ START_ABOVE = 30.0  # the start position is this far above the stock
 # must be gone. Lower bounds worked out from generate.py: the passes that are
 # clear of the stock by more than the margin, ignoring the repeated depths, and
 # those after the tool change, which stay because Z is not stated again.
+# The inverse time program ends without M30, two turns of which were skipped once:
+# A is left as the program has it, so that saving is gone.
 KNOWN_AIR = {"gen_3axis_pocket_air": 0.25, "gen_4axis_air_toolchange": 0.10,
-             "gen_4axis_inverse_time": 0.25}
+             "gen_4axis_inverse_time": 0.15}
 NOTHING_TO_DO = {"gen_3axis_no_air"}  # the output must be byte identical
 
 

@@ -94,6 +94,7 @@ async function reload() {
   saved = text;
   setup.show(job);
   results.setGcode(job.gcode);
+  buttons();
   await setup.estimate();
 }
 
@@ -105,7 +106,8 @@ function buttons() {
   $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready() && setup.slowReady());
   $("#cancel").disabled = !(connected && running);
   $("#save").disabled = !(idle && optimized && !dirty && !saving);
-  $("#lock").disabled = $("#slow").disabled = !connected || Boolean(running);
+  // Nothing can be entered before the job is there: its arrival would undo it.
+  $("#lock").disabled = $("#slow").disabled = !connected || Boolean(running) || !setup.job;
   $("#progress").hidden = !running;
   $("#status").textContent = !connected ? "Disconnected, trying again"
     : running === "simulate" ? "Simulating" : running === "optimize" ? "Optimizing"

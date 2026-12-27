@@ -16,6 +16,7 @@ export function createSetup(app) {
   const invalid = new Set(); // inputs that do not hold a number
   const inputs = [...document.querySelectorAll("[data-path]")];
   const marginInput = $("[data-path='analysis.air_margin']");
+  const retract = $("#retract");
 
   const lookup = (path) => {
     const keys = path.split(".");
@@ -52,6 +53,7 @@ export function createSetup(app) {
     $("#shape").value = Object.keys(job.stock.shape)[0];
     $("#zzero").value = job.stock.z_zero;
     for (const input of inputs) fill(input);
+    fillRetract();
     drawMachines();
     fillSlow();
     draw();
@@ -64,11 +66,43 @@ export function createSetup(app) {
     invalid.delete(input);
   }
 
+  function fillRetract() {
+    retract.value = job.optimize.retract_z ?? "";
+    retract.classList.remove("invalid");
+    invalid.delete(retract);
+  }
+
+  // Empty is the recommended height, so not one of the inputs above.
+  retract.oninput = () => {
+    const ok = retract.validity.valid;
+    retract.classList.toggle("invalid", !ok);
+    if (!ok) {
+      invalid.add(retract);
+      return app.update();
+    }
+    invalid.delete(retract);
+    job.optimize.retract_z = retract.value === "" ? null : Number(retract.value);
+    changed();
+  };
+
+  function drawRetract() {
+    const heights = estimate?.retract;
+    // Rounded up, so that typing the shown number works.
+    const shown = (z) => Number((Math.ceil(z * 1000 - 1e-6) / 1000).toFixed(3));
+    retract.placeholder = heights ? `${shown(heights.recommended)}` : "";
+    const above = heights && heights.highest !== null && heights.recommended > heights.highest + 1e-6;
+    $("#retractNote").hidden = !above;
+    $("#retractNote").textContent = above
+      ? `the original never goes this high (highest Z ${shown(heights.highest)})` : "";
+  }
+
   /// What depends on the job, apart from the values of the inputs.
   function draw() {
     const shape = $("#shape").value;
     for (const name of ["Box", "Cylinder"]) $(`#${name}`).hidden = name !== shape;
     $("#rotary").hidden = $("#startA").hidden = !job.machine.rotary;
+    $("#endless").checked = Boolean(job.machine.rotary?.endless);
+    drawRetract();
     const size = job.stock.shape.Box?.y ?? job.stock.shape.Cylinder?.diameter;
     $("#zeroHint").textContent = `Y zero: ${fixed(-size / 2)} is the front edge, 0 the middle, ${fixed(size / 2)} the back edge.`;
     $("#notes").textContent = job.machine.notes;
@@ -88,6 +122,7 @@ export function createSetup(app) {
     changed();
   };
   $("#zzero").onchange = () => { job.stock.z_zero = $("#zzero").value; changed(); };
+  $("#endless").onchange = () => { job.machine.rotary.endless = $("#endless").checked; changed(); };
 
   // Slowing down for load. The controls are under the histogram.
 

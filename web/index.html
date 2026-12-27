@@ -58,6 +58,7 @@
     <div id="rotary">
       <label>Rotary center Y, from stock centerline (mm) <input type="number" step="any" data-path="machine.rotary.center.0"></label>
       <label>Rotary center Z, from stock centerline (mm) <input type="number" step="any" data-path="machine.rotary.center.1"></label>
+      <label><input id="endless" type="checkbox"> A may turn without limit</label>
     </div>
 
     <h2>Tools</h2>
@@ -79,7 +80,8 @@
       <h3>Optimize</h3>
       <label>Shortest air run to remove (mm) <input type="number" step="any" data-path="optimize.min_air_run"></label>
       <label>Lead-in before material (mm, at least 0.5) <input type="number" step="any" data-path="optimize.lead_in"></label>
-      <label>Clearance above stock (mm, at least 0.5) <input type="number" step="any" data-path="optimize.clearance"></label>
+      <label>Retract height (Z, mm) <input id="retract" type="number" step="any"></label>
+      <p id="retractNote" class="note" hidden></p>
       <label>Plunge gap (mm, at least 0.5) <input type="number" step="any" data-path="optimize.plunge_gap"></label>
       <label>Plunge feed (mm/min) <input type="number" step="any" data-path="optimize.plunge_feed"></label>
     </details>
@@ -116,7 +118,7 @@
 <section id="side" aria-label="Gcode and results">
   <div id="gcode" role="listbox" tabindex="0" aria-label="Gcode lines"><div></div></div>
   <div id="results">
-    <p class="warn">Chuck and clamps are not checked.</p>
+    <p class="warn">Chuck, clamps and soft jaws are not checked.</p>
     <div id="report"></div>
     <div id="summary"></div>
     <div id="histogramBox" hidden>

@@ -18,7 +18,8 @@ use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
 use camulator::machine::{Feed, Dialect, Machine};
 use camulator::optimize::{
-    line_fates, plan, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
+    line_fates, plan as plan_exactly, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement,
+    SlowDown,
 };
 use camulator::segment::{Path, Segment};
 use camulator::stock::{Stock, StockShape, ZZero};
@@ -39,7 +40,7 @@ fn dogleg() -> Machine {
     }
 }
 
-/// Program Z0 is the top surface, so the clearance plane is Z = clearance.
+/// Program Z0 is the top surface.
 fn stock() -> Stock {
     Stock {
         shape: StockShape::Box {
@@ -52,11 +53,30 @@ fn stock() -> Stock {
     }
 }
 
+/// In `settings`: a retract height of this much above the stock, also above
+/// one that turns.
+const ABOVE_STOCK: f64 = 5.0;
+
+fn plan(
+    program: &Program,
+    segments: &[Segment],
+    analysis: &Analysis,
+    machine: &Machine,
+    stock: &Stock,
+    settings: &OptimizeSettings,
+) -> camulator::geom::Result<Plan> {
+    let mut settings = settings.clone();
+    if settings.retract_z == Some(ABOVE_STOCK) {
+        settings.retract_z = Some(machine.clearance_z(stock, ABOVE_STOCK, program.rotates()));
+    }
+    plan_exactly(program, segments, analysis, machine, stock, &settings)
+}
+
 fn settings() -> OptimizeSettings {
     OptimizeSettings {
         min_air_run: 5.0,
         lead_in: 1.0,
-        clearance: 5.0,
+        retract_z: Some(ABOVE_STOCK),
         plunge_gap: 1.0,
         plunge_feed: 200.0,
         slow_down: None,
@@ -685,7 +705,7 @@ fn a_height_in_the_middle_of_a_run_does_not_raise_clear_z() {
 #[test]
 fn plunge_from_z_is_at_most_clear_z() {
     let settings = OptimizeSettings {
-        clearance: 0.5,
+        retract_z: Some(0.5),
         ..settings()
     };
     let program = program("G1 X10 Y1 F600\n");
@@ -787,35 +807,36 @@ fn max_radius() -> f64 {
 }
 
 #[test]
-fn clear_z_is_above_the_stock_and_above_its_largest_radius_with_rotation() {
+fn the_recommended_height_is_above_the_stock_and_its_largest_radius_with_rotation() {
     use ZZero::{Centerline, Surface};
     let turned = "G0 A90\nG1 X10 Y1 F600\n";
     let flat = "G1 X10 Y1 F600\n";
     let turned_later = "G1 X10 Y1 F600\nM5\nG0 A45\n";
     let cases: [(&str, ZZero, f64, &str, &[&str], Edit); 5] = [
-        // Surface zero is 5 above the axis: radius + clearance - 5 = radius.
+        // Surface zero is 5 above the axis: radius + 0.5 - 5.
         ("rotation, surface zero",
-         Surface, 0.0, turned, &["a", AIR10], relink((1, 0.0), (1, 1.0), max_radius(), 1.0)),
+         Surface, 0.0, turned, &["a", AIR10], relink((1, 0.0), (1, 1.0), max_radius() - 4.5, 1.0)),
         (
             "rotation, centerline zero",
             Centerline,
             0.0,
             turned,
             &["a", AIR10],
-            relink((1, 0.0), (1, 1.0), max_radius() + 5.0, 1.0),
+            relink((1, 0.0), (1, 1.0), max_radius() + 0.5, 1.0),
         ),
-        // Surface at Z5, clearance plane at Z10. The run is at Z0.
+        // Surface at Z5, retract height Z5.5. The run is at Z0.
         ("no rotation, centerline zero",
-         Centerline, 0.0, flat, &[AIR10], relink((0, 0.0), (0, 1.0), 10.0, 1.0)),
+         Centerline, 0.0, flat, &[AIR10], relink((0, 0.0), (0, 1.0), 5.5, 1.0)),
         ("rotation anywhere in the program raises every clear_z",
-         Surface, 0.0, turned_later, &[AIR10, "a"], relink((0, 0.0), (0, 1.0), max_radius(), 1.0)),
+         Surface, 0.0, turned_later, &[AIR10, "a"], relink((0, 0.0), (0, 1.0), max_radius() - 4.5, 1.0)),
         ("a start position away from zero counts as rotation",
-         Surface, 30.0, flat, &[AIR10], relink((0, 0.0), (0, 1.0), max_radius(), 1.0)),
+         Surface, 30.0, flat, &[AIR10], relink((0, 0.0), (0, 1.0), max_radius() - 4.5, 1.0)),
     ];
     for (name, z_zero, start_a, text, classes, expected) in cases {
         let stock = Stock { z_zero, ..stock() };
         let program = program_from(text, [0.0, 0.0, 0.0, start_a]);
-        let actual = plan_on(&program, classes, &dogleg(), &stock, &settings());
+        let recommended = OptimizeSettings { retract_z: None, ..settings() };
+        let actual = plan_on(&program, classes, &dogleg(), &stock, &recommended);
         assert_case(name, actual, &[expected]);
     }
 }
@@ -839,10 +860,9 @@ fn a_3_axis_machine_can_be_relinked() {
 
 type Field = fn(&mut OptimizeSettings) -> &mut f64;
 
-const FIELDS: [(&str, Field); 5] = [
+const FIELDS: [(&str, Field); 4] = [
     ("min_air_run", |s| &mut s.min_air_run),
     ("lead_in", |s| &mut s.lead_in),
-    ("clearance", |s| &mut s.clearance),
     ("plunge_gap", |s| &mut s.plunge_gap),
     ("plunge_feed", |s| &mut s.plunge_feed),
 ];
@@ -884,7 +904,7 @@ fn negative_and_non_finite_settings_are_errors() {
 #[test]
 fn bad_settings_are_errors_even_with_nothing_to_do() {
     let bad = OptimizeSettings {
-        clearance: -1.0,
+        retract_z: Some(f64::NAN),
         ..settings()
     };
     assert!(plan_with(&bad, "cccccccccc").is_err());
@@ -901,7 +921,7 @@ fn a_plunge_feed_of_zero_is_an_error() {
 
 #[test]
 fn every_other_setting_may_be_zero() {
-    for (name, field) in &FIELDS[..4] {
+    for (name, field) in &FIELDS[..3] {
         let mut zero = settings();
         *field(&mut zero) = 0.0;
         assert!(plan_with(&zero, AIR10).is_ok(), "{name}");
@@ -909,15 +929,15 @@ fn every_other_setting_may_be_zero() {
 }
 
 #[test]
-fn a_zero_clearance_and_gap_give_exactly_the_surface() {
+fn a_zero_plunge_gap_ends_the_way_down_at_the_surface() {
     let zero = OptimizeSettings {
-        clearance: 0.0,
+        retract_z: Some(0.5),
         plunge_gap: 0.0,
         ..settings()
     };
     assert_plan(
         plan_with(&zero, AIR10).unwrap(),
-        &[relink((0, 0.0), (0, 1.0), 0.0, 0.0)],
+        &[relink((0, 0.0), (0, 1.0), 0.5, 0.0)],
     );
 }
 
@@ -1660,9 +1680,20 @@ fn plans_for_many_random_analyses_are_sound() {
 
 // ---------------------------------------------------------------- skipped turns
 
+/// The plan where drop_turns takes what is left out of A.
+fn relinked_dropping(text: &str, classes: &[&str]) -> Plan {
+    let mut machine = dogleg();
+    machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
+    let mut program = parse(text, ZERO, &machine.dialect).unwrap_or_else(|e| panic!("{e}"));
+    program.moves.iter_mut().for_each(|m| m.certain = [true; 4]);
+    plan_on(&program, classes, &machine, &stock(), &settings())
+}
+
 /// The turns of each relink of the plan for this program.
 fn turns_of(text: &str, classes: &[&str]) -> Vec<i32> {
-    let plan = relinked(text, classes);
+    // drop_turns follows, far enough up that the same is left of any A.
+    let classes: Vec<&str> = classes.iter().copied().chain(["c"]).collect();
+    let plan = relinked_dropping(&format!("{text}G0 X40 A36000.5\nG92.4 A0 S0\n"), &classes);
     plan.edits
         .iter()
         .filter_map(|e| match e.replacement {
@@ -1700,8 +1731,8 @@ fn the_shortest_air_run_does_not_apply_where_turns_are_skipped() {
 #[test]
 fn g0_is_relinked_by_itself_only_to_skip_turns() {
     // After a cut, at the end of the program.
-    let unwinding = "G1 X10 A3600 F600\nG0 Z5\nG0 A0\n";
-    let plan = relinked(unwinding, &["cccccccccc", AIR10, AIR10]);
+    let unwinding = "G1 X10 A3600 F600\nG0 Z5\nG0 A0\nG0 X40 A36000.5\nG92.4 A0 S0\n";
+    let plan = relinked_dropping(unwinding, &["cccccccccc", AIR10, AIR10, "c"]);
     let expected = Replacement::Relink {
         clear_z: max_radius(),
         plunge_from_z: 5.0,
@@ -1713,6 +1744,28 @@ fn g0_is_relinked_by_itself_only_to_skip_turns() {
     let positioning = "G1 X10 F600\nG0 Z5\nG0 X50\nG1 X80\n";
     let plan = relinked(positioning, &["cccccccccc", AIR10, AIR10, AIR10]);
     assert!(plan.edits.iter().all(|e| e.from.move_id == 3), "{plan:?}");
+}
+
+/// Turning them back would cost what leaving them out saves, and would have to
+/// be done at a safe height.
+#[test]
+fn turns_are_not_left_out_where_they_would_have_to_be_turned_back() {
+    let long = "a".repeat(20);
+    let ends = ["", "M30\n", "M2\n"].map(String::from);
+    // Each would have to turn them back before drop_turns is reached.
+    let first = ["M6", "M100", "G92 A200", "G28 A0", "G28", "G53 G0 A200"];
+    let before_the_drop = first.map(|line| format!("{line}\nG92.4 A0 S0\n"));
+    for rest in ends.into_iter().chain(before_the_drop) {
+        let text = format!("G0 X0 A0\nG1 X30 A200 F600\n{rest}");
+        let classes = ["", &long];
+        let plan = relinked_dropping(&text, &classes);
+        let turns: Vec<_> = plan.edits.iter().filter(|e| skips(e)).collect();
+        assert!(turns.is_empty(), "{rest:?}: {turns:?}");
+    }
+}
+
+fn skips(edit: &Edit) -> bool {
+    matches!(edit.replacement, Replacement::Relink { turns, .. } if turns != 0)
 }
 
 #[test]

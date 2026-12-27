@@ -32,6 +32,7 @@ use std::time::{Duration, Instant};
 use camulator::analysis::{highest_loads, histogram, lines_in_range, rapid_cut_lines, totals};
 use camulator::gcode::parse;
 use camulator::job::{estimate_bytes, Job, Optimized, Simulation};
+use camulator::optimize::heights;
 use camulator::mesh;
 use camulator::tool::ToolLibrary;
 use camulator_server::{start, ServerConfig};
@@ -277,7 +278,8 @@ fn machine() -> Value {
     json!({
         "name": "fuzz", "notes": "made up",
         "rotary": {"center": [0.0, 0.0], "reversed": false,
-                   "feed_rule": {"extra": 0.0, "min_radius": 1.0, "rotary_only_max": 360.0}},
+                   "feed_rule": {"extra": 0.0, "min_radius": 1.0, "rotary_only_max": 360.0},
+                   "endless": false},
         "max_rate": [1200.0, 1200.0, 600.0, 3600.0],
         "rapid_is_straight": true, "decimals": 3,
         "dialect": {"drop_turns": null, "return_a": null, "max_line_length": null, "rapid_has_own_feed": false}
@@ -295,7 +297,7 @@ fn job(gcode: &str, voxel: f64) -> Value {
         "start": [0.0, 0.0, 10.0, 0.0],
         "voxel": voxel, "granularity": 1.0,
         "analysis": {"air_margin": voxel, "workers": 2},
-        "optimize": {"min_air_run": 1.0, "lead_in": 1.0, "clearance": 2.0,
+        "optimize": {"min_air_run": 1.0, "lead_in": 1.0, "retract_z": 2.0,
                      "plunge_gap": 1.0, "plunge_feed": 300.0, "slow_down": null}
     })
 }
@@ -637,7 +639,13 @@ fn sequence(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
                 let job: Job = serde_json::from_value(held.clone()).map_err(|e| e.to_string())?;
                 let program = parse(&job.gcode, job.start, &job.machine.dialect);
                 let want = program.map(|p| {
-                    json!({"bytes": estimate_bytes(&job.stock, job.voxel), "tools_used": p.tools_used()})
+                    {
+                        let h = heights(&p, &job.machine, &job.stock);
+                        let retract = json!({"lowest": h.lowest, "recommended": h.recommended,
+                                             "highest": h.highest});
+                        json!({"bytes": estimate_bytes(&job.stock, job.voxel),
+                               "tools_used": p.tools_used(), "retract": retract})
+                    }
                 });
                 match want {
                     Ok(want) if reply.status == 200 && reply.json()? == want => {}

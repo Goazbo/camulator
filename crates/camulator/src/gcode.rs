@@ -149,6 +149,9 @@ pub struct Program {
     /// The optimizer may not skip turns of A in this program, see
     /// clarified_architecture.txt section 6.2.1.
     pub keeps_turns: bool,
+    /// The highest Z stated in G90 by a line that is no move, as the machine
+    /// came from an unknown place.
+    pub unmoved_z: Option<f64>,
 }
 
 pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
@@ -183,6 +186,28 @@ impl Move {
             at[v] = center[v] + radius * angle.sin();
         }
         at
+    }
+
+    /// The lowest and highest of each axis along the way.
+    pub fn extent(&self) -> [[f64; 2]; 4] {
+        let mut extent: [[f64; 2]; 4] = std::array::from_fn(|k| {
+            [self.start[k].min(self.end[k]), self.start[k].max(self.end[k])]
+        });
+        if let Motion::Arc { plane, center, sweep } = self.motion {
+            let [u, v, _] = plane_axes(plane);
+            let from = (self.start[v] - center[v]).atan2(self.start[u] - center[u]).to_degrees();
+            // Where the arc is farthest along an axis: every quarter of a turn.
+            let (low, high) = (from.min(from + sweep), from.max(from + sweep));
+            let mut quarter = (low / 90.0).ceil();
+            while quarter * 90.0 <= high {
+                let at = self.at((quarter * 90.0 - from) / sweep);
+                for k in [u, v] {
+                    extent[k] = [extent[k][0].min(at[k]), extent[k][1].max(at[k])];
+                }
+                quarter += 1.0;
+            }
+        }
+        extent
     }
 
     /// XYZ path length in mm.
@@ -255,6 +280,8 @@ pub(crate) struct ALine {
     pub(crate) target: Option<Range<usize>>,
     /// M2 or M30.
     pub(crate) ends: bool,
+    /// M6 or an unknown M code, which may move A.
+    pub(crate) loses: bool,
 }
 
 /// Reads a line that the parser has accepted. `dialect` is the one it parsed
@@ -285,6 +312,7 @@ pub(crate) fn a_line(text: &str, dialect: &Dialect) -> ALine {
             .filter(|_| block.axes_are_targets())
             .map(|span| span.start + bom..span.end + bom),
         ends: block.ends_program,
+        loses: block.change_tool || block.unknown_m.is_some(),
     }
 }
 

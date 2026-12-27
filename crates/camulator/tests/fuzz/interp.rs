@@ -239,6 +239,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         let mut offsets: [Option<f64>; 3] = [None; 3];
         let (mut radius, mut feed, mut code, mut inverse) = (None, None, None, None);
         let (mut home, mut g92, mut other, mut change) = (false, None, false, false);
+        let mut lost = false;
         for &(letter, value) in &all {
             if !value.is_finite() {
                 return Err(format!("line {}: a number I cannot read", line + 1));
@@ -255,6 +256,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 'M' => {
                     other = true;
                     change |= value == 6.0;
+                    lost |= ![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0, 30.0].contains(&value);
                     ended |= value == 2.0 || value == 30.0;
                 }
                 'G' => match (value * 10.0).round() as i64 {
@@ -316,7 +318,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 }
             }
         }
-        if home || change {
+        if home || change || lost {
             certain = [false; 4];
         }
         read.barrier |= other || home || g92.is_some();

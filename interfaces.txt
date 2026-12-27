@@ -20,8 +20,9 @@ errors, to catch typing mistakes.
              "start": [X, Y, Z, A],
              "voxel": mm, "granularity": mm,
              "analysis": {"air_margin": mm, "workers": count},
-             "optimize": {"min_air_run","lead_in","clearance","plunge_gap",
-                          "plunge_feed": mm/min,
+             "optimize": {"min_air_run","lead_in",
+                          "retract_z": Z | null,
+                          "plunge_gap", "plunge_feed": mm/min,
                           "slow_down": null
                                      | {"max_load": {"<T number>": mm3/min},
                                         "min_feed"}}}
@@ -38,9 +39,15 @@ errors, to catch typing mistakes.
     the thinnest side of the stock, and in practice at most half the thinnest
     pass. A program may have at most 5 million lines and 10 million segments.
     workers: more than 64 count as 64.
-    clearance is above the stock. plunge_gap: how far above the end of the way
+    retract_z: where relinks go up and travel, a Z in program coordinates, from
+    the zero as it was at the start, whatever G92 does. null, also when left
+    out, is the recommended height: the higher of the lowest that may be used,
+    0.5 mm above the stock (above all that a turning table sweeps), and the
+    highest Z that the original states in G90 or reaches from a place that was
+    stated (not by G28, G30, G53). A height below the lowest is refused. A
+    "clearance" of an old job is read and dropped. plunge_gap: how far above the end of the way
     down G0 ends and plunge_feed begins. lead_in: how far before material a G0
-    along the path ends. All three are at least 0.5 mm. slow_down lowers the F of
+    along the path ends. Both are at least 0.5 mm. slow_down lowers the F of
     feed moves with a load above the max_load of their tool, but not below
     min_feed (mm/min, or degrees/min when only A moves). A tool without an entry
     is not slowed for its load; an entry for a tool that the program does not
@@ -67,6 +74,10 @@ errors, to catch typing mistakes.
                         plus this, mm
         min_radius      mm
         rotary_only_max mm
+      endless           A may turn without limit. May be left out: false. If
+                        false, turns of A are left out only so far that the
+                        output stays within the lowest and highest A of the
+                        original
     max_rate            [X, Y, Z, A], mm/min and degrees/min
     rapid_is_straight   whether G0 goes in a straight line
     decimals            what the controller resolves. F is written with these,
@@ -118,7 +129,11 @@ Job
                              simulation unless only "optimize" differs. 409
                              while a run is going. A refused PUT changes
                              nothing.
-  GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T]}
+  GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T],
+                                  "retract": {"lowest", "recommended",
+                                              "highest": Z | null}}
+                             retract: the retract heights of the job; highest:
+                             the original's highest Z.
                              bytes: what a run needs for voxel grids at most;
                              null if the voxel size is unusable.
                              tools_used: T numbers with a feed move, ascending.
@@ -230,6 +245,7 @@ Optimized result: 409 while there is none.
       200 {"report": {"passed": bool, "surface_differences", "surface_voxels",
                       "deep_differences", "largest_cluster",
                       "new_rapid_cuts": [line of the new program],
+                      "out_of_bounds": [line of the new program],
                       "minutes_before", "minutes_after",
                       "highest_loads_before", "highest_loads_after"},
            "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted" | "Slowed"],
@@ -238,6 +254,8 @@ Optimized result: 409 while there is none.
       place the program has not stated; else [].
       highest_loads_*: {"<T number>": mm3/min}, one for each tool that cuts.
       fates: one per original line.
+      out_of_bounds: lines of the new program that go or cut where the original
+      never did (clarified_architecture.txt 7). Fails.
   GET /api/optimized/gcode?override=true|false
       200 text/plain; charset=utf-8, the file byte for byte, with
       Content-Disposition: attachment. 409 if the report did not pass and
@@ -275,12 +293,14 @@ analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
            "T1 FROM to TO mm3/min: MINUTES min" for each tool that cuts.
 optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.
+           "retract height H mm", the one used, and "the original never goes
+           this high (highest Z H mm)" if it is above that.
            With slow_down also "slow edits: N", and for each tool that cuts
            "highest load of T1 before X mm3/min",
            "highest load of T1 after X mm3/min", one decimal.
            A warning if nothing was made faster after some line, as it cuts where
            X, Y, Z or A was never stated.
-           A reminder that chuck and clamps are not checked. Original G0 moves
+           A reminder that chuck, clamps and soft jaws are not checked. Original G0 moves
            that cut are warnings.
 
 OUT may not be the job or the --gcode file. After an error OUT is as before.

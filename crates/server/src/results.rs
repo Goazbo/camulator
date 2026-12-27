@@ -103,6 +103,7 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
         "deep_differences": r.deep_differences,
         "largest_cluster": r.largest_cluster,
         "new_rapid_cuts": r.new_rapid_cuts,
+        "out_of_bounds": r.out_of_bounds,
         "minutes_before": r.minutes_before,
         "minutes_after": r.minutes_after,
         "highest_loads_before": highest_loads(&before.analysis, &before.segments),

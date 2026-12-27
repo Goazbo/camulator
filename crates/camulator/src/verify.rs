@@ -10,6 +10,10 @@ use crate::segment::Segment;
 use crate::sim::{Progress, ToolMap};
 use crate::voxel::{blank, VoxelGrid, MATERIAL};
 
+mod bounds;
+
+pub use bounds::{bounds, Side};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub passed: bool,
@@ -27,6 +31,9 @@ pub struct Report {
     /// G0 cut first in the original. Compared voxel by voxel, so it needs no
     /// mapping between the two programs. Fails.
     pub new_rapid_cuts: Vec<LineId>,
+    /// Lines in the new program that go or cut where the original never did:
+    /// see `bounds`. Fails. `compare` leaves it empty.
+    pub out_of_bounds: Vec<LineId>,
     pub minutes_before: f64,
     pub minutes_after: f64,
 }
@@ -207,6 +214,7 @@ impl Comparison {
             deep_differences: self.deep_differences,
             largest_cluster: self.largest_cluster,
             new_rapid_cuts,
+            out_of_bounds: Vec::new(),
             minutes_before: minutes(before_segments),
             minutes_after: minutes(after_segments),
         }

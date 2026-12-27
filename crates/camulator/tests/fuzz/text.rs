@@ -194,7 +194,7 @@ pub fn job(seed: u64) -> Job {
         optimize: OptimizeSettings {
             min_air_run: 1.0,
             lead_in: 0.5,
-            clearance: 1.0,
+            retract_z: None,
             plunge_gap: 0.5,
             plunge_feed: 100.0,
             slow_down: r.chance(3).then(|| SlowDown {

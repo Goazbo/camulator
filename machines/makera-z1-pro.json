@@ -4,6 +4,7 @@
   "rotary": {
     "center": [0.0, 0.0],
     "reversed": true,
+    "endless": true,
     "feed_rule": { "extra": 30.0, "min_radius": 1.0, "rotary_only_max": 360.0 }
   },
   "max_rate": [1200.0, 1200.0, 600.0, 1800.0],

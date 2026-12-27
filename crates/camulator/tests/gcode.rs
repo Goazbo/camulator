@@ -1230,24 +1230,41 @@ fn a_second_g92_replaces_the_shift() {
 }
 
 #[test]
-fn g92_as_the_first_command_refers_to_the_start_position() {
-    let p = run_from("G92 X0 Y0 Z0 A0\nG0 X1 A10\n", START);
+fn g92_refers_to_where_the_program_has_said_it_is() {
+    let p = run_from("G0 X1 Y2 Z3 A4\nG92 X0 Y0 Z0 A0\nG0 X1 A10\n", START);
     assert_eq!(state(&p).shift, [1.0, 2.0, 3.0, 4.0]);
     assert_eq!(last_move(&p).end, [2.0, 2.0, 3.0, 14.0]);
 }
 
+/// The position the job starts from is a guess: the zero would be at it.
+#[test]
+fn g92_on_an_axis_that_was_never_stated_is_refused() {
+    for axis in ["X", "Y", "Z", "A"] {
+        for before in ["", "G91\nG0 X5 Y5 Z5 A5\n", "G90\n"] {
+            let text = format!("{before}G92 {axis}0\n");
+            let error = parse(&text, START, &Dialect::default()).expect_err(&text);
+            let lines = before.lines().count() as u32;
+            assert_eq!(error.line, Some(lines), "{text:?}");
+            let wanted = format!("before the program has said where {axis} is");
+            assert!(error.message.contains(&wanted), "{text:?}: {}", error.message);
+            assert!(error.message.contains("move there in G90 first"), "{}", error.message);
+        }
+    }
+    assert_eq!(error_line("G0 X1 Y1\nG92 X0 Z0\n"), 1);
+}
+
 #[test]
 fn g92_values_are_absolute_in_g91_and_follow_the_units() {
-    let p = run_from("G91\nG92 X5\nG0 X1\n", axes(10.0, 0.0, 0.0));
+    let p = run_from("G0 X10\nG91\nG92 X5\nG0 X1\n", axes(10.0, 0.0, 0.0));
     assert_eq!(state(&p).shift[0], 5.0);
     assert_eq!(last_move(&p).end[0], 11.0); // relative: unaffected
-    let p = run_from("G20\nG92 X1 A10\n", axes(25.4, 0.0, 0.0));
+    let p = run_from("G0 X25.4 A0\nG20\nG92 X1 A10\n", axes(25.4, 0.0, 0.0));
     assert_close(&state(&p).shift, &[0.0, 0.0, 0.0, -10.0]);
 }
 
 #[test]
 fn g92_shifts_arcs_as_a_whole() {
-    let p = run_from("F100\nG92 X10 Y0\nG3 X0 Y10 I-10\n", axes(110.0, 0.0, 0.0));
+    let p = run_from("F100\nG0 X110 Y0\nG92 X10 Y0\nG3 X0 Y10 I-10\n", axes(110.0, 0.0, 0.0));
     let m = last_move(&p);
     assert_center_sweep(m, [100.0, 0.0, 0.0], 90.0);
     assert_close(&m.end, &axes(100.0, 10.0, 0.0));
@@ -1515,7 +1532,7 @@ fn a_g0_from_an_unknown_position_states_its_axes() {
 
 #[test]
 fn g92_and_drop_turns_leave_certainty_as_it_is() {
-    assert_eq!(certain("G0 X1\nG92 X0 Y0\nG0 X5\n"), "X");
+    assert_eq!(certain("G0 X1 Y1\nG92 X0 Y0\nG0 X5\n"), "XY");
     assert_eq!(certain("G0 A725\nG92.4 A0 S0\nG0 X5\n"), "A");
     assert_eq!(certain("G0 X1\nG92.1\nG0 X5\n"), "X");
 }
@@ -1668,14 +1685,11 @@ fn turns_of_a_may_be_skipped_unless_a_line_needs_them() {
         (false, "M6\nG0 A0\nG92 A0\n"),
         (true, "G92.1\n"),
         (true, "G92.2\n"),
-        (true, "G28 X0\nG92 A0\n"),
         (true, "G92 A0\nG28\nG92.4 A0 S0\n"),
     ] {
         let p = run_with_drop_turns("G92.4 A0 S0", &format!("{start}{rest}"));
         assert_eq!(p.keeps_turns, keeps, "{rest:?}");
     }
-    // Nothing is known about A before the first line states it.
-    assert!(run("G92 A0\n").keeps_turns);
 }
 
 #[test]

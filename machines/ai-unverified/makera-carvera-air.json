@@ -7,6 +7,7 @@
       0.0
     ],
     "reversed": true,
+    "endless": true,
     "feed_rule": {
       "extra": 30.0,
       "min_radius": 1.0,

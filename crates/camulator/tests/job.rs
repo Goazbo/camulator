@@ -7,14 +7,17 @@ use std::sync::Mutex;
 use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::{parse, LineContent, Motion};
-use camulator::geom::Axes;
+use camulator::geom::{Axes, LineId};
 use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
 use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
-use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement, SlowDown};
+use camulator::optimize::{
+    heights, line_fates, Heights, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
+};
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
-use camulator::verify::Report;
+use camulator::segment::split;
+use camulator::verify::{bounds, Report, Side};
 use camulator::voxel::{create, VoxelGrid, MATERIAL};
 use common::{centerline_stock, every_voxel, TempDir, EPS};
 
@@ -73,7 +76,7 @@ fn job(gcode: &str) -> Job {
         optimize: OptimizeSettings {
             min_air_run: 5.0,
             lead_in: 1.0,
-            clearance: 2.0,
+            retract_z: None,
             plunge_gap: 1.0,
             plunge_feed: 300.0,
             slow_down: None,
@@ -161,6 +164,7 @@ fn unusual_job() -> Job {
         center: [2.0, -3.5],
         reversed: true,
         feed_rule: FeedRule::TurnLength { extra: 30.0, min_radius: 1.5, rotary_only_max: 360.0 },
+        endless: true,
     };
     let machine = Machine {
         name: "other".to_string(),
@@ -191,7 +195,7 @@ fn unusual_job() -> Job {
         optimize: OptimizeSettings {
             min_air_run: 7.5,
             lead_in: 1.25,
-            clearance: 3.5,
+            retract_z: Some(3.5),
             plunge_gap: 0.75,
             plunge_feed: 123.0,
             slow_down: Some(SlowDown {
@@ -638,12 +642,11 @@ fn invalid_optimize_settings_are_an_error() {
 
     job.optimize.plunge_feed = 100.0;
     for (gap, allowed) in [(0.0, false), (0.49, false), (0.5, true)] {
-        for [clearance, plunge_gap, lead_in] in [[gap, 1.0, 1.0], [1.0, gap, 1.0], [1.0, 1.0, gap]] {
-            job.optimize.clearance = clearance;
+        for [plunge_gap, lead_in] in [[gap, 1.0], [1.0, gap]] {
             job.optimize.plunge_gap = plunge_gap;
             job.optimize.lead_in = lead_in;
             let refusal = job.optimize(&before, &Watch::default()).err().map(|e| e.to_string());
-            assert_eq!(refusal.is_none(), allowed, "{clearance} {plunge_gap} {lead_in}: {refusal:?}");
+            assert_eq!(refusal.is_none(), allowed, "{plunge_gap} {lead_in}: {refusal:?}");
             assert!(allowed || refusal.unwrap().contains("at least 0.5 mm"));
         }
     }
@@ -722,7 +725,7 @@ fn a_raster_loses_its_air_in_place_although_g0_is_crooked() {
     let mut job = job(RASTER);
     job.machine.rapid_is_straight = false;
     // High, so that lifting over the part is slower than the G0 along the path.
-    job.optimize.clearance = 20.0;
+    job.optimize.retract_z = Some(20.0);
     let (before, optimized) = optimize(&job);
     let edits = &optimized.plan.edits;
     assert!(edits.iter().all(|e| e.replacement == Replacement::Rapid), "{edits:?}");
@@ -759,13 +762,14 @@ fn air_on_a_table_rotary_axis_is_removed() {
 /// A groove all around a cylinder, thirty turns of air along it, and another
 /// groove. Then the table unwinds.
 const TURNS_IN_AIR: &str = "T1 M6\nG0 X5 Y0 Z8 A0\nG1 Z4 F300\nG1 A360\nG1 Z8\n\
-    G1 X15 A11160 F1000\nG1 Z4 F300\nG1 A11520\nG0 Z8\nG0 A0\nM30\n";
+    G1 X15 A11160 F1000\nG1 Z4 F300\nG1 A11520\nG0 Z8\nG0 A0\nG92.4 A0 S0\nM30\n";
 
 #[test]
 fn turns_in_the_air_are_skipped_and_the_part_is_the_same() {
     let mut job = job(TURNS_IN_AIR);
     job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
     job.machine = rotary_machine();
+    job.machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
     let (before, optimized) = optimize(&job);
     assert_passed(&optimized);
     assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
@@ -834,11 +838,13 @@ fn optimized(passed: bool) -> Optimized {
         deep_differences: u64::from(!passed),
         largest_cluster: u64::from(!passed),
         new_rapid_cuts: vec![],
+        out_of_bounds: vec![],
         minutes_before: 1.0,
         minutes_after: 0.5,
     };
     let simulation = Simulation { program, segments: vec![], grid, analysis };
-    Optimized { gcode, plan: Plan::default(), simulation, report }
+    let heights = Heights { lowest: 0.5, recommended: 0.5, highest: None };
+    Optimized { gcode, plan: Plan::default(), simulation, report, heights, retract_z: 0.5 }
 }
 
 #[test]
@@ -1315,6 +1321,7 @@ fn a_relink_that_is_slower_at_the_g0_speed_is_not_made() {
         center: [-1.6382925026118755, 1.050587061792612],
         reversed: true,
         feed_rule: FeedRule::Path,
+        endless: true,
     });
     job.machine.max_rate = [4442.0, 3601.0, 679.0, 13077.0];
     job.stock = Stock {
@@ -1330,7 +1337,7 @@ fn a_relink_that_is_slower_at_the_g0_speed_is_not_made() {
     job.optimize = OptimizeSettings {
         min_air_run: 0.71,
         lead_in: 0.5,
-        clearance: 0.5,
+        retract_z: None,
         plunge_gap: 1.777262001298368,
         plunge_feed: 455.0,
         slow_down: None,
@@ -1432,4 +1439,268 @@ fn a_program_of_too_many_lines_is_refused() {
     let gcode = "\n".repeat(5_000_001);
     let error = parse(&gcode, [0.0; 4], &Dialect::default()).unwrap_err();
     assert!(error.message.contains("5000000 lines"), "{error}");
+}
+
+/// A as the program names it and on the machine, where the program loses A and
+/// where it ends.
+fn a_where_it_is_lost(simulation: &Simulation) -> Vec<(String, Option<f64>, f64)> {
+    let lines = &simulation.program.lines;
+    let lost = |text: &str| ["M6", "M100", "M30"].iter().any(|code| text.contains(code));
+    let last = lines.len() - 1;
+    (lines.iter().enumerate())
+        .filter(|(i, line)| *i == last || lost(&line.text))
+        .map(|(_, line)| {
+            let state = &line.state_after;
+            let seen = state.position[3].map(|a| a - state.shift[3]);
+            (line.text.trim_end().to_string(), seen, state.shift[3])
+        })
+        .collect()
+}
+
+/// Two turns of air that the next G0 A0 would take back. Skipped turns must not
+/// be left for what follows: a tool change, an unknown code, the next run.
+#[test]
+fn turns_are_not_left_skipped_where_a_is_lost_or_the_program_ends() {
+    let turning = "T1 M6\nG0 X10 Y0 Z11 A0\nG1 Z8 F300\nG1 A720 F3000\nG0 Z30\nG0 A0\n";
+    for end in ["M30\n", "", "M6\nG0 X30 Y0 Z11 A0\nG1 Z8 F300\nG0 Z30\nM30\n",
+        "M100\nG0 X30 Y0 Z11 A0\nG1 Z8 F300\nG0 Z30\nM30\n"]
+    {
+        let mut job = job(&format!("{turning}{end}"));
+        job.stock = centerline_stock(StockShape::Box { x: 60.0, y: 20.0, z: 20.0 });
+        job.machine = rotary_machine();
+        let (before, optimized) = optimize(&job);
+        assert_passed(&optimized);
+        assert_eq!(
+            a_where_it_is_lost(&optimized.simulation),
+            a_where_it_is_lost(&before),
+            "{}",
+            optimized.gcode
+        );
+    }
+}
+
+/// The lowest and highest A that the machine goes to.
+fn a_range(simulation: &Simulation) -> [f64; 2] {
+    let ends = simulation.program.moves.iter().flat_map(|m| [m.start[3], m.end[3]]);
+    ends.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], a| [low.min(a), high.max(a)])
+}
+
+/// The short way from A350 to the next A0 is on to 360, and so on: a table that
+/// cannot wind up must not be taken there.
+#[test]
+fn a_table_that_is_not_endless_stays_in_the_range_of_the_original() {
+    let soft = "T1 M6\nG0 X-10 Y0 Z30 A0\nG0 Z8\nG1 X10 F300\nG1 X20\nG0 Z30\nG0 A350\nG0 Z8\n\
+        G1 X30\nG0 Z30\nG0 A0\nG0 Z8\nG1 X40\nG0 Z30\nG0 A350\nG0 Z8\nG1 X50\nG0 Z30\nG0 A0\n";
+    let wind: String = (0..6)
+        .map(|i| format!("G0 X{} Z30\nG0 A0\nG1 Z8 F200\nG1 A350 F2000\nG0 Z30\n", 5 + 5 * i))
+        .collect();
+    let wind = format!("T1 M6\nG0 X-10 Y0 Z30 A0\n{wind}G0 A0\n");
+    for program in [soft.to_string(), wind] {
+        for endless in [false, true] {
+            let mut job = job(&format!("{program}G92.4 A0 R0\n"));
+            job.stock = centerline_stock(StockShape::Cylinder { length: 60.0, diameter: 20.0 });
+            job.machine = rotary_machine();
+            job.machine.dialect.return_a = Some("G92.4 A0 R0".to_string());
+            job.machine.rotary = job.machine.rotary.map(|a| RotaryAxis { endless, ..a });
+            let (before, optimized) = optimize(&job);
+            assert_passed(&optimized);
+            let [low, high] = a_range(&before);
+            let [new_low, new_high] = a_range(&optimized.simulation);
+            let within = new_low >= low - 1e-6 && new_high <= high + 1e-6;
+            assert_eq!(within, !endless, "{new_low}..{new_high}\n{}", optimized.gcode);
+        }
+    }
+}
+
+/// Below the stock there may be a spoilboard: what the program feeds there is
+/// cut, whatever the stock says.
+#[test]
+fn a_feed_below_the_stock_is_never_air() {
+    // The stock is 5 thick.
+    let mut job = job(
+        "T1 M6\nG0 X-15 Y-3 Z2\nG1 Z-5.5 F100\nG1 X35 F600\nG1 X45\nG1 Y3\nG0 Z2\nG0 X0 Y0\n",
+    );
+    job.optimize.min_air_run = 2.0;
+    let (before, optimized) = optimize(&job);
+    let below = |s: &Simulation| {
+        let moves = s.program.moves.iter();
+        let deep = moves.filter(|m| m.start[2] < -5.0 && m.end[2] < -5.0);
+        deep.map(|m| (m.motion, m.start, m.end)).collect::<Vec<_>>()
+    };
+    assert_eq!(below(&optimized.simulation), below(&before), "{}", optimized.gcode);
+    assert!(below(&before).iter().all(|m| m.0 == Motion::Linear));
+}
+
+// the retract height
+
+#[test]
+fn the_recommended_retract_height_is_the_highest_the_original_states() {
+    let cut = "G0 X-15 Y0 Z7\nG1 Z-1 F300\nG1 X35 F600\n";
+    for (program, lowest, highest, recommended) in [
+        (format!("T1 M6\n{cut}G0 Z12\nG0 X0\nG0 Z3\n"), 0.5, Some(12.0), 12.0),
+        // Not what G53 names, nor a guessed start.
+        (format!("T1 M6\n{cut}G53 G0 Z50\nG0 Z3\n"), 0.5, Some(7.0), 7.0),
+        // Reached in G91 from a place that was stated.
+        (format!("T1 M6\n{cut}G91\nG0 Z20\nG90\n"), 0.5, Some(19.0), 19.0),
+        // Stated from an unknown place, so it is no move.
+        (format!("T1 M6\nG28\nG0 Z30\n{cut}"), 0.5, Some(30.0), 30.0),
+        // The top of an arc.
+        (format!("T1 M6\n{cut}G0 Z2\nG18 G2 X45 Z2 I5 K0 F600\n"), 0.5, Some(7.0), 7.0),
+        (format!("T1 M6\nG0 X-15 Y0 Z0.2\nG1 X35 F600\n"), 0.5, Some(0.2), 0.5),
+    ] {
+        let job = job(&program);
+        let parsed = parse(&job.gcode, job.start, &job.machine.dialect).unwrap();
+        let heights = heights(&parsed, &job.machine, &job.stock);
+        assert_eq!(heights, Heights { lowest, highest, recommended }, "{program}");
+    }
+}
+
+#[test]
+fn relinks_go_up_to_the_retract_height_of_the_job() {
+    let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\n");
+    for (given, used) in [(None, "G0 Z12\n"), (Some(3.0), "G0 Z3\n"), (Some(14.0), "G0 Z14\n")] {
+        job.optimize.retract_z = given;
+        let (_, optimized) = optimize(&job);
+        assert_passed(&optimized);
+        assert!(optimized.gcode.contains(used), "{given:?}: {}", optimized.gcode);
+    }
+}
+
+#[test]
+fn a_retract_height_too_close_to_the_stock_is_refused_with_the_lowest_that_works() {
+    let mut job = job("T1 M6\nG0 X-15 Y0 Z5\nG1 Z-1 F300\nG1 X35 F600\n");
+    for height in [0.4, -3.0] {
+        job.optimize.retract_z = Some(height);
+        let error = job.optimize(&simulate(&job), &Watch::default()).unwrap_err();
+        assert!(error.message.contains("Z0.5"), "{error}");
+    }
+    job.optimize.retract_z = Some(0.5);
+    optimize(&job);
+}
+
+#[test]
+fn a_job_with_the_clearance_of_old_loads_without_it() {
+    let dir = TempDir::new();
+    let path = dir.file("job.json");
+    let mut wanted = unusual_job();
+    wanted.optimize.retract_z = None;
+    let mut json = saved_json(&path);
+    json["optimize"]["clearance"] = 5.0.into();
+    json["optimize"].as_object_mut().unwrap().remove("retract_z");
+    std::fs::write(&path, json.to_string()).unwrap();
+    let loaded = Job::load(&path).unwrap();
+    assert_eq!(loaded, wanted);
+    loaded.save(&path).unwrap();
+    assert!(saved_json(&path)["optimize"].get("clearance").is_none());
+}
+
+// the bound check
+
+/// The lines of `output` that the bound check names, against the program of the
+/// job, with the retract height at Z7.
+fn out_of_bounds(job: &Job, output: &str) -> Vec<LineId> {
+    let parsed = |text: &str| {
+        let program = parse(text, job.start, &job.machine.dialect).unwrap();
+        let segments = split(&program, &job.machine, &job.stock, job.granularity, &|| false);
+        (program, segments.unwrap())
+    };
+    let (a, b) = (parsed(&job.gcode), parsed(output));
+    let tools = job.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect();
+    let [original, output] = [&a, &b].map(|(program, segments)| Side { program, segments });
+    bounds(original, output, &job.machine, &job.stock, &tools, 7.0, 2, &Watch::default()).unwrap()
+}
+
+/// Two holes with a wall between, and a look beside the stock. The stock is
+/// X 0..20, Z -5..0.
+const TWO_HOLES: &str = "T1 M6\nG0 X-8 Y0 Z7\nG0 Z-2\nG0 Z7\nG0 X4\nG1 Z-2 F300\nG1 Z7\n\
+    G0 X16\nG1 Z-2\nG1 Z7\nG0 X4\n";
+
+#[test]
+fn planted_errors_go_where_the_original_never_went() {
+    let job = job(TWO_HOLES);
+    assert_eq!(out_of_bounds(&job, TWO_HOLES), [] as [LineId; 0]);
+    for (what, from, to, line) in [
+        // Through the wall.
+        ("a G0 Z line is lost", "G1 Z7\nG0 X16\n", "G0 X16\n", 6),
+        ("up and over are swapped", "G1 Z7\nG0 X16\n", "G0 X16\nG0 Z7\n", 6),
+        ("X is shifted", "G0 X16\nG1 Z-2\n", "G0 X11\nG1 Z-2\n", 8),
+        ("Y is shifted", "G0 X16\nG1 Z-2\n", "G0 X16 Y3\nG1 Z-2\nY0\n", 8),
+        ("Z is shifted", "G1 Z-2 F300\n", "G1 Z-3.5 F300\n", 5),
+        // Only beside the stock: nothing of the stock is cut.
+        ("a travel below, beside the stock", "G0 Z-2\nG0 Z7\n", "G0 Z-2\nG0 X-5\nG0 Z7\n", 3),
+        // Above the stock: nothing is cut at all.
+        ("higher than ever", "G0 X16\n", "G0 Z9\nG0 X16\nG0 Z7\n", 7),
+        ("farther than ever", "G0 X16\n", "G0 X25\nG0 X16\n", 7),
+    ] {
+        assert!(TWO_HOLES.contains(from), "{what}");
+        let output = TWO_HOLES.replacen(from, to, 1);
+        let found = out_of_bounds(&job, &output);
+        assert!(found.contains(&line), "{what}: {found:?}\n{output}");
+    }
+}
+
+#[test]
+fn a_wrong_a_goes_where_the_original_never_went() {
+    let flats = "T1 M6\nG0 X4 Y0 Z7 A0\nG1 Z1 F300\nG1 X12\nG0 Z7\nG0 A90\nG1 Z1\nG1 X4\nG0 Z7\n";
+    let mut job = job(flats);
+    job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+    job.machine = rotary_machine();
+    assert_eq!(out_of_bounds(&job, flats), [] as [LineId; 0]);
+    let turned = flats.replace("A90", "A45");
+    assert!(out_of_bounds(&job, &turned).contains(&6));
+    // A turn at the retract height cuts nothing, but the table may not wind up.
+    let wound = flats.replace("G0 A90\n", "G0 A450\nG0 A90\n");
+    assert_eq!(out_of_bounds(&job, &wound), [] as [LineId; 0]);
+    job.machine.rotary = job.machine.rotary.map(|a| RotaryAxis { endless: false, ..a });
+    assert_eq!(out_of_bounds(&job, &wound), [5, 6]);
+}
+
+#[test]
+fn what_the_optimizer_makes_stays_in_bounds() {
+    for text in [TWO_HOLES, AIR_IN_A_LINE, FOUR_AXIS, TURNS_IN_AIR] {
+        let mut job = job(text);
+        if text.contains('A') {
+            job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+            job.machine = rotary_machine();
+            job.machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
+        }
+        let (_, optimized) = optimize(&job);
+        assert_eq!(optimized.report.out_of_bounds, [] as [LineId; 0], "{}", optimized.gcode);
+    }
+}
+
+/// After a return_a or drop_turns line the turns that were skipped before it are
+/// still on the table, which the program no longer sees.
+#[test]
+fn a_table_that_is_not_endless_has_no_turns_left_after_a_reset_of_the_count() {
+    for reset in ["G92.4 A0 R0\n", "G92.4 A0 S0\n"] {
+        let mut job = job(&format!(
+            "T1 M6\nF2000\nG0 X-15 Y0 Z30 A0\nG1 A2434.55\n{reset}G1 A-1800\n"
+        ));
+        job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+        job.machine = rotary_machine();
+        job.machine.rotary = job.machine.rotary.map(|a| RotaryAxis { endless: false, ..a });
+        job.machine.dialect.return_a = Some("G92.4 A0 R0".to_string());
+        job.machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
+        let (before, optimized) = optimize(&job);
+        assert_passed(&optimized);
+        let [low, high] = a_range(&before);
+        let [new_low, new_high] = a_range(&optimized.simulation);
+        assert!(new_low >= low - 1e-6 && new_high <= high + 1e-6, "{}", optimized.gcode);
+    }
+}
+
+/// G28 goes from where A is to 0: turns that were skipped would be turned back
+/// by it, in no time that is counted.
+#[test]
+fn turns_are_not_left_skipped_where_a_is_homed() {
+    for home in ["G28 A0\n", "G28\n", "G53 G0 A0\n"] {
+        let mut job = job(&format!("T1 M6\nF2000\nG0 X-15 Y0 Z30 A0\nG1 A1450\n{home}"));
+        job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+        job.machine = rotary_machine();
+        let (_, optimized) = optimize(&job);
+        assert_passed(&optimized);
+        let last = optimized.simulation.program.moves.last().unwrap();
+        assert_eq!(last.end[3], 1450.0, "{}", optimized.gcode);
+    }
 }

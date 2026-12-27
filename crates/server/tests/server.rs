@@ -381,7 +381,7 @@ fn job(gcode: &str) -> Value {
         "granularity": 1.0,
         "analysis": {"air_margin": 0.5, "workers": 2},
         "optimize": {
-            "min_air_run": 5.0, "lead_in": 1.0, "clearance": 2.0,
+            "min_air_run": 5.0, "lead_in": 1.0, "retract_z": 2.0,
             "plunge_gap": 1.0, "plunge_feed": 300.0, "slow_down": null
         }
     })
@@ -566,7 +566,10 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     server.set_job(&two);
     // 40 x 20 x 10 voxels of 4 bytes, twice for a slab and a view each. T2 only
     // makes a G0.
-    assert_eq!(server.fetch("/api/job/estimate"), json!({"bytes": 128000, "tools_used": [1, 3]}));
+    // The program states Z5, above the 0.5 mm over the stock.
+    let retract = json!({"lowest": 0.5, "recommended": 5.0, "highest": 5.0});
+    let wanted = json!({"bytes": 128000, "tools_used": [1, 3], "retract": retract});
+    assert_eq!(server.fetch("/api/job/estimate"), wanted);
     // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540
     // layers and two views of every third voxel.
     two["voxel"] = json!(0.01);
@@ -1246,7 +1249,7 @@ fn optimize_removes_the_air_and_nothing_else() {
     assert_keys(
         report,
         &["passed", "surface_differences", "surface_voxels", "deep_differences",
-          "largest_cluster", "new_rapid_cuts", "minutes_before", "minutes_after",
+          "largest_cluster", "new_rapid_cuts", "out_of_bounds", "minutes_before", "minutes_after",
           "highest_loads_before", "highest_loads_after"],
     );
     assert_eq!(report["passed"], true);

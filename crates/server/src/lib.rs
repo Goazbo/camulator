@@ -133,7 +133,7 @@ fn first_job(machines: &Path) -> Job {
         optimize: OptimizeSettings {
             min_air_run: 5.0,
             lead_in: 0.5,
-            clearance: 0.5,
+            retract_z: None,
             plunge_gap: 0.5,
             plunge_feed: 300.0,
             slow_down: None,

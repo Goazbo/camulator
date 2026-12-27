@@ -4,7 +4,7 @@ use camulator::analysis::{highest_loads, Class};
 use camulator::cut::cut;
 use camulator::job::{Job, Limits, Optimized, Simulation};
 use camulator::machine::Feed;
-use camulator::optimize::Replacement;
+use camulator::optimize::{heights, Replacement};
 use camulator::segment::Segment;
 use camulator::sim::Progress;
 use camulator::voxel::{create, VoxelGrid, MATERIAL};
@@ -83,6 +83,7 @@ pub fn check(job: &Job, extra: Extra, events: &mut Events) -> Result<bool, Strin
     }
     plan_keeps_cuts(&before, &done)?;
     paths(job, &before, &done, &input, &output)?;
+    bounds(job, &done, &input, &output)?;
     lines(job, &input, &output)?;
     time(job, &input, &output)?;
     load(job, &before, &done, events)?;
@@ -377,15 +378,8 @@ fn paths(
     let mut relinking: Option<([f64; 4], bool)> = None;
     let fastest = input.iter().map(|l| l.after.rapid_feed).fold(0.0, f64::max);
     let known = |step: &Step| input[step.line].after.rapid_feed > 0.0;
-    let zero = job.stock.program_zero();
-    let rotates = input.iter().filter_map(|l| l.step).any(|s| s.from[3] != 0.0 || s.to[3] != 0.0);
-    let top = match &job.machine.rotary {
-        Some(a) if rotates => {
-            a.center[1] + job.stock.max_radius() + a.center[0].hypot(a.center[1])
-        }
-        _ => job.stock.bounds().max[2],
-    };
-    let clear = top + job.optimize.clearance - zero[2];
+    let recommended = heights(&before.program, &job.machine, &job.stock).recommended;
+    let clear = job.optimize.retract_z.unwrap_or(recommended);
     for step in input.iter().filter_map(|line| line.step) {
         let mut t = 0.0;
         while let Some(edit) = edits.peek() {
@@ -422,7 +416,7 @@ fn paths(
                         let safe = clear.max(start[2]).max(step.at(b)[2]);
                         let gap_ok = plunge_from_z >= end[2] - tol
                             && plunge_from_z <= end[2] + job.optimize.plunge_gap + tol;
-                        if clear_z < safe - tol || !gap_ok || plunge_feed != job.optimize.plunge_feed
+                        if (clear_z - safe).abs() > tol || !gap_ok || plunge_feed != job.optimize.plunge_feed
                         {
                             return Err(format!(
                                 "bad relink heights: ends at input line {}, {edit:?}, needs {safe}",
@@ -655,6 +649,37 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
             }
         }
     }
+    // A, as the program names it, is the very same where it is lost and at the
+    // end: skipped turns are not left for what follows.
+    let lost = |lines: &[LineRead]| -> Vec<Option<f64>> {
+        let last = lines.len().saturating_sub(1);
+        let loses = |line: &LineRead| {
+            words(line.text).iter().any(|&(c, n)| c == 'M' && loses_a(n))
+        };
+        let visible = |a: &crate::interp::After| a.known[3].then_some(a.at[3] - a.shift[3]);
+        // Homing of A goes from where A is: what it was before the line.
+        let homes = |line: &LineRead| {
+            let words = words(line.text);
+            let g = |code: f64| words.iter().any(|&(c, n)| c == 'G' && n == code);
+            let axis = |of: &str| words.iter().any(|&(c, _)| of.contains(c));
+            (g(28.0) || g(30.0)) && (axis("A") || !axis("XYZ")) || g(53.0) && axis("A")
+        };
+        (lines.iter().enumerate())
+            .flat_map(|(i, line)| {
+                let before = (i > 0 && homes(line)).then(|| visible(&lines[i - 1].after));
+                let here = (i == last || loses(line)).then(|| visible(&line.after));
+                before.into_iter().chain(here)
+            })
+            .collect()
+    };
+    let (a, b) = (lost(input), lost(output));
+    let same = |(a, b): (&Option<f64>, &Option<f64>)| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-5 + tolerance(job),
+        (a, b) => a == b,
+    };
+    if a.len() != b.len() || !a.iter().zip(&b).all(same) {
+        return Err(format!("turns are left: A where lost and at the end {a:?} became {b:?}"));
+    }
     // What the controller remembers at the end.
     if let (Some(a), Some(b)) = (input.last(), output.last()) {
         let (a, b) = (a.after, b.after);
@@ -678,6 +703,134 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+/// Whether an M code may move A: a tool change, or one that is not known.
+fn loses_a(code: f64) -> bool {
+    ![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0, 30.0].contains(&code)
+}
+
+/// The output stays in the ranges of the input, and each of its places below
+/// the retract height is one of the input or straight above one, at the same
+/// X, Y and A.
+fn bounds(
+    job: &Job,
+    done: &Optimized,
+    input: &[LineRead],
+    output: &[LineRead],
+) -> Result<(), String> {
+    let tol = 3.0 * tolerance(job) + 1e-5;
+    let retract = done.retract_z;
+    let endless = job.machine.rotary.as_ref().is_some_and(|a| a.endless);
+    let steps: Vec<Step> = input.iter().filter_map(|l| l.step).collect();
+    let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 4];
+    let samples = |step: &Step| {
+        let count = if step.arc.is_some() { 64 } else { 4 };
+        let step = *step;
+        (0..=count).map(move |i| step.at(f64::from(i) / f64::from(count)))
+    };
+    // Finer for the ranges: an arc may reach farther than a few samples.
+    let fine = |step: &Step| {
+        let count = if step.arc.is_some() { 4096 } else { 1 };
+        let step = *step;
+        (0..=count).map(move |i| step.at(f64::from(i) / f64::from(count)))
+    };
+    for at in steps.iter().flat_map(fine) {
+        for k in 0..4 {
+            range[k] = [range[k][0].min(at[k]), range[k][1].max(at[k])];
+        }
+    }
+    range[2][1] = range[2][1].max(retract);
+    for step in output.iter().filter_map(|l| l.step).filter(|s| s.known_way) {
+        for at in samples(&step) {
+            // Arcs are sampled, and may reach a hair farther than the samples.
+            let slack = if step.arc.is_some() { tol + 0.02 } else { tol + 1e-4 };
+            for k in 0..4 {
+                let limited = k < 3 || !endless;
+                if limited && (at[k] < range[k][0] - slack || at[k] > range[k][1] + slack) {
+                    return Err(format!(
+                        "out of range: output line {} goes to {at:?}, axis {k} of the input is {:?}",
+                        step.line + 1,
+                        range[k]
+                    ));
+                }
+            }
+            if at[2] < retract - tol && !steps.iter().any(|s| is_above(s, at, tol)) {
+                return Err(format!(
+                    "goes where the input never went: output line {} at {at:?}, below {retract}",
+                    step.line + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Is `at` on the way of this step, or straight above a place of it?
+fn is_above(step: &Step, at: [f64; 4], tol: f64) -> bool {
+    // A piece of an arc that is not quite round has a circle of its own.
+    let tol = tol + step.arc.map_or(0.0, |a| (a.radii[1] - a.radii[0]).abs());
+    // How far the place at t is off in X, Y and A, whole turns aside.
+    let off = |t: f64| {
+        let p = step.at(t);
+        let a = at[3] - p[3];
+        (p[0] - at[0]).hypot(p[1] - at[1]).hypot(a - 360.0 * (a / 360.0).round())
+    };
+    let good = |t: f64| off(t) <= tol && step.at(t)[2] <= at[2] + tol;
+    // From a place near enough, is one as far as it stays near low enough? At
+    // the edge of an arc many places are near, at other heights.
+    let around = |near: f64| {
+        [0.0, 1.0].iter().any(|&end| {
+            let (mut inside, mut outside) = (near, end);
+            for _ in 0..50 {
+                let middle = (inside + outside) / 2.0;
+                if off(middle) <= tol {
+                    inside = middle;
+                } else {
+                    outside = middle;
+                }
+            }
+            good(inside)
+        })
+    };
+    if good(0.0) || good(1.0) {
+        return true;
+    }
+    let (from, to) = (step.from, step.to);
+    if step.arc.is_none() {
+        // Linear in t: the nearest, for each count of whole turns in reach.
+        let d = [to[0] - from[0], to[1] - from[1], to[3] - from[3]];
+        let length = d.iter().map(|d| d * d).sum::<f64>();
+        if length == 0.0 {
+            return false;
+        }
+        let turns = |a: f64| ((a - at[3]) / 360.0).round() as i64;
+        let (first, last) = (turns(from[3].min(to[3])), turns(from[3].max(to[3])));
+        return (first..=last).any(|n| {
+            let goal = [at[0], at[1], at[3] + 360.0 * n as f64];
+            let start = [from[0], from[1], from[3]];
+            let dot: f64 = (0..3).map(|k| (goal[k] - start[k]) * d[k]).sum();
+            good((dot / length).clamp(0.0, 1.0))
+        });
+    }
+    // An arc: the best of many places, then closer around it.
+    let count = 8192;
+    let t = |i: i32| f64::from(i.clamp(0, count)) / f64::from(count);
+    (0..=count).any(|i| {
+        let near = off(t(i)) <= off(t(i - 1)) && off(t(i)) <= off(t(i + 1));
+        near && {
+            let (mut low, mut high) = (t(i - 1), t(i + 1));
+            for _ in 0..50 {
+                let (a, b) = (low + (high - low) / 3.0, high - (high - low) / 3.0);
+                if off(a) < off(b) {
+                    high = b;
+                } else {
+                    low = a;
+                }
+            }
+            good(low) || off(low) <= tol && around(low)
+        }
+    })
 }
 
 /// Without slowing down the program must not take longer.

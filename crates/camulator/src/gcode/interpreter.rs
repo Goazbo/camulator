@@ -4,7 +4,7 @@ use super::arc;
 use super::block::{check_smoothieware, without_bom, Block, DropTurns, LineResult, G92};
 use super::{
     after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
-    Warning, SAME,
+    Warning, AXIS_LETTERS, SAME,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Feed;
@@ -90,6 +90,7 @@ impl Interpreter {
                 moves: Vec::new(),
                 warnings: Vec::new(),
                 keeps_turns: false,
+                unmoved_z: None,
             },
         }
     }
@@ -258,10 +259,7 @@ impl Interpreter {
     fn apply_g92(&mut self, g92: G92, block: &Block) -> LineResult<()> {
         match g92 {
             G92::Set => {
-                if block.axes[3].is_some() {
-                    self.renamed_a = true;
-                    self.program.keeps_turns |= !self.certain[3];
-                }
+                self.renamed_a |= block.axes[3].is_some();
                 for axis in 0..4 {
                     let Some(written) = block.axes[axis] else {
                         continue;
@@ -273,6 +271,14 @@ impl Interpreter {
                         return Err("G92 on an axis that a tool change, a tool length or an \
                             unknown M code may have moved: give its position in G90 before"
                             .into());
+                    }
+                    // The zero would be at a guessed place.
+                    if !self.certain[axis] {
+                        let letter = char::from(AXIS_LETTERS[axis]);
+                        return Err(format!(
+                            "G92 before the program has said where {letter} is: set the zero \
+                            on the machine instead and remove this line, or move there in G90 first"
+                        ));
                     }
                     self.state.shift[axis] = position - self.value(axis, written);
                 }
@@ -376,6 +382,10 @@ impl Interpreter {
                 return Err("cutting move from an unknown position".into());
             }
             self.state.position = target;
+            if let Some(z) = target[2].filter(|_| self.state.absolute && block.axes[2].is_some()) {
+                let highest = self.program.unmoved_z.map_or(z, |other| other.max(z));
+                self.program.unmoved_z = Some(highest);
+            }
             return Ok(None);
         };
         let motion = match mode {

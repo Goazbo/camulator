@@ -1680,7 +1680,7 @@ fn slow_edits_of_lines_arcs_turns_g91_and_g92_mean_the_same_path() {
     let texts = [
         "G1 X10 F600\nG1 X20 Y5\nX30\n",
         "G91\nG1 X10 F600\nX10 Y5\nX10\nG90\nX0\n",
-        "G92 X5 Y1\nG1 X10 F600\nX20 Y5\nX30\n",
+        "G0 X0 Y0\nG92 X5 Y1\nG1 X10 F600\nX20 Y5\nX30\n",
         "F600\nG3 X10 I5\nX20 I5\nG1 X30\n",
         "G91\nF600\nG2 X10 I5\nX10 I5\nG1 X10\n",
         "G0 Z10\nG1 X10 A360 F600\nX20 A720\nX30\n",
@@ -2004,7 +2004,7 @@ fn is_motion_line(line: &str) -> bool {
 }
 
 fn random_program(random: &mut Random, machine: &Machine) -> String {
-    let mut text = String::from("G1 X1 F600\n");
+    let mut text = String::from("G0 X0 Y0 Z0 A0\nG1 X1 F600\n");
     for i in 0..30 {
         let state = program_on(&text, machine).lines.last().unwrap().state_after.clone();
         let mut line = random_line(random, &state);
@@ -2299,7 +2299,7 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
     let settings = OptimizeSettings {
         min_air_run: random.pick(&[0.0, 2.0, 5.0]),
         lead_in: random.pick(&[0.0, 1.0, 3.0]),
-        clearance: 5.0,
+        retract_z: None,
         plunge_gap: 1.0,
         plunge_feed: 200.0,
         slow_down: random.pick(&[false, true]).then(|| SlowDown {
@@ -2663,7 +2663,7 @@ fn turning_plan(random: &mut Random, program: &Program, machine: &Machine) -> Pl
     let settings = OptimizeSettings {
         min_air_run: random.pick(&[0.0, 5.0, 30.0]),
         lead_in: 0.0,
-        clearance: 50.0,
+        retract_z: Some(50.0),
         plunge_gap: 1.0,
         plunge_feed: 200.0,
         slow_down: None,
@@ -2672,8 +2672,8 @@ fn turning_plan(random: &mut Random, program: &Program, machine: &Machine) -> Pl
 }
 
 /// The parser is the judge of what the output does to the table. Every program
-/// move goes from the same angle the same way, and no relink turns more than
-/// half a turn. Returns how many relinks skipped turns.
+/// move goes from the same angle the same way, and no relink turns farther for
+/// the turns it leaves out. Returns how many relinks skipped turns.
 fn judge_turns(text: &str, plan: &Plan, machine: &Machine) -> usize {
     let before = program_on(text, machine);
     let out = emit(&before, plan, machine).unwrap_or_else(|e| panic!("{e} for {text}"));
@@ -2714,7 +2714,23 @@ fn judge_turns(text: &str, plan: &Plan, machine: &Machine) -> usize {
         let travel = travels.next().unwrap_or_else(|| panic!("no travel for {e:?}\n{context}"));
         assert!(near(travel.end[0], end[0]), "{travel:?} for {e:?}\n{context}");
         assert!(same_angle(travel.end[3], end[3]), "{travel:?} for {e:?}\n{context}");
-        assert!((travel.end[3] - travel.start[3]).abs() < 180.0 + NEAR, "{travel:?}\n{context}");
+        let full = end[3] - start[3] - 360.0 * f64::from(turns);
+        assert!(near(travel.end[3] - travel.start[3], full), "{travel:?}\n{context}");
+        // Not all turns may be left out: but leaving some out turns less.
+        assert!(full.abs() <= (end[3] - start[3]).abs() + NEAR, "{context}");
+    }
+    // Where A is lost and where the program ends, it is what the input has.
+    let lost = |program: &Program| {
+        let last = program.lines.len() - 1;
+        (program.lines.iter().enumerate())
+            .filter(|(i, l)| *i == last || l.text.contains("M6"))
+            .map(|(_, l)| l.state_after.position[3].map(|a| a - l.state_after.shift[3]))
+            .collect::<Vec<_>>()
+    };
+    let (a, b) = (lost(&before), lost(&after));
+    assert_eq!(a.len(), b.len(), "{context}");
+    for (a, b) in a.into_iter().zip(b) {
+        assert!(a.zip(b).map_or(a == b, |(a, b)| near(a, b)), "{a:?} became {b:?}\n{context}");
     }
     skips
 }
@@ -2724,7 +2740,9 @@ fn judge_random_turns(seeds: std::ops::Range<u64>, programs: usize) {
     for seed in seeds {
         let mut random = seeded(seed);
         for _ in 0..programs {
-            let text = turning_program(&mut random);
+            // drop_turns at the end, far enough up that the same is left of any
+            // A, so that some turns can be left out.
+            let text = turning_program(&mut random) + "G90\nG0 X10000 A36000.5\nG92.4 A0 S0\n";
             // The program may rename or home an axis where it cannot.
             if parse(&text, ZERO, &drops().dialect).is_err() {
                 continue;

@@ -386,6 +386,10 @@ export function createResults(app) {
       const where = report.new_rapid_cuts.slice(0, LISTED).map((l) => l + 1).join(", ");
       parts.push(el("p", { className: "bad" }, `New G0 moves cut material, at lines of the new file: ${where}`));
     }
+    if (report.out_of_bounds.length) {
+      const where = report.out_of_bounds.slice(0, LISTED).map((l) => l + 1).join(", ");
+      parts.push(el("p", { className: "bad" }, `The new file goes where the original never went: lines ${where}`));
+    }
     $("#report").replaceChildren(...parts);
   }
 

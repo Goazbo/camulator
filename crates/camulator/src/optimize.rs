@@ -6,26 +6,89 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{Motion, Move, Program};
-use crate::geom::{positive, zero_or_more, Axes, Error, LineId, MoveId, Result, Vec3};
+use crate::geom::{positive, sane, zero_or_more, Axes, Error, LineId, MoveId, Result, Vec3};
 use crate::machine::{Feed, Machine};
 use crate::segment::{Path, Segment};
 use crate::stock::Stock;
 
 mod slow;
+mod turns;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "SettingsRead")]
 pub struct OptimizeSettings {
     pub min_air_run: f64,
     pub lead_in: f64,
-    /// Above the stock.
-    pub clearance: f64,
+    /// Where relinks go up and travel, in program coordinates: the zero as it
+    /// was at the start, whatever G92 does. None is the recommended height.
+    pub retract_z: Option<f64>,
     /// Gap where the rapid down ends and the plunge feed starts.
     pub plunge_gap: f64,
     pub plunge_feed: f64,
     /// None leaves every feed as it is.
     #[serde(default)]
     pub slow_down: Option<SlowDown>,
+}
+
+/// As in a job file, which may still have the `clearance` of old.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsRead {
+    min_air_run: f64,
+    lead_in: f64,
+    #[serde(default)]
+    retract_z: Option<f64>,
+    /// Above the stock. Not used any more.
+    #[serde(default, rename = "clearance")]
+    _clearance: Option<f64>,
+    plunge_gap: f64,
+    plunge_feed: f64,
+    #[serde(default)]
+    slow_down: Option<SlowDown>,
+}
+
+impl From<SettingsRead> for OptimizeSettings {
+    fn from(read: SettingsRead) -> Self {
+        let SettingsRead { min_air_run, lead_in, retract_z, plunge_gap, .. } = read;
+        let SettingsRead { plunge_feed, slow_down, .. } = read;
+        OptimizeSettings {
+            min_air_run,
+            lead_in,
+            retract_z,
+            plunge_gap,
+            plunge_feed,
+            slow_down,
+        }
+    }
+}
+
+/// The least retract height above the stock, plunge gap and lead-in, in mm.
+pub(crate) const MIN_GAP: f64 = 0.5;
+
+/// What the retract height of a job may be and is, in program coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Heights {
+    /// Lower is too close to the stock.
+    pub lowest: f64,
+    /// The highest of `lowest` and `highest`.
+    pub recommended: f64,
+    /// The highest Z of the original: stated in G90, or reached from a place
+    /// that was. None if there is none.
+    pub highest: Option<f64>,
+}
+
+pub fn heights(program: &Program, machine: &Machine, stock: &Stock) -> Heights {
+    let lowest = machine.clearance_z(stock, MIN_GAP, program.rotates());
+    let moves = program.moves.iter().filter_map(|m| {
+        if m.certain[2] {
+            Some(m.extent()[2][1])
+        } else {
+            m.stated[2].then_some(m.end[2])
+        }
+    });
+    let highest = moves.chain(program.unmoved_z).reduce(f64::max);
+    let recommended = highest.map_or(lowest, |highest| highest.max(lowest));
+    Heights { lowest, recommended, highest }
 }
 
 /// Feed moves with a higher load get a lower F.
@@ -122,6 +185,16 @@ pub fn plan(
 ) -> Result<Plan> {
     check_mm(program)?;
     check_settings(settings)?;
+    let heights = heights(program, machine, stock);
+    let retract_z = settings.retract_z.unwrap_or(heights.recommended);
+    if retract_z < heights.lowest - SAME {
+        // Rounded up, so that the named height works.
+        let lowest = (heights.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
+        return Err(Error::new(format!(
+            "a retract height of Z{retract_z} is too low: G0 would come too close to the \
+             stock; the lowest that works is Z{lowest}"
+        )));
+    }
     if analysis.results.len() != segments.len() {
         return Err(Error::new("the analysis does not belong to these segments"));
     }
@@ -130,10 +203,11 @@ pub fn plan(
         segments,
         machine,
         settings,
-        joinable: joinable(program, segments, analysis),
+        joinable: joinable(program, segments, analysis, stock),
         blocked_before: blocked_before(program),
-        clear_z: machine.clearance_z(stock, settings.clearance, program.rotates()),
+        clear_z: retract_z,
         turns: program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]),
+        skipped: turns::Turns::new(program, machine),
         fastest_rapid: program.fastest_rapid(),
     };
     let stopped_at = planner.stop_at_a_guessed_cut(analysis)?;
@@ -145,6 +219,7 @@ pub fn plan(
             continue;
         }
         let mut end = planner.run_end(at);
+        let done = edits.len();
         if segments[at].rapid {
             // Only the G0 up to the next feed move, which may start its own run:
             // they are replaced only if that skips turns.
@@ -152,6 +227,12 @@ pub fn plan(
             edits.extend(planner.edits(at, end)?);
         } else {
             edits.extend(planner.edits(at, planner.lead_in(at, end))?);
+        }
+        for edit in &edits[done..] {
+            if let Replacement::Relink { turns, .. } = edit.replacement {
+                let line = planner.moves(edit.to.move_id, edit.to.move_id)?[0].line;
+                planner.skipped.skip(line as usize, turns);
+            }
         }
         at = end;
     }
@@ -230,10 +311,11 @@ struct Planner<'a> {
     /// Per segment: it may be part of a run.
     joinable: Vec<bool>,
     blocked_before: Vec<usize>,
-    /// The clearance plane, in program coordinates.
+    /// The retract height.
     clear_z: f64,
     /// Whether the program ever turns A, or states it.
     turns: bool,
+    skipped: turns::Turns,
     /// See Program::fastest_rapid.
     fastest_rapid: Option<f64>,
 }
@@ -395,6 +477,8 @@ impl Planner<'_> {
 
         // Where A changes by whole turns, is_certain has asked for A.
         let turns = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
+        let at = (last.line as usize, last.move_id as usize);
+        let turns = self.skipped.allowed(self.program, at.0, turns);
 
         let [up, over, down, end] = relink_path(start, end, turns, clear_z, plunge_from_z);
         let speed = self.new_rapid(first.line);
@@ -421,12 +505,14 @@ fn check_settings(settings: &OptimizeSettings) -> Result<()> {
     let values = [
         ("minimum air run", settings.min_air_run),
         ("lead-in", settings.lead_in),
-        ("clearance", settings.clearance),
         ("plunge gap", settings.plunge_gap),
         ("plunge feed", settings.plunge_feed),
     ];
     for (name, value) in values {
         zero_or_more(&format!("the {name}"), value)?;
+    }
+    if let Some(z) = settings.retract_z.filter(|&z| !sane(z)) {
+        return Err(Error::new(format!("the retract height cannot be {z}")));
     }
     if settings.plunge_feed == 0.0 {
         return Err(Error::new("the plunge feed must be more than zero"));
@@ -473,9 +559,26 @@ fn editable(program: &Program, line: LineId) -> bool {
         .is_some_and(|line| !line.content.is_blocking())
 }
 
+/// Does the tool tip go below the stock, where there may be a spoilboard? Not
+/// asked of a table that turns.
+fn below(segment: &Segment, stock: &Stock) -> bool {
+    let bottom = stock.bounds().min[2] - SAME;
+    match &segment.path {
+        Path::Straight { start, end } => start.tip[2] < bottom || end.tip[2] < bottom,
+        Path::Curved(poses) => poses.iter().any(|p| p.tip[2] < bottom),
+        Path::Unknown => false,
+    }
+}
+
 /// Which segments are air, or a G0 that cuts nothing, on a line that may be
 /// edited.
-fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec<bool> {
+fn joinable(
+    program: &Program,
+    segments: &[Segment],
+    analysis: &Analysis,
+    stock: &Stock,
+) -> Vec<bool> {
+    let flat = !program.rotates();
     let rapid_cuts: HashSet<_> = analysis.rapid_cuts.iter().collect();
     // A G0 that cuts anywhere stays as it is: split, it might take another path.
     let cutting_rapids: HashSet<MoveId> = segments
@@ -490,6 +593,7 @@ fn joinable(program: &Program, segments: &[Segment], analysis: &Analysis) -> Vec
         .map(|(segment, result)| {
             result.class == Class::Air
                 && !cutting_rapids.contains(&segment.move_id)
+                && !(flat && !segment.rapid && below(segment, stock))
                 && editable(program, segment.line)
         })
         .collect()

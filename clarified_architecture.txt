@@ -23,8 +23,8 @@ In scope:
 Out of scope:
   - Tilting heads, B and C axes, and more than one rotary axis.
   - Optimizing inch files. They can be simulated.
-  - Chuck, tailstock, clamp and holder collisions. The user must check that
-    the new rapids clear them. The UI should say so.
+  - Chuck, tailstock, clamp, soft jaw and holder collisions. The user must
+    check that the new rapids clear them. The UI should say so.
   - Flute counts, materials, chip load.
   - Changing the feed because of load. Load is only displayed.
   - Multiple users.
@@ -333,11 +333,12 @@ subtracts it again when it writes coordinates. A G92 line is a barrier.
   - Only the axes named on the line change. Values are absolute even in G91,
     and lengths follow G20/G21.
   - G92.1 and G92.2 clear the shift of every axis.
-  - A G92 as the first command refers to the start position the user set.
   - Refused [ASSUMED]: G92 without axis words, since controllers disagree on
-    it; G92.3; G92 on an axis whose position is unknown, or that may have moved
-    since it was last stated in G90 (M6, G43, G49, unknown M code); G92 together with
-    G0-G3 on one line.
+    it; G92.3; G92 on an axis that no line has stated in G90 since the start of
+    the program or since the machine may have moved it (M6, G28, G30, G53,
+    unknown M code, G43 and G49 for Z): where the machine is may not be where
+    the program is taken to be, and every later place would be off by that;
+    G92 together with G0-G3 on one line.
 
 G28, G30 and G53 moves are kept. The position is unknown after them until each
 axis is given again in absolute coordinates. A cutting move from an unknown
@@ -441,8 +442,17 @@ length is how far the tool tip travels relative to the stock: near the axis a
 turn moves it less than the segment's length (3.1), and where it does not move at
 all, more is given back.
 
-A job with a lead-in, clearance or plunge gap (6.2) below 0.5 mm is refused: a G0
-would touch a stock or tool that is a little off. 0.5 mm is also the default.
+A job with a lead-in or plunge gap (6.2) below 0.5 mm is refused, and a retract
+height less than 0.5 mm above the stock: a G0 would touch a stock or tool that
+is a little off. 0.5 mm is also the default of the two gaps.
+
+The user makes sure that the original program stays within safe bounds. The
+output never goes or cuts outside them (7). The retract height is a setting of
+the user; going up to it and travel at it are safe.
+
+In a program that never turns A, a part of a feed move whose tool tip is below
+the bottom of the stock is never air: it may cut a spoilboard, which is not
+simulated. No G0 in place and no relink goes over it.
 
 New lines are absolute, so they are only right if the machine is where the
 program is assumed to be. An axis is certain once a line has stated it in G90,
@@ -486,16 +496,21 @@ b) Relink: the whole run is deleted and replaced by
      G1 the rest of the way at the plunge feed
    Steps that go nowhere are left out.
 
-   clear_z         the clearance the user set above the stock, or the Z where
-                   the run starts or ends if that is higher. If A is away from
-                   0 in the program, the clearance is measured from the stock's
-                   largest radius.
+   clear_z         the retract height, or the Z where the run starts or ends
+                   if that is higher.
    plunge_from_z   the plunge gap above the end of the run, at most clear_z. If
                    the run ends with an original G0, it is the end itself, and
                    there is no G1.
 
 On equal time a) is taken, which keeps the path. Neither is taken unless it is
 faster than the run as it is. Acceleration is not counted here either.
+
+The retract height is a Z in program coordinates, from the zero as it was at
+the start. The lowest that may be used is 0.5 mm above the stock, and above the
+stock's largest radius if the program ever turns A. The recommended height, used
+unless the user sets one, is the higher of the lowest and the highest Z that
+the original states in G90 or reaches from a certain place (not by G28, G30 or
+G53).
 
 An axis changes if its two values differ by more than rounding (1e-9).
 
@@ -506,13 +521,20 @@ Settings that are negative, not finite, or a plunge feed of 0 are errors.
 6.2.1 Skipping whole turns
 
 To the part A0, A360 and A10800 are the same. The controller counts turns and
-runs through all of them. So a relink turns A the short way, and the A words of
-the lines after it are written with the whole turns taken off. That needs
-nothing special of a controller, unlike renaming the position with G92.
+runs through all of them.
+
+Turns are skipped only where they are never turned back: where a later
+return_a line, or a drop_turns line that leaves the same value with no homing of
+A after it, takes them for free. A must be the input's own value before every
+line whose way depends on all of it (G28, G30 and G53 that move A), at M6, an
+unknown M code, G92 A and the end: so a program without a return_a or
+drop_turns line keeps its turns. These two lines only forget the turns, which
+stay on the table: on a machine whose A is not "endless" no turns are skipped.
 
   - The end of a relink is turned by the whole number of turns that brings it
     nearest to the A of its start: at most half a turn is left to go. A turn of
-    exactly 180 degrees stays as it is.
+    exactly 180 degrees stays as it is. Where not all of them may be left out,
+    as many as may.
   - The time of the relink is that of the short turn, so one is taken where it
     now is the faster one (6.2). When it skips turns, the shortest air run does
     not apply to it.
@@ -678,6 +700,23 @@ Before saving, simulate the output and compare:
                       block); a missing pass leaves a patch (25). A missing
                       pass of a cutter under 3 voxels wide can still escape.
   - No new G0 move cuts material. Original G0 moves that cut are a warning.
+  - The output never goes or cuts where the original never did, also where the
+    stock is not (the bound check). Two looks, and either fails:
+      ranges  Every certain position of the output lies within the lowest and
+              highest X, Y, Z of the original, Z also up to the retract
+              height, and A unless the machine's A is endless.
+      guard   A second, coarse grid of a block around the stock, all of it
+              material, is cut by all moves of each program, G0 like feed. A
+              voxel that the output removes fails if the original removed
+              neither it nor one of its 26 neighbors. The voxel is the smaller
+              of 1 mm and a quarter of the narrowest tool, coarser if a block
+              would take more than 64 MB. The block is the original's X and Y
+              range and the tool radius plus 2 voxels, from 2 voxels below the
+              lowest tip or the stock up to the retract height; where the
+              program turns A, a cylinder about the rotary axis up to the
+              retract height. Moves whose way is unknown cut nothing, as in the
+              simulation. The guard cannot see differences smaller than about
+              two voxels.
 
 Each program's curved moves are cut to within 0.001 mm and their lines are split
 in other places, so a voxel center right at the surface of a sweep can fall on

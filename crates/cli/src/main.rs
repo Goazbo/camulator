@@ -245,7 +245,12 @@ fn finish(
             writeln!(out, "highest load of T{tool} after {after:.1} mm3/min")?;
         }
     }
-    writeln!(out, "Chuck and clamps are not checked.")?;
+    writeln!(out, "retract height {:.2} mm", optimized.retract_z)?;
+    let highest = optimized.heights.highest.filter(|&h| optimized.retract_z > h + 1e-6);
+    if let Some(highest) = highest {
+        writeln!(out, "the original never goes this high (highest Z {highest:.2} mm)")?;
+    }
+    writeln!(out, "Chuck, clamps and soft jaws are not checked.")?;
     Ok(())
 }
 
@@ -263,6 +268,10 @@ fn failure(report: &Report) -> String {
     if !report.new_rapid_cuts.is_empty() {
         let lines = list(&report.new_rapid_cuts);
         text += &format!("\n  new G0 cuts in lines {lines} of the output");
+    }
+    if !report.out_of_bounds.is_empty() {
+        let lines = list(&report.out_of_bounds);
+        text += &format!("\n  goes where the original never went: lines {lines} of the output");
     }
     text
 }
@@ -309,7 +318,7 @@ mod tests {
     use camulator::analysis::Analysis;
     use camulator::gcode::parse;
     use camulator::machine::Dialect;
-    use camulator::optimize::Plan;
+    use camulator::optimize::{Heights, Plan};
     use camulator::stock::{Stock, StockShape, ZZero};
     use camulator::voxel::create;
 
@@ -328,11 +337,13 @@ mod tests {
             deep_differences: 1,
             largest_cluster: 1,
             new_rapid_cuts: vec![2],
+            out_of_bounds: vec![3],
             minutes_before: 1.0,
             minutes_after: 0.5,
         };
         let simulation = Simulation { program, segments: vec![], grid, analysis };
-        Optimized { gcode, plan: Plan::default(), simulation, report }
+        let heights = Heights { lowest: 0.5, recommended: 0.5, highest: None };
+        Optimized { gcode, plan: Plan::default(), simulation, report, heights, retract_z: 0.5 }
     }
 
     #[test]
@@ -344,6 +355,7 @@ mod tests {
         let error = finish(&failed(), None, &path, false, &mut out, &mut err).unwrap_err().to_string();
         assert!(error.contains("failed verification"), "{error}");
         assert!(error.contains("lines 3 of the output"), "{error}");
+        assert!(error.contains("never went: lines 4 of the output"), "{error}");
         assert!(!path.exists() && out.is_empty() && err.is_empty());
 
         finish(&failed(), None, &path, true, &mut out, &mut err).unwrap();

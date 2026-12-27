@@ -257,9 +257,8 @@ impl VoxelGrid {
                 *voxel.get_mut() = NEVER;
             }
         }
-        let end = stock.bounds().max[0];
         for (x, slice) in (first_layer + 1..).zip(rest.chunks_mut(ny * nz)) {
-            let past_the_end = at(0, x) > end;
+            let past_the_end = !stock.between_the_ends(at(0, x));
             for (voxel, pattern) in slice.iter_mut().zip(first.iter_mut()) {
                 *voxel.get_mut() = if past_the_end { NEVER } else { *pattern.get_mut() };
             }

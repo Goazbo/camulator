@@ -531,7 +531,7 @@ def inverse_time(b, work):
 def edited_machine(b):
     """A job whose machine is not the profile of its name, as after an edit of
     the file, shows it as its own."""
-    chosen = "document.querySelector('#machine').selectedOptions[0].text"
+    chosen = "document.querySelector('#machine').selectedOptions[0]?.text"
     name = server_job(b)["machine"]["name"]
     assert b.js(chosen) == name
     b.js("""(async () => { const job = await (await fetch('/api/job')).json();
@@ -575,8 +575,16 @@ def flow(b, url, work, server_box):
     for name, value in (("stock.shape.Box.x", 60), ("stock.shape.Box.y", 40), ("stock.shape.Box.z", 10),
                         ("stock.xy_zero.0", 0), ("stock.xy_zero.1", -20), ("start.2", 30),
                         ("voxel", 0.25), ("analysis.air_margin", 0.25),
-                        ("optimize.clearance", 5), ("optimize.plunge_feed", 150)):
+                        ("optimize.plunge_feed", 150)):
         b.enter(path(name), value)
+    # The retract height: empty is the recommended one, shown in the field.
+    assert b.js("document.querySelector('#retract').value") == ""
+    b.wait("document.querySelector('#retract').placeholder !== ''")
+    assert server_job(b)["optimize"]["retract_z"] is None
+    b.enter("#retract", 7.5)
+    b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.optimize.retract_z === 7.5)")
+    b.enter("#retract", "")
+    b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.optimize.retract_z === null)")
     b.wait("document.querySelector('#tool1') !== null")
     assert "T1" in text(b, "#missing") and disabled(b, "#simulate")
     b.enter("#tool1", "0", "change")
@@ -587,7 +595,7 @@ def flow(b, url, work, server_box):
     status(b, "Simulated")
     b.wait("document.querySelector('#summary table') && document.querySelector('#histogram button')")
     b.wait("!document.querySelector('#viewNote').textContent")
-    assert "Chuck and clamps are not checked." in text(b, "#results")
+    assert "Chuck, clamps and soft jaws are not checked." in text(b, "#results")
 
     assert b.js("document.querySelector('#toolRow').hidden") and text(b, "#toolName") == "Flat 6"
 
@@ -700,9 +708,18 @@ def flow(b, url, work, server_box):
     b.sleep(0.5)
     assert any(u.endswith("gcode?override=true") for _, u in b.requests)
     b.shot("failed_report")
+    # A job that is slow to arrive: until it is there, nothing can be entered,
+    # as it would be lost when the job fills the fields.
+    slow = b.call("Page.addScriptToEvaluateOnNewDocument", source="""const real = window.fetch;
+        window.fetch = (url, options) => url === "/api/job" && (options?.method ?? "GET") === "GET"
+            ? new Promise((done) => setTimeout(done, 2000)).then(() => real(url, options))
+            : real(url, options);""")
     b.call("Page.reload")
     b.sleep(0.5)
     status(b, "Optimized")
+    assert b.js("document.querySelector('#lock').disabled"), "the fields are open without a job"
+    b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
+    b.wait("!document.querySelector('#lock').disabled")
 
     # A change discards the results.
     b.enter(path("stock.shape.Box.z"), 11)
@@ -775,6 +792,13 @@ def flow(b, url, work, server_box):
     b.enter("#machine", z1, "change")
     b.enter("#tool1", "0", "change")
     b.enter("#tool2", "1", "change")
+    b.wait("!document.querySelector('#simulate').disabled")
+    # The Z1 can wind up without limit, and the user can say otherwise.
+    assert b.js("document.querySelector('#endless').checked")
+    b.click("#endless")
+    b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.machine.rotary.endless === false)")
+    b.click("#endless")
+    b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.machine.rotary.endless === true)")
     b.wait("!document.querySelector('#simulate').disabled")
     b.click("#simulate")
     status(b, "Simulated")

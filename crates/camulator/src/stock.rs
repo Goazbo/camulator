@@ -67,7 +67,8 @@ impl Stock {
     pub fn contains(&self, p: Vec3) -> bool {
         let skin = 2.0 * ON_SURFACE;
         let Aabb { min, max } = self.bounds();
-        let in_bounds = (0..3).all(|i| p[i] > min[i] + skin && p[i] < max[i] - skin);
+        let in_bounds = self.between_the_ends(p[0])
+            && (1..3).all(|i| p[i] > min[i] + skin && p[i] < max[i] - skin);
         match self.shape {
             StockShape::Box { .. } => in_bounds,
             StockShape::Cylinder { diameter, .. } => {
@@ -75,6 +76,13 @@ impl Stock {
                 in_bounds && p[1] * p[1] + p[2] * p[2] < radius * radius
             }
         }
+    }
+
+    /// The rule of `contains` for X, which alone differs along the stock.
+    pub(crate) fn between_the_ends(&self, x: f64) -> bool {
+        let skin = 2.0 * ON_SURFACE;
+        let Aabb { min, max } = self.bounds();
+        x > min[0] + skin && x < max[0] - skin
     }
 
     /// Program zero, in the stock frame.

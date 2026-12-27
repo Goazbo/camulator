@@ -136,7 +136,7 @@ pub fn every_voxel(grid: &VoxelGrid) -> Vec<[usize; 3]> {
 pub fn table() -> RotaryAxis {
     // A turn counts as the circumference alone, at least that of radius 1.
     let feed_rule = FeedRule::TurnLength { extra: 0.0, min_radius: 1.0, rotary_only_max: 360.0 };
-    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule }
+    RotaryAxis { center: [0.0; 2], reversed: false, feed_rule, endless: true }
 }
 
 /// A 4 axis machine whose G0 is straight.

@@ -50,7 +50,8 @@ pub fn job(seed: u64) -> Job {
     let optimize = OptimizeSettings {
         min_air_run: if r.chance(3) { 0.0 } else { r.between(0.0, 8.0) },
         lead_in: if r.chance(3) { 0.5 } else { r.between(0.5, 3.0) },
-        clearance: if r.chance(5) { 0.5 } else { r.between(0.5, 5.0) },
+        // Set below, when the program is written.
+        retract_z: None,
         plunge_gap: if r.chance(4) { 0.5 } else { r.between(0.5, 2.0) },
         plunge_feed: r.between(20.0, 600.0).round(),
         slow_down,
@@ -73,6 +74,13 @@ pub fn job(seed: u64) -> Job {
     writer.program();
     let gcode = writer.finish();
     let granularity = writer.r.between(0.3, 2.0);
+    // Now and then a retract height of the user's: one that works also if the
+    // table turns.
+    let mut optimize = optimize;
+    if writer.r.chance(2) {
+        let above = writer.r.between(0.5, 6.0);
+        optimize.retract_z = Some(machine.clearance_z(&stock, above, machine.rotary.is_some()));
+    }
     Job { gcode, stock, machine, tools, start, voxel, granularity, analysis, optimize }
 }
 
@@ -90,7 +98,7 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
             rotary_only_max: r.between(20.0, 400.0),
         };
         let feed_rule = r.pick(&[feed_rule, feed_rule, FeedRule::Path, FeedRule::AllAxes]);
-        RotaryAxis { center, reversed: r.chance(2), feed_rule }
+        RotaryAxis { center, reversed: r.chance(2), feed_rule, endless: r.chance(2) }
     });
     let max_rate = [
         r.between(500.0, 5000.0),
@@ -437,6 +445,13 @@ impl<'a> Writer<'a> {
             self.absolute = true;
         }
         self.lift();
+        // Turns can only be skipped where a line like these follows.
+        if self.drop_turns && self.r.chance(2) {
+            self.drop_whole_turns();
+        }
+        if self.rotary && self.r.chance(4) {
+            self.raw("G28 A0");
+        }
         if self.return_a && self.r.chance(2) {
             self.go_home_a();
             // Lines after it rely on the modes before it.
@@ -598,12 +613,16 @@ impl<'a> Writer<'a> {
             self.go_home_a();
         }
         if self.drop_turns && self.r.chance(2) {
-            self.raw("G92.4 A0 S0");
-            // What the program sees now.
-            let seen = self.at[3] - self.shift[3];
-            if seen.abs() > 360.0 {
-                self.shift[3] = self.at[3] - seen % 360.0;
-            }
+            self.drop_whole_turns();
+        }
+    }
+
+    fn drop_whole_turns(&mut self) {
+        self.raw("G92.4 A0 S0");
+        // What the program sees now.
+        let seen = self.at[3] - self.shift[3];
+        if seen.abs() > 360.0 {
+            self.shift[3] = self.at[3] - seen % 360.0;
         }
     }
 
@@ -815,6 +834,7 @@ impl<'a> Writer<'a> {
             "G90",
             "G17",
             "same",
+            "M100",
         ]);
         match line {
             "F" => {

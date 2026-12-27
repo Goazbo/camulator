@@ -45,6 +45,10 @@ pub struct RotaryAxis {
     pub center: [f64; 2],
     pub reversed: bool,
     pub feed_rule: FeedRule,
+    /// A may turn without limit. Else the output keeps A within the range
+    /// that the original has.
+    #[serde(default)]
+    pub endless: bool,
 }
 
 /// How F counts turning, see clarified_architecture.txt section 4.

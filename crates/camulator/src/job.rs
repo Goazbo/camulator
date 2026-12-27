@@ -12,18 +12,15 @@ use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::Program;
 use crate::geom::{sane, zero_or_more, Axes, Error, Result};
 use crate::machine::Machine;
-use crate::optimize::{plan, OptimizeSettings, Plan};
+use crate::optimize::{heights, plan, Heights, OptimizeSettings, Plan, MIN_GAP};
 use crate::segment::Segment;
 use crate::sim::{Progress, ToolMap};
 use crate::stock::Stock;
 use crate::tool::Tool;
-use crate::verify::Report;
+use crate::verify::{bounds, Report, Side};
 use crate::voxel::VoxelGrid;
 
 pub use pipeline::{estimate_bytes, Limits};
-
-/// The least clearance, plunge gap and lead-in, in mm.
-const MIN_GAP: f64 = 0.5;
 
 /// The most threads of a run, whatever the job states.
 const MAX_WORKERS: usize = 64;
@@ -60,6 +57,9 @@ pub struct Optimized {
     pub plan: Plan,
     pub simulation: Simulation,
     pub report: Report,
+    pub heights: Heights,
+    /// The retract height used.
+    pub retract_z: f64,
 }
 
 impl Job {
@@ -116,8 +116,21 @@ impl Job {
         let original = Some(before.segments.as_slice());
         let (simulation, comparison) =
             self.run_pipeline(&gcode, original, &tools, limits, progress)?;
-        let report = comparison.report(&before.segments, &simulation.segments);
-        Ok(Optimized { gcode, plan, simulation, report })
+        let mut report = comparison.report(&before.segments, &simulation.segments);
+        let heights = heights(&before.program, &self.machine, &self.stock);
+        let retract_z = self.optimize.retract_z.unwrap_or(heights.recommended);
+        report.out_of_bounds = bounds(
+            Side { program: &before.program, segments: &before.segments },
+            Side { program: &simulation.program, segments: &simulation.segments },
+            &self.machine,
+            &self.stock,
+            &tools,
+            retract_z,
+            self.used_analysis().workers,
+            progress,
+        )?;
+        report.passed &= report.out_of_bounds.is_empty();
+        Ok(Optimized { gcode, plan, simulation, report, heights, retract_z })
     }
 
     /// The analysis settings as used: the air margin is at least one voxel,
@@ -133,10 +146,8 @@ impl Job {
 
     /// Refuses gaps so small that a G0 could touch a stock that is a little off.
     fn check_gaps(&self) -> Result<()> {
-        let OptimizeSettings { clearance, plunge_gap, lead_in, .. } = self.optimize;
-        for (name, gap) in
-            [("clearance", clearance), ("plunge gap", plunge_gap), ("lead-in", lead_in)]
-        {
+        let OptimizeSettings { plunge_gap, lead_in, .. } = self.optimize;
+        for (name, gap) in [("plunge gap", plunge_gap), ("lead-in", lead_in)] {
             if gap < MIN_GAP {
                 return Err(Error::new(format!(
                     "a {name} of {gap} mm is risky: G0 would come too close to the stock; use at least {MIN_GAP} mm"

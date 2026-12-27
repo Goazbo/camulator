@@ -10,6 +10,7 @@ use camulator::geom::Error;
 use camulator::job::{estimate_bytes, Job, Optimized, Simulation};
 use camulator::machine::Machine;
 use camulator::mesh;
+use camulator::optimize::{heights, Heights};
 use camulator::tool::ToolLibrary;
 use serde_json::{json, Value};
 
@@ -167,7 +168,9 @@ fn estimate(server: &Server) -> Answer {
     let program = parse(&job.gcode, job.start, &job.machine.dialect).map_err(bad_input)?;
     let bytes = estimate_bytes(&job.stock, job.voxel);
     let bytes = (bytes != u64::MAX).then_some(bytes);
-    ok(json!({"bytes": bytes, "tools_used": program.tools_used()}))
+    let Heights { lowest, recommended, highest } = heights(&program, &job.machine, &job.stock);
+    let retract = json!({"lowest": lowest, "recommended": recommended, "highest": highest});
+    ok(json!({"bytes": bytes, "tools_used": program.tools_used(), "retract": retract}))
 }
 
 // tools and machines

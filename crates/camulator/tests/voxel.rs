@@ -1,7 +1,7 @@
 mod common;
 
 use camulator::geom::SegmentId;
-use camulator::stock::{Stock, StockShape};
+use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::voxel::{
     blank, create, create_layers, dims, slabs, VoxelGrid, MATERIAL, NEVER,
 };
@@ -467,6 +467,28 @@ fn runs_cut_from_several_threads_leave_the_minimum() {
         assert_eq!(&column(&grid, y), values);
         for _ in 0..500 {
             check_find(&grid, values, &mut random, y);
+        }
+    }
+}
+
+/// The last layer of this cylinder has its centers just inside the end face,
+/// within the skin. Whether they are material must not depend on where a slab
+/// starts.
+#[test]
+fn the_end_face_is_the_same_in_slabs_as_in_the_whole_grid() {
+    let shape = StockShape::Cylinder { length: 17.411993756890297, diameter: 11.61194826848805 };
+    let stock = Stock { shape, z_zero: ZZero::Centerline, xy_zero: [0.0, 0.0] };
+    let voxel = 0.4096934317123444;
+    let whole = grid(&stock, voxel);
+    let [nx, ny, nz] = whole.dims();
+    for slab in slabs(&stock, voxel, 24001).unwrap() {
+        let part = create_layers(&stock, voxel, slab.clone()).unwrap();
+        for x in slab.clone() {
+            for y in 0..ny {
+                for z in 0..nz {
+                    assert_eq!(part.get(x - slab.start, y, z), whole.get(x, y, z), "{x} of {nx}, {y} {z}");
+                }
+            }
         }
     }
 }

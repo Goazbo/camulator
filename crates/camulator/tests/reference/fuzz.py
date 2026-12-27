@@ -485,6 +485,7 @@ def generate(seed, base_machine):
     machine["max_rate"] = [r.choice((800.0, 1200.0, 5000.0)), r.choice((800.0, 1200.0, 5000.0)),
                            r.choice((300.0, 600.0, 2000.0)), r.choice((360.0, 1800.0, 36000.0))]
     machine["rapid_is_straight"] = r.random() < 0.75
+    machine["rotary"]["endless"] = r.random() < 0.5
     machine["decimals"] = r.choice((2, 3, 3, 4))
     machine["dialect"] = {"drop_turns": "G92.4 A0 S0" if drop else None,
                           "max_line_length": r.choice((None, None, 63, 48)),
@@ -538,6 +539,9 @@ def generate(seed, base_machine):
         voxel = r.choice((0.25, 0.4))
         notes.append("coarse voxel")
     job = make_job(r, refjob, gcode, machine, voxel)
+    # The recommended height, or one of the user's: safe is above all stock.
+    if r.random() < 0.6:
+        job["optimize"]["retract_z"] = safe + r.choice((0.0, 0.0, 1.0, 7.0))
     job["_header"] = header
     return job, job_text(refjob), notes
 
@@ -647,7 +651,7 @@ def make_job(r, refjob, gcode, machine, voxel):
     job["optimize"] = {
         "min_air_run": r.choice((0.0, 0.1, 1.0, 1.0, 5.0, 20.0)),
         "lead_in": r.choice((0.5, 0.5, 0.7, 1.0, 5.0)),
-        "clearance": r.choice((0.5, 1.0, 2.0, 5.0)),
+        "retract_z": None,
         "plunge_gap": r.choice((0.5, 0.7, 1.0, 3.0)),
         "plunge_feed": r.choice((50.0, 150.0, 600.0)),
         "slow_down": slow_down(r, refjob["tools"]) if r.random() < 0.34 else None}
@@ -703,9 +707,11 @@ def refjob_of(job):
 WORD = e2e.WORD
 
 
-def without_g92(text, start):
+def without_g92(text, start, lost=None):
     """The same moves without G92 and G92.4 lines, which refsim cannot read:
-    the shift they make is added to the absolute words after them."""
+    the shift they make is added to the absolute words after them. Into lost
+    goes A, as the program names it, at each tool change and homing of A and at
+    the end."""
     pos = dict(zip("XYZA", start))  # as the program states it
     shift = dict.fromkeys("XYZA", 0.0)
     absolute, out = True, []
@@ -719,6 +725,9 @@ def without_g92(text, start):
             absolute = True
         if 91 in gs:
             absolute = False
+        homes = 28 in gs and (not axes or "A" in axes) or 53 in gs and "A" in axes
+        if lost is not None and (homes or any(k == "M" and v == 6 for k, v in words)):
+            lost.append(pos["A"])
         if 92 in gs:
             for k, v in axes.items():
                 shift[k] += pos[k] - v
@@ -756,7 +765,25 @@ def without_g92(text, start):
             out.append(line)
             continue
         out.append(end)
+    if lost is not None:
+        lost.append(pos["A"])
     return "\n".join(out)
+
+
+def out_of_range(before, after, retract_z, endless, decimals):
+    """The output stays within the lowest and highest X, Y, Z (up to the retract
+    height) and, on a table that is not endless, A of the input."""
+    tolerance = 0.02 + 2 * 10.0 ** -decimals
+    old = [p for move in before for p in move[3]]
+    low = [min(p[k] for p in old) for k in range(4)]
+    high = [max(p[k] for p in old) for k in range(4)]
+    high[2] = max(high[2], retract_z)
+    for move in after:
+        for p in move[3]:
+            for k in range(3 if endless else 4):
+                if not low[k] - tolerance <= p[k] <= high[k] + tolerance:
+                    return f"axis {k} goes to {p[k]}, the input's are {low[k]} to {high[k]}"
+    return None
 
 
 # ---------------------------------------------------------------- the checks
@@ -956,10 +983,11 @@ def check(tools, args, job, jobtext, name="case"):
     machine, start = job["machine"], job["start"]
     jobfile = base + ".ref.job"
     sims = []
+    lost = {"orig": [], "opt": []}
     for tag, text in (("orig", job["gcode"]), ("opt", output)):
         flat = base + f".{tag}.flat.nc"
         with open(flat, "w", newline="") as f:
-            f.write(without_g92(text, start))
+            f.write(without_g92(text, start, lost[tag]))
         try:
             sims.append(tools.checker.simulate(flat, jobfile, machine, start, f"{name}.{tag}"))
         except (RuntimeError, e2e.Failure, subprocess.TimeoutExpired) as e:
@@ -996,6 +1024,16 @@ def check(tools, args, job, jobtext, name="case"):
     wrong = wrong_feeds(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"), job)
     if wrong:
         result.problems["feed"] = wrong
+    used = re.search(r"(?m)^retract height (-?[\d.]+) mm", p.stdout)
+    wrong = out_of_range(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"),
+                         float(used[1]) if used else 0.0,
+                         (machine["rotary"] or {}).get("endless", False), machine["decimals"])
+    if wrong:
+        result.problems["out of range"] = wrong
+    one, two = lost["orig"], lost["opt"]
+    if len(one) != len(two) or any(abs(a - b) > 2 * 10.0 ** -machine["decimals"]
+                                   for a, b in zip(one, two)):
+        result.problems["turns are left"] = f"A at tool changes and the end {one} became {two}"
     result.before_rapid = max(before.rapid)
     if "stock differs" in result.problems:
         depth, place = where(before.dex, after.dex)

@@ -27,6 +27,7 @@ fn machine() -> Machine {
             center: [0.0; 2],
             reversed: false,
             feed_rule: FeedRule::TurnLength { extra: 360.0, min_radius: 1.0, rotary_only_max: 360.0 },
+            endless: true,
         }),
         max_rate: [1000.0, 1000.0, 600.0, 3600.0],
         rapid_is_straight: true,
@@ -552,7 +553,7 @@ fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
 fn an_a_word_on_a_machine_without_an_a_axis_is_an_error() {
     let machine = Machine { rotary: None, ..machine() };
     // Also where it moves nothing, or is not a move at all.
-    for line in ["G0 A90", "G91 G0 A0", "G92 A0", "G28 A0"] {
+    for line in ["G0 A90", "G91 G0 A0", "G28 A0"] {
         let text = format!("G0 X1 (A)\n{line}\n");
         let program = parse(&text, START, &machine.dialect).unwrap();
         let error = split(&program, &machine, &stock(), 1.0, &|| false).unwrap_err();
