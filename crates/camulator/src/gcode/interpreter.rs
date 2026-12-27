@@ -397,8 +397,8 @@ impl Interpreter {
             }
             return Ok(None);
         };
-        // The community Makera firmware reads the center from I, J and K alone.
-        if mode >= 2 && self.seek_rate && block.radius.is_some() {
+        // Smoothieware reads the center from I, J and K alone.
+        if mode >= 2 && self.rapid_has_own_feed && block.radius.is_some() {
             return Err("this machine ignores R: give the center of the arc with I, J and K".into());
         }
         let motion = match mode {

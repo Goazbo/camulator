@@ -93,11 +93,12 @@ errors, to catch typing mistakes.
       rapid_has_own_feed  F on a G0 line sets the speed of G0 only, and a line
                         with only an F means G1, as in Smoothieware. Lines of
                         which Smoothieware ignores a part, or runs a part after
-                        the move, are then refused. May be left out: false
+                        the move, and arcs with R, are then refused. May be left
+                        out: false
       seek_rate         only with rapid_has_own_feed, as in the community Makera
                         firmware: a G0 without F moves at this speed (mm/min, or
                         degrees/min when only A moves), an F on a G0 counts for
-                        its line only, G93 is accepted, and G20 and R arcs are
+                        its line only, G93 is accepted, and G20 is
                         refused. More than 0. Left out when not set
 
 

@@ -1674,6 +1674,17 @@ fn a_line_of_which_smoothieware_drops_a_part_is_refused() {
     }
 }
 
+/// It reads the center from I, J and K alone, and without them goes straight.
+#[test]
+fn an_arc_with_r_is_refused_for_smoothieware() {
+    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    for (line, good) in [("G2 X10 R5", false), ("G3 X10 Y0 R-8", false), ("G2 X10 I5", true)] {
+        let text = format!("G0 X0 Y0 Z0\nG1 F100\n{line}\n");
+        assert_eq!(parse(&text, ZERO, &smoothie).is_ok(), good, "{line}");
+        assert!(parse(&text, ZERO, &Dialect::default()).is_ok(), "{line}");
+    }
+}
+
 /// Smoothieware runs the commands of a line in the order written, G90 and G91
 /// first. LinuxCNC has an order of its own, in which the move is last.
 #[test]

@@ -1513,6 +1513,38 @@ fn a_table_that_is_not_endless_stays_in_the_range_of_the_original() {
     }
 }
 
+/// Makera's G92.4 A0 R0 turns by what is left of A on the machine, which has a
+/// work offset that is not known here. With turns left out, A may not end where
+/// that would be the other way round.
+#[test]
+fn the_return_a_line_turns_the_same_way_whatever_the_offset() {
+    for sign in [1.0, -1.0] {
+        for rest in [10.0, 170.0, 350.0] {
+            let mut job = job(&format!(
+                "T1 M6\nG0 X5 Y0 Z30 A0\nG1 Z8 F200\nG1 A{} F2000\nG0 Z30\nG0 X20\nG0 A{}\nG1 Z8 F200\n\
+                 G1 X25\nG0 Z30\nG92.4 A0 R0\n",
+                sign * 30.0,
+                sign * (1800.0 + rest),
+            ));
+            job.stock = centerline_stock(StockShape::Cylinder { length: 60.0, diameter: 20.0 });
+            job.machine = rotary_machine();
+            job.machine.dialect.return_a = Some("G92.4 A0 R0".to_string());
+            let (before, optimized) = optimize(&job);
+            assert_passed(&optimized);
+            let last = |s: &Simulation| {
+                let at = s.program.lines.iter().position(|l| l.text.starts_with("G92.4")).unwrap();
+                s.program.lines[at - 1].state_after.position[3].unwrap()
+            };
+            let (input, output) = (last(&before), last(&optimized.simulation));
+            assert!(output.abs() < input.abs(), "no turn is left out: {}", optimized.gcode);
+            for offset in [-350.0, -90.0, 0.0, 90.0, 350.0] {
+                let left = |a: f64| (a + offset) % 360.0;
+                assert!((left(input) - left(output)).abs() < 0.01, "{input} {output} {offset}");
+            }
+        }
+    }
+}
+
 /// Below the stock there may be a spoilboard: what the program feeds there is
 /// cut, whatever the stock says.
 #[test]

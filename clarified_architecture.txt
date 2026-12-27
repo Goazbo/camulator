@@ -296,7 +296,8 @@ firmware ignores lower case letters, what follows a ( ) comment, and lines that
 begin with a line number and a code (read in GcodeDispatch.cpp). And it runs
 the commands of a line in the order written, except G90 and G91, which come
 first: "G1 X10 G20" moves in mm, "G2 X10 I5 G18" in the old plane, and
-"G1 X10 T2 M6" with the old tool. With this setting all such lines are refused.
+"G1 X10 T2 M6" with the old tool. Of an arc it reads only I, J and K: one with R
+is run as a straight line. With this setting all such lines are refused.
 
 The community Makera firmware (Carvera-Community, Robot.cpp) differs, and
 "seek_rate" says so. It needs rapid_has_own_feed, and:
@@ -562,7 +563,9 @@ return_a line, or a drop_turns line that leaves the same value with no homing of
 A after it, takes them for free. A must be the input's own value before every
 line whose way depends on all of it (G28, G30 and G53 that move A), at M6, an
 unknown M code, G92 A and the end: so a program without a return_a or
-drop_turns line keeps its turns. These two lines only forget the turns, which
+drop_turns line keeps its turns. The return_a line goes by A on the machine,
+whose work offset is not known here: before it a whole turn of A must stay, so
+that it turns the same way as in the input. These two lines only forget the turns, which
 stay on the table: on a machine whose A is not "endless" no turns are skipped.
 
   - The end of a relink is turned by the whole number of turns that brings it

@@ -98,7 +98,11 @@ impl Turns {
         };
         match kind {
             Next::Stays => false,
-            Next::Return => same(after_return_a),
+            // It goes by A on the machine, which has an offset that is not known
+            // here. A turn that stays keeps the sign, and so the way, the same.
+            Next::Return => {
+                same(after_return_a) && seen.is_some_and(|seen| (seen - less).abs() >= 360.0)
+            }
             // Homing later would find the turns again.
             Next::Drop => self.last_home.map_or(true, |home| home < at) && same(after_drop_turns),
         }
