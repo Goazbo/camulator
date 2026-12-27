@@ -2,7 +2,7 @@
 
 use crate::gcode::{plane_axes, Motion, Plane, AXIS_LETTERS, OFFSET_LETTERS};
 use crate::geom::Axes;
-use crate::machine::Machine;
+use crate::machine::{Feed, Machine};
 
 /// Decimals of new coordinates, unless the line gets too long. Enough to write
 /// what the input says, so that the lines kept after new ones start where they
@@ -18,8 +18,7 @@ pub(super) struct MotionLine {
     pub(super) to: Axes,
     /// Axes to write even if they do not change.
     pub(super) stated: [bool; 4],
-    /// mm/min, or degrees/min when only A moves.
-    pub(super) feed: Option<f64>,
+    pub(super) feed: Option<Feed>,
 }
 
 impl MotionLine {
@@ -35,17 +34,21 @@ impl MotionLine {
 
     /// The G code and the words of the move, without F. No words if it has
     /// nothing to say. `shift` and `current_plane` are what the controller has.
+    /// `same_line` is a word that will have to fit on the line too.
     pub(super) fn words(
         &self,
         machine: &Machine,
         shift: Axes,
         current_plane: Plane,
+        same_line: Option<&str>,
     ) -> (u8, Vec<String>) {
         // A line that does not fit gets fewer digits, down to the machine's.
         let mut decimals = COORDINATE_DECIMALS;
         loop {
             let (code, words) = self.words_with(decimals, machine, shift, current_plane);
-            if fitted(&words, machine).is_some() || decimals <= usize::from(machine.decimals) {
+            let mut all = words.clone();
+            all.extend(same_line.map(str::to_string));
+            if fitted(&all, machine).is_some() || decimals <= usize::from(machine.decimals) {
                 break (code, words);
             }
             decimals -= 1;
@@ -164,6 +167,17 @@ pub(super) fn with_code(text: &str, code: u8, machine: &Machine) -> Option<Strin
     } else {
         None
     }
+}
+
+/// The F of a G93 line that takes these minutes, with 6 significant digits
+/// whatever its size. None if there is no such number.
+pub(super) fn inverse_time(minutes: f64) -> Option<String> {
+    let value = 1.0 / minutes;
+    if !(value.is_finite() && value > 0.0) {
+        return None;
+    }
+    let decimals = (5.0 - value.log10().floor()).max(0.0) as usize;
+    Some(format!("F{}", number(value, decimals)))
 }
 
 /// Without trailing zeros and never -0.

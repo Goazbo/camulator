@@ -15,7 +15,7 @@ use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::emit::emit;
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{plan, Edit, OptimizeSettings, Plan, Replacement, SlowDown};
 use camulator::segment::{Path as Cut, Segment};
 use camulator::stock::{Stock, StockShape};
@@ -91,9 +91,9 @@ struct Want {
     motion: Motion,
     start: Axes,
     end: Axes,
-    feed: Option<f64>,
+    feed: Option<Feed>,
     /// Also right, for a piece whose speed is about 1% off.
-    or_feed: Option<f64>,
+    or_feed: Option<Feed>,
     tool: u32,
 }
 
@@ -120,8 +120,8 @@ impl Want {
             motion,
             start: m.at(a),
             end: m.at(b),
-            feed: m.feed,
-            or_feed: m.feed,
+            feed: share_of(m.feed, b - a),
+            or_feed: share_of(m.feed, b - a),
             tool: m.tool,
         }
     }
@@ -130,12 +130,12 @@ impl Want {
     fn kept(m: &Move, a: f64, b: f64, machine: &Machine) -> Want {
         let mut want = Want::piece(m, a, b);
         let whole = machine.feed_distance(&m.start, &m.end, m.path_mm()) * (b - a);
-        if let (Some(feed), true) = (m.feed, whole > 0.0) {
+        if let (Some(Feed::Speed(speed)), true) = (m.feed, whole > 0.0) {
             let path = m.path_mm() * (b - a);
             let ratio = machine.feed_distance(&want.start, &want.end, path) / whole;
             let off = (ratio - 1.0).abs();
             if off > 0.0099 {
-                want.feed = Some(feed * ratio);
+                want.feed = Some(Feed::Speed(speed * ratio));
                 want.or_feed = want.feed;
             }
             if off < 0.0101 {
@@ -212,7 +212,7 @@ fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
                     step(Motion::Rapid, start, up, None);
                     step(Motion::Rapid, up, over, None);
                     step(Motion::Rapid, over, down, None);
-                    step(Motion::Linear, down, end, Some(plunge_feed));
+                    step(Motion::Linear, down, end, Some(Feed::Speed(plunge_feed)));
                 }
             }
         }
@@ -241,15 +241,37 @@ fn near_feed(a: Option<f64>, b: Option<f64>) -> bool {
     }
 }
 
+/// A part of a move takes that share of its minutes, at the same speed.
+fn share_of(feed: Option<Feed>, share: f64) -> Option<Feed> {
+    feed.map(|feed| match feed {
+        Feed::Speed(speed) => Feed::Speed(speed),
+        Feed::Minutes(minutes) => Feed::Minutes(minutes * share),
+    })
+}
+
+fn near_rate(a: Option<Feed>, b: Option<Feed>) -> bool {
+    match (a, b) {
+        (Some(Feed::Speed(a)), Some(Feed::Speed(b))) => near_feed(Some(a), Some(b)),
+        // Written with 6 significant digits.
+        (Some(Feed::Minutes(a)), Some(Feed::Minutes(b))) => (a - b).abs() <= 2e-5 * a,
+        (a, b) => a == b,
+    }
+}
+
 /// Is the speed right? Where rounding took a hair of XYZ travel out of a turn, F
 /// means something else, so the times must agree. Such a move may take longer
 /// if its F is unchanged.
 fn same_speed(want: &Want, got: &Want, machine: &Machine) -> bool {
-    let same_feed = near_feed(want.feed, got.feed) || near_feed(want.or_feed, got.feed);
+    let same_feed = near_rate(want.feed, got.feed) || near_rate(want.or_feed, got.feed);
     let path = |w: &Want| (0..3).map(|i| w.end[i] - w.start[i]).fold(0.0, f64::hypot);
     let turns = (3..4).any(|i| (got.end[i] - got.start[i]).abs() > 1e-6);
     let lost_travel = want.motion == Motion::Linear && path(want) > 1e-6 && path(got) <= 1e-6;
-    let (Some(want_feed), Some(got_feed), true) = (want.feed, got.feed, lost_travel && turns)
+    let speed = |feed| match feed {
+        Some(Feed::Speed(speed)) => Some(speed),
+        _ => None,
+    };
+    let (Some(want_feed), Some(got_feed), true) =
+        (speed(want.feed), speed(got.feed), lost_travel && turns)
     else {
         return same_feed;
     };
@@ -309,6 +331,7 @@ fn state_difference(want: &ControllerState, got: &ControllerState) -> Option<Str
         && want.plane == got.plane
         && want.absolute == got.absolute
         && want.inches == got.inches
+        && want.inverse_time == got.inverse_time
         && near_feed(want.feed, got.feed)
         && near_feed(want.written_feed, got.written_feed)
         && want.loaded_tool == got.loaded_tool
@@ -329,14 +352,18 @@ fn touched(program: &Program, edits: &[Edit]) -> Vec<bool> {
     touched
 }
 
-/// The line with a G2 or G3 in front of its words, after a line number. Only a
+/// The line with a G1, G2 or G3 in front of its words, after a line number. Only a
 /// move line that relies on an arc mode may look like this.
 fn with_arc_code(program: &Program, line: &Line) -> Vec<String> {
     let LineContent::Move { id, .. } = line.content else {
         return Vec::new();
     };
-    let code = match line.state_after.motion {
+    let state = &line.state_after;
+    let code = match state.motion {
         Some(code @ (2 | 3)) if !program.moves[id as usize].states_motion => code,
+        // A bare G1 cannot be restored in G93. A later line may get it, also
+        // after G94.
+        Some(1) if has_inverse_time(program) && !program.moves[id as usize].states_motion => 1,
         _ => return Vec::new(),
     };
     let text = &line.text;
@@ -357,11 +384,12 @@ fn is_kept_as(program: &Program, line: &Line, out: &str) -> bool {
 }
 
 /// A non-move line may see another motion mode than G2 or G3: that is only
-/// restored on the next line that relies on it.
-fn kept_state_difference(line: &Line, got: &ControllerState) -> Option<String> {
+/// restored on the next line that relies on it. So is G1 in a program with G93,
+/// where a bare G1 cannot be written.
+fn kept_state_difference(line: &Line, got: &ControllerState, inverse: bool) -> Option<String> {
     let mut want = line.state_after.clone();
     let is_move = matches!(line.content, LineContent::Move { .. });
-    if !is_move && matches!(want.motion, Some(2 | 3)) {
+    if !is_move && matches!(want.motion, Some(2 | 3)) || !is_move && unrestorable(&want, got, inverse) {
         want.motion = got.motion;
     }
     state_difference(&want, got)
@@ -377,12 +405,20 @@ fn as_turned(want: &mut ControllerState, got: &ControllerState) {
     }
 }
 
-fn difference_of(line: &Line, got: &ControllerState, turns: bool) -> Option<String> {
+fn unrestorable(want: &ControllerState, got: &ControllerState, inverse: bool) -> bool {
+    inverse && want.motion == Some(1) && matches!(got.motion, Some(0 | 2 | 3))
+}
+
+fn has_inverse_time(program: &Program) -> bool {
+    program.lines.iter().any(|line| line.state_after.inverse_time)
+}
+
+fn difference_of(line: &Line, got: &ControllerState, turns: bool, inverse: bool) -> Option<String> {
     let mut line = line.clone();
     if turns {
         as_turned(&mut line.state_after, got);
     }
-    kept_state_difference(&line, got)
+    kept_state_difference(&line, got, inverse)
 }
 
 /// Format rules for every line that is not in the input.
@@ -557,7 +593,7 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
             // place where the states agree.
             let means_the_same = |at: &usize| {
                 block.iter().enumerate().all(|(k, line)| {
-                    difference_of(line, &after.lines[at + k].state_after, turns).is_none()
+                    difference_of(line, &after.lines[at + k].state_after, turns, has_inverse_time(&before)).is_none()
                 })
             };
             let places = || (cursor..lines.len()).filter(fits);
@@ -567,7 +603,8 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
             panic!("{}", context(&format!("kept lines {i}..{end} are missing")))
         });
         for (k, line) in before.lines[i..end].iter().enumerate() {
-            if let Some(difference) = difference_of(line, &after.lines[at + k].state_after, turns) {
+            let inverse = has_inverse_time(&before);
+            if let Some(difference) = difference_of(line, &after.lines[at + k].state_after, turns, inverse) {
                 let place = format!("{difference}\nafter input line {}", i + k + 1);
                 panic!("{}", context(&place));
             }
@@ -578,7 +615,8 @@ fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
     if let (Some(a), Some(b)) = (before.lines.last(), after.lines.last()) {
         // With no later move to carry it, G2 or G3 is not restored.
         let mut want = a.state_after.clone();
-        if matches!(want.motion, Some(2 | 3)) {
+        let unrestorable = unrestorable(&want, &b.state_after, has_inverse_time(&before));
+        if matches!(want.motion, Some(2 | 3)) || unrestorable {
             want.motion = b.state_after.motion;
         }
         if turns {
@@ -1597,8 +1635,8 @@ fn a_speed_within_1_percent_is_left_alone() {
 
 // ---------------------------------------------------------------- slowing down
 
-fn slow(from: (u32, f64), to: (u32, f64), feed: f64) -> Edit {
-    edit(from, to, Replacement::Slow { feed })
+fn slow(from: (u32, f64), to: (u32, f64), speed: f64) -> Edit {
+    edit(from, to, Replacement::Slow { feed: Feed::Speed(speed) })
 }
 
 #[test]
@@ -1950,20 +1988,38 @@ fn random_line(random: &mut Random, state: &ControllerState) -> String {
     }
 }
 
+fn is_motion_line(line: &str) -> bool {
+    !(line.starts_with(['(', 'F', 'M']) || line.starts_with("G9") || matches!(line, "G17" | "G18" | "G19" | "G21"))
+}
+
 fn random_program(random: &mut Random, machine: &Machine) -> String {
     let mut text = String::from("G1 X1 F600\n");
     for i in 0..30 {
         let state = program_on(&text, machine).lines.last().unwrap().state_after.clone();
         let mut line = random_line(random, &state);
+        let smoothie = machine.dialect.rapid_has_own_feed;
+        if !smoothie && random.chance(10) {
+            line = if state.inverse_time {
+                format!("G94 F{}", 300 + random.below(600))
+            } else {
+                "G93".to_string()
+            };
+        } else if state.inverse_time && is_motion_line(&line) {
+            line.push_str(&format!(" F{}", random.pick(&[0.5, 3.0, 40.0, 2500.0])));
+        }
         // Smoothieware ignores numbered lines and those that begin with I, J, K
         // or R, and they are refused for it.
-        let smoothie = machine.dialect.rapid_has_own_feed;
         if smoothie && line.starts_with(['I', 'J', 'K', 'R']) {
             line = format!("G{} {line}", state.motion.unwrap());
         }
         let numbered = !smoothie && !line.starts_with('(');
         if numbered && random.chance(5) {
             line = format!("N{} {line}", i * 10);
+        }
+        // A kept line may need a code in front; where none fits, emit refuses.
+        let limit = machine.dialect.max_line_length.filter(|_| !smoothie);
+        if limit.map_or(false, |limit| line.len() + "G3 ".len() > limit) {
+            continue;
         }
         text.push_str(&line);
         text.push('\n');
@@ -2020,7 +2076,10 @@ fn random_plan(random: &mut Random, program: &Program, machine: &Machine) -> Vec
         let straight = i == j && first.motion == Motion::Linear;
         let one_axis = (0..4).filter(|&k| (end[k] - start[k]).abs() > 1e-9).count() <= 1;
         if i == j && first.motion != Motion::Rapid && random.chance(2) {
-            let feed = random.pick(&[20.0, 250.0, 3000.0]);
+            let feed = match first.feed {
+                Some(Feed::Minutes(_)) => Feed::Minutes(random.pick(&[20.0, 0.25, 0.003])),
+                _ => Feed::Speed(random.pick(&[20.0, 250.0, 3000.0])),
+            };
             edits.push(edit(from, (last.id, to), Replacement::Slow { feed }));
         } else if straight && (machine.rapid_is_straight || one_axis) && random.chance(2) {
             edits.push(rapid(from, (last.id, to)));
@@ -2095,6 +2154,17 @@ fn random_programs_survive_on_the_z1_profile() {
 }
 
 #[test]
+fn random_programs_survive_with_short_lines() {
+    random_round_trips(4..5, 20, &limited(Some(48)));
+}
+
+#[test]
+#[ignore = "long"]
+fn many_random_programs_survive_with_short_lines() {
+    random_round_trips(4000..4300, 100, &limited(Some(48)));
+}
+
+#[test]
 #[ignore = "long"]
 fn many_random_programs_survive_on_the_z1_profile() {
     random_round_trips(2000..2300, 100, &z1());
@@ -2128,13 +2198,14 @@ fn in_inches(program: &Program) -> bool {
 
 /// Any valid plan, not only what the planner would choose.
 fn random_plans_on(files: &[(String, String)], rounds: u64) {
-    let machine = z1();
     let mut made = 0;
     for (name, text) in files {
         // It is in inches, and in lower case, which the Z1 ignores.
         if name == "pub_3axis_arcspiral.nc" {
             continue;
         }
+        // Smoothieware knows no G93.
+        let machine = if text.contains("G93") { machine() } else { z1() };
         let program = program_on(text, &machine);
         if in_inches(&program) {
             continue;
@@ -2480,7 +2551,7 @@ fn turns_of_several_relinks_add_up() {
 #[test]
 fn new_pieces_after_a_skip_are_written_less_the_turns() {
     let text = format!("{ONE_TURN}G1 X30 A720\n");
-    let slow = edit((2, 0.5), (2, 1.0), Replacement::Slow { feed: 100.0 });
+    let slow = edit((2, 0.5), (2, 1.0), Replacement::Slow { feed: Feed::Speed(100.0) });
     let program = program(&text);
     for last in [slow, rapid((2, 0.5), (2, 1.0))] {
         let plan = Plan { edits: vec![skipping(1, 1, 1), last] };
@@ -2666,4 +2737,123 @@ fn random_programs_keep_their_angles_when_turns_are_skipped() {
 #[ignore = "long"]
 fn many_random_programs_keep_their_angles_when_turns_are_skipped() {
     judge_random_turns(0..200, 100);
+}
+
+// ---------------------------------------------------------------- inverse time feed
+
+fn minutes(from: (u32, f64), to: (u32, f64), minutes: f64) -> Edit {
+    edit(from, to, Replacement::Slow { feed: Feed::Minutes(minutes) })
+}
+
+#[test]
+fn a_split_line_in_g93_has_its_own_f_on_every_piece() {
+    let text = "G93\nG1 X10 F2\nX20 F4\n";
+    assert_exact_output(&[
+        (
+            "G0 in place",
+            text,
+            rapid((0, 0.4), (0, 0.6)),
+            "G93\nG1 X4 F5\nG0 X6\nG1 X10 F5\nX20 F4\n",
+        ),
+        (
+            "a slowed part",
+            text,
+            minutes((0, 0.4), (0, 0.6), 1.0),
+            "G93\nG1 X4 F5\nG1 X6 F1\nG1 X10 F5\nX20 F4\n",
+        ),
+        (
+            // A bare G1 is refused in G93, so the next line gets it.
+            "the next line relies on G1",
+            text,
+            rapid((0, 0.0), (0, 1.0)),
+            "G93\nG0 X10\nG1 X20 F4\n",
+        ),
+    ]);
+}
+
+#[test]
+fn the_plunge_of_a_relink_is_in_g94_and_g93_is_restored() {
+    let text = "G93\nG0 Z5\nG1 Z0 F2\nX20 F4\nX30 F5\n";
+    let out = emitted(text, &[relink_at((2, 0.0), (2, 1.0), 10.0, 1.0)]);
+    assert_eq!(out, "G93\nG0 Z5\nG1 Z0 F2\nG0 Z10\nG0 X20\nG0 Z1\nG94\nG1 Z0 F150\nG93\nX30 F5\n");
+    check(text, &[relink_at((2, 0.0), (2, 1.0), 10.0, 1.0)]);
+}
+
+#[test]
+fn g93_switched_on_and_off_between_edits() {
+    let text = "G93\nG1 X10 F2\nG94 F600\nG1 X20\nG93\nG1 X30 F4\n";
+    let edits = [rapid((0, 0.0), (0, 0.5)), rapid((2, 0.0), (2, 0.5))];
+    let out = check(text, &edits);
+    assert_eq!(out, "G93\nG0 X5\nG1 X10 F4\nG94 F600\nG1 X20\nG93\nG0 X25\nG1 X30 F8\n");
+}
+
+#[test]
+fn a_deleted_line_that_set_the_feed_mode_is_made_up_for() {
+    assert_exact_output(&[
+        (
+            "G93",
+            "G0 Z5\nG93 G1 X10 F2\nX20 F4\n",
+            rapid((1, 0.0), (1, 1.0)),
+            "G0 Z5\nG0 X10\nG93\nG1 X20 F4\n",
+        ),
+        (
+            "G94",
+            "G93\nG1 X1 F2\nG94 G1 X10 F300\nX20\n",
+            rapid((1, 0.0), (1, 1.0)),
+            "G93\nG1 X1 F2\nG0 X10\nG94\nG1 F300\nX20\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_mode_line_inside_an_edit_is_kept_in_the_mode_it_was_in() {
+    // In G93 the bare G1 would be refused.
+    let text = "G93 G1 X1 F2\nG94 G1 X10 F300\nG1\nG0 X20\nX30\n";
+    let out = check(text, &[relink(text, (1, 0.0), (2, 1.0))]);
+    assert_eq!(out, "G93 G1 X1 F2\nG0 Z10\nG0 X20\nG0 Z0\nG94\nG1\nF300\nG0\nX30\n");
+}
+
+#[test]
+fn new_lines_in_g93_and_g91_are_wrapped() {
+    let out = check("G93\nG91\nG1 X10 F2\nX10 F4\n", &[rapid((0, 0.0), (0, 0.5))]);
+    assert_eq!(out, "G93\nG91\nG90\nG0 X5\nG1 X10 F4\nG91\nX10 F4\n");
+}
+
+#[test]
+fn an_f_in_g93_has_6_significant_digits_whatever_its_size() {
+    assert_exact_output(&[
+        (
+            "huge",
+            "G93\nG1 X10 F123456789\n",
+            rapid((0, 0.0), (0, 0.5)),
+            "G93\nG0 X5\nG1 X10 F246913578\n",
+        ),
+        (
+            "tiny",
+            "G93\nG1 X10 F0.000012345678\n",
+            rapid((0, 0.0), (0, 0.5)),
+            "G93\nG0 X5\nG1 X10 F0.0000246914\n",
+        ),
+    ]);
+}
+
+#[test]
+fn f_in_g93_stays_on_its_line_when_lines_are_short() {
+    let text = "G93\nG1 X10.123456 Y3.654321 Z1.111111 F7\nG2 X20.123456 I5 F9\n";
+    for limit in [30, 36, 48] {
+        for edit in [rapid((0, 0.0), (0, 1.0 / 3.0)), minutes((0, 1.0 / 3.0), (0, 0.7), 2.0)] {
+            let out = check_on(text, &[edit], &limited(Some(limit)));
+            for line in out.lines().filter(|l| l.starts_with("G1") || l.starts_with("G2")) {
+                assert!(line.contains('F'), "no F: {line:?}\n{out}");
+            }
+        }
+    }
+    assert_refused_on(text, vec![rapid((0, 0.0), (0, 0.5))], &limited(Some(12)));
+}
+
+#[test]
+fn a_slow_edit_in_g93_needs_usable_minutes() {
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_refused("G93\nG1 X10 F2\n", vec![minutes((0, 0.0), (0, 1.0), bad)]);
+    }
 }

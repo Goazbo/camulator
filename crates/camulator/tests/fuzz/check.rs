@@ -3,6 +3,7 @@
 use camulator::analysis::{highest_loads, Class};
 use camulator::cut::cut;
 use camulator::job::{Job, Limits, Optimized, Simulation};
+use camulator::machine::Feed;
 use camulator::optimize::Replacement;
 use camulator::segment::Segment;
 use camulator::sim::Progress;
@@ -61,6 +62,10 @@ pub fn check(job: &Job, extra: Extra, events: &mut Events) -> Result<bool, Strin
         Err(e) => return Err(format!("optimize error: {e}")),
     };
     count(&done, events);
+    if words_of(&job.gcode).any(|w| w == ('G', 93.0)) {
+        let kind = if done.plan.edits.is_empty() { "unchanged" } else { "edited" };
+        events.add(format!("{kind} G93 programs"));
+    }
 
     let input = read(&job.gcode, job).map_err(|e| format!("fuzzer cannot read input: {e}"))?;
     let output = read(&done.gcode, job).map_err(|e| format!("output does not read: {e}"))?;
@@ -319,6 +324,10 @@ struct Wanted {
     arc: Option<([f64; 2], f64, f64)>,
     /// Minutes, and whether it may take longer.
     minutes: Option<(f64, bool)>,
+    /// Written in G93.
+    inverse: bool,
+    /// The F of a plunge.
+    plunge: Option<f64>,
     new: bool,
 }
 
@@ -332,6 +341,8 @@ fn part(job: &Job, step: &Step, a: f64, b: f64, rapid: bool, slow: bool) -> Want
         arc: step.arc.map(|arc| (arc.center, arc.sweep * (b - a), arc.radii[0])),
         // Not a share of the whole: along an arc the axis limits bite unevenly.
         minutes: (!rapid && !step.rapid).then(|| (step.minutes(&job.machine, a, b), slow)),
+        inverse: step.inverse,
+        plunge: None,
         new: false,
     }
 }
@@ -415,6 +426,8 @@ fn paths(
                                 delta,
                                 arc: None,
                                 minutes: None,
+                                inverse: false,
+                                plunge: (!rapid).then_some(plunge_feed),
                                 new: true,
                             });
                         }
@@ -486,6 +499,13 @@ fn compare(job: &Job, w: &Wanted, s: &Step, tol: f64) -> Option<String> {
     if w.rapid != s.rapid {
         return Some("G0 and feed mixed up".into());
     }
+    if !w.rapid && w.inverse != s.inverse {
+        return Some("G93 and G94 mixed up".into());
+    }
+    let resolution = 0.51 * 10f64.powi(-i32::from(job.machine.decimals));
+    if w.plunge.is_some_and(|plunge| (s.feed - plunge).abs() > resolution) {
+        return Some(format!("plunges at F{}", s.feed));
+    }
     for k in 0..4 {
         let mut off = s.from[k] - w.from[k];
         let mut slack = 3.0 * tol;
@@ -519,7 +539,9 @@ fn compare(job: &Job, w: &Wanted, s: &Step, tol: f64) -> Option<String> {
         // emit leaves F alone when it is within 1%, and F has the machine's
         // decimals; rounded ends change a short move's length.
         let length = s.path().max((s.to[3] - s.from[3]).abs() / 60.0);
-        let slack = 0.013 + 4.0 * tol / length.max(1e-9) + 0.51 * 10f64.powi(-i32::from(job.machine.decimals)) / s.feed;
+        // In G93 F has 6 digits and nothing is left alone.
+        let rounding = if s.inverse { 1e-5 } else { 0.013 + resolution / s.feed };
+        let slack = rounding + 4.0 * tol / length.max(1e-9);
         if takes < minutes * (1.0 - slack) - 1e-7 || !slow && takes > minutes * (1.0 + slack) + 1e-7
         {
             return Some(format!("speed: takes {takes} min, was {minutes}, F{}", s.feed));
@@ -552,17 +574,31 @@ fn normal(line: &str) -> String {
     out.trim().to_string()
 }
 
+/// The line without a G1 that was put in front of its words.
+fn without_g1(line: &str) -> String {
+    let next_word = |at: &usize| line[at + 2..].trim_start().starts_with(char::is_alphabetic);
+    match line.find("G1").filter(next_word) {
+        Some(at) => format!("{}{}", &line[..at], line[at + 2..].trim_start()),
+        None => line.to_string(),
+    }
+}
+
 /// The other lines are all there in order, the machine is where it was when one
 /// that must stay runs, and no new line is too long.
 fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), String> {
     let mut next = 0;
+    // A bare G1 cannot be restored in G93, so a later line may get it.
+    let inverse = input.iter().any(|line| line.after.inverse);
     for (i, line) in input.iter().enumerate() {
         if line.step.is_some_and(|s| !s.other) {
             continue;
         }
         let stays = line.barrier || line.step.is_some();
         let wanted = normal(line.text);
-        let found = output[next..].iter().position(|o| normal(o.text) == wanted);
+        let found = output[next..].iter().position(|o| {
+            let kept = normal(o.text);
+            kept == wanted || inverse && without_g1(&kept) == wanted
+        });
         let Some(found) = found else {
             return Err(format!("line lost: input line {} {:?}", i + 1, line.text));
         };
@@ -593,8 +629,9 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
     if let (Some(a), Some(b)) = (input.last(), output.last()) {
         let (a, b) = (a.after, b.after);
         let step = 10f64.powi(-i32::from(job.machine.decimals));
-        let feed = (a.feed - b.feed).abs() > step.max(a.feed * 0.001);
-        let motion = matches!((a.motion, b.motion), (Some(0), Some(1)) | (Some(1), Some(0)));
+        let feed = a.inverse != b.inverse || (a.feed - b.feed).abs() > step.max(a.feed * 0.001);
+        let motion = matches!((a.motion, b.motion), (Some(0), Some(1)))
+            || matches!((a.motion, b.motion), (Some(1), Some(0))) && !inverse;
         let moved = (0..3).any(|k| a.at[k] != b.at[k] && (a.at[k] - b.at[k]).abs() > 2e-6);
         if a.absolute != b.absolute || a.plane != b.plane || feed || motion || moved {
             return Err(format!("modes at the end: input {a:?}, output {b:?}"));
@@ -675,12 +712,21 @@ fn load(
             // The new line by itself, with its own F, against the same part of
             // the old one.
             let (a, b) = (edit.from.t, edit.to.t);
-            let line = step.piece(a, b, feed);
+            // As emit writes it: a speed, or one over the minutes.
+            let (speed, written) = match feed {
+                Feed::Speed(speed) => (speed, speed),
+                Feed::Minutes(minutes) => {
+                    let path = step.path() * (b - a);
+                    let distance = job.machine.feed_distance(&step.at(a), &step.at(b), path);
+                    (distance / minutes, 1.0 / minutes)
+                }
+            };
+            let line = step.piece(a, b, written);
             let [from, to] = [segment.t0.max(a), segment.t1.min(b)];
             let takes = line.minutes(&job.machine, (from - a) / (b - a), (to - a) / (b - a));
             factor += inside * takes / step.minutes(&job.machine, from, to);
             covered += inside;
-            lowest |= feed <= slow.min_feed * 1.001;
+            lowest |= speed <= slow.min_feed * 1.001;
         }
         factor += segment.t1 - segment.t0 - covered;
         factor /= segment.t1 - segment.t0;
@@ -814,6 +860,10 @@ fn again(job: &Job, done: &Optimized, events: &mut Events) -> Result<(), String>
         }
         Err(e) => Err(format!("second optimize error: {e}")),
     }
+}
+
+fn words_of(text: &str) -> impl Iterator<Item = (char, f64)> + '_ {
+    text.lines().flat_map(words)
 }
 
 /// Whether a program has any words, for the shrinker.

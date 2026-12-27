@@ -514,13 +514,15 @@ def generate(seed, base_machine):
     p.move(0, Z=p.safe)
     if r.random() < 0.5:
         p.add("M2" if r.random() < 0.5 else "M30")
-    ending = "\r\n" if r.random() < 0.15 else "\n"
-    gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
-
     # Smoothieware ignores numbered and lower case lines, and they are refused.
     if any(line[:1] == "N" or line.split("(")[0].split(";")[0] != line.split("(")[0].split(";")[0].upper()
            for line in p.lines):
         machine["dialect"]["rapid_has_own_feed"] = False
+    # It ignores G93 too.
+    if not machine["dialect"]["rapid_has_own_feed"] and r.random() < 0.6:
+        p.lines = inverse_time(r, p.lines, header)
+    ending = "\r\n" if r.random() < 0.15 else "\n"
+    gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
 
     thin_pass = thin
     voxel = round(min(thin_pass / 2, r.uniform(0.05, 0.2)), 3)
@@ -531,6 +533,53 @@ def generate(seed, base_machine):
     job = make_job(r, refjob, gcode, machine, voxel)
     job["_header"] = header
     return job, job_text(refjob), notes
+
+
+def inverse_time(r, lines, start):
+    """The program with G93 from line start on, or with parts in G93: every
+    feed line there gets F = 1 / minutes, roughly from its feed and its length,
+    and now and then any F at all. G94 comes back with a feed."""
+    whole = r.random() < 0.5
+    inverse, motion, feed, absolute = False, None, 300.0, True
+    pos = dict.fromkeys("XYZA", 0.0)
+    out = []
+    for number, line in enumerate(lines):
+        parts = re.split(r"(\([^)]*\)?|;.*)", line)
+        code = "".join(s for s in parts if not s.startswith(("(", ";")))
+        words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
+        gs = [v for k, v in words if k == "G"]
+        motion = next((v for v in gs if v in (0, 1, 2, 3)), motion)
+        absolute = False if 91 in gs else True if 90 in gs else absolute
+        feed = next((v for k, v in words if k == "F"), feed) if not inverse else feed
+        before = dict(pos)
+        for k, v in words:
+            if k in pos:
+                pos[k] = v if absolute else pos[k] + v
+        other = any(v in gs for v in (0, 28, 30, 53, 92, 92.1, 92.2, 92.4))
+        moves = motion in (1, 2, 3) and not other and (
+            any(k in "XYZAIJKR" for k, _ in words) or any(v in (1, 2, 3) for v in gs))
+
+        switch = number == start and (whole or r.random() < 0.3)
+        switch = switch or not whole and number > start and r.random() < 0.06
+        prefix = ""
+        if switch:
+            inverse = not inverse
+            mode = "G93" if inverse else f"G94 F{feed:g}"
+            if moves and r.random() < 0.3 and not line.lstrip().upper().startswith("N"):
+                # the line may have its own F
+                prefix = "G93 " if inverse else "G94 " if "F" in code.upper() else mode + " "
+            else:
+                out.append(mode)
+        if inverse and moves:
+            length = math.dist([before[k] for k in "XYZ"], [pos[k] for k in "XYZ"])
+            length = length or abs(pos["A"] - before["A"]) or r.uniform(1, 20)
+            f = feed / length if r.random() < 0.9 else r.choice((0.01, 0.5, 40.0, 3000.0, 1e6))
+            bare = [s if s.startswith(("(", ";")) else re.sub(r"(?i)\s*F\s*[\d.]+", "", s)
+                    for s in parts]
+            # before a comment
+            line = bare[0].rstrip() + f" F{f:.6f}" + "".join([" ", *bare[1:]] if bare[1:] else [])
+        out.append(prefix + line)
+    return out
 
 
 def slow_down(r, tools):
@@ -839,6 +888,10 @@ def check(tools, args, job, jobtext, name="case"):
     with open(optimized, newline="") as f:
         output = result.output = f.read()
 
+    if re.search(r"\bG93\b", job["gcode"]):
+        result.seen["programs with G93"] += 1
+        if output != job["gcode"]:
+            result.seen["programs with G93, edited"] += 1
     for what in ("rapid", "relink", "slow"):
         m = re.search(what + r" edits: (\d+)", p.stdout)
         if m and int(m[1]):
@@ -853,7 +906,7 @@ def check(tools, args, job, jobtext, name="case"):
     if any(line in had and re.search(r"(?i)A[-\d.]", line) for line in job["gcode"].splitlines()
            if line not in set(output.splitlines())):
         result.seen["a line with an A word changed"] += 1
-    for word in ("G91", "G92 ", "G92.4", "G28", "G53", "G18", "G19"):
+    for word in ("G91", "G92 ", "G92.4", "G28", "G53", "G18", "G19", "G93"):
         if word in job["gcode"]:
             result.seen["compared or refused with " + word.strip()] += 1
     for word in ("before", "after"):

@@ -240,6 +240,8 @@ pub(super) struct Block {
     pub(super) plane: Option<Plane>,
     pub(super) inches: Option<bool>,
     pub(super) absolute: Option<bool>,
+    /// G93 or G94.
+    pub(super) inverse_time: Option<bool>,
     pub(super) feed: Option<f64>,
     pub(super) tool: Option<u32>,
     /// As written, not yet converted from inches.
@@ -376,6 +378,8 @@ impl Block {
                 self.cancel_motion = true;
                 self.other = true;
             }
+            930 => return set_mode(&mut self.inverse_time, true, "feed mode"),
+            940 => return set_mode(&mut self.inverse_time, false, "feed mode"),
             920..=922 => {
                 let kind = if code == 920 {
                     G92::Set
@@ -391,7 +395,7 @@ impl Block {
             }
             // Cancelling what is refused below, how corners are rounded, and
             // settings of the spindle and the drilling cycles.
-            150 | 400 | 500 | 540 | 610 | 611 | 640 | 690 | 911 | 940 | 970 | 980 | 990 => {
+            150 | 400 | 500 | 540 | 610 | 611 | 640 | 690 | 911 | 970 | 980 | 990 => {
                 self.other = true
             }
             810..=890 if code % 10 == 0 => {
@@ -438,6 +442,7 @@ impl Block {
             || self.plane.is_some()
             || self.inches.is_some()
             || self.absolute.is_some()
+            || self.inverse_time.is_some()
             || self.feed.is_some()
     }
 }

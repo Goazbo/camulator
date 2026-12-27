@@ -2,7 +2,7 @@
 
 use crate::gcode::{Motion, Move, Program};
 use crate::geom::{Error, LineId, Result};
-use crate::machine::Machine;
+use crate::machine::{Feed, Machine};
 use crate::optimize::{check_mm, rapid_keeps_to_path, Cursor, Plan, Replacement};
 
 pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
@@ -36,7 +36,8 @@ pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> R
                 if first.id != last.id || first.motion == Motion::Rapid {
                     return Err(Error::at(line, "only part of one feed move can be slowed"));
                 }
-                if !(feed.is_finite() && feed > 0.0) {
+                let (Feed::Speed(value) | Feed::Minutes(value)) = feed;
+                if !(value.is_finite() && value > 0.0) {
                     return Err(Error::at(line, "a slowed part has an unusable feed"));
                 }
             }

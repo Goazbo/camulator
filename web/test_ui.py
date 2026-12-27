@@ -501,6 +501,33 @@ def two_tools(b, work):
     assert limited(b) == []
 
 
+# A slot, and a long way past its end, with an inverse time F on every line.
+INVERSE_TIME = """G21 G90
+T1 M6
+G0 X-10 Y0 Z5
+G93
+G1 Z-2 F20
+G1 X90 F6
+G0 Z5
+"""
+
+
+def inverse_time(b, work):
+    """A G93 program loads and runs, on a controller that knows G93."""
+    program = work / "inverse_time.nc"
+    program.write_text(INVERSE_TIME)
+    tormach = "[...document.querySelector('#machine').options].find(o => o.text.startsWith('Tormach')).value"
+    b.enter("#machine", b.js(tormach), "change")
+    b.files("#file", program)
+    b.wait("document.querySelector('#fileInfo').textContent.includes('inverse_time')")
+    b.wait("!document.querySelector('#simulate').disabled")
+    b.click("#simulate")
+    status(b, "Simulated")
+    b.click("#optimize")
+    status(b, "Optimized")
+    b.wait("document.querySelector('#report table')")
+
+
 def flow(b, url, work, server_box):
     b.call("Page.navigate", url=url)
     status(b, "Ready")
@@ -741,6 +768,7 @@ def flow(b, url, work, server_box):
     b.shot("dark")
 
     two_tools(b, work)
+    inverse_time(b, work)
 
     errors = list(b.errors)
 

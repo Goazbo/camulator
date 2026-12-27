@@ -560,3 +560,39 @@ fn an_a_word_on_a_machine_without_an_a_axis_is_an_error() {
         assert!(error.message.contains("no A axis"), "{error}");
     }
 }
+
+// ---------------------------------------------------------------- inverse time feed
+
+#[test]
+fn the_segments_of_an_inverse_time_move_share_its_minutes() {
+    let cases = [
+        "G93\nG1 X10 F4\n",
+        "G93\nG1 X10 A90 F4\n",
+        "G93\nG2 X10 Y0 I5 J0 F4\n",
+        "G93\nG3 X0 I5 A45 F4\n",
+        "G93\nG1 A180 F4\n",
+    ];
+    for text in cases {
+        let (_, segments) = run(text, START, 1.0);
+        assert!(segments.len() > 1, "{text}");
+        let total: f64 = segments.iter().map(|s| s.minutes).sum();
+        assert_close(total, 0.25, 1e-9);
+        for s in &segments {
+            assert_close(s.minutes, 0.25 * (s.t1 - s.t0), 1e-9);
+        }
+    }
+}
+
+#[test]
+fn an_axis_limit_holds_back_each_segment_of_an_inverse_time_move() {
+    // 100 mm at 1000 mm/min takes 0.1 min, not 0.001.
+    let (_, segments) = run("G93\nG1 X100 F1000\n", START, 1.0);
+    assert_close(segments.iter().map(|s| s.minutes).sum(), 0.1, 1e-9);
+    // The half circle moves Y unevenly: the limits count segment by segment.
+    let (_, segments) = run("G93\nG2 X200 Y0 I100 J0 F1e0\n".replace("1e0", "100000").as_str(), START, 1.0);
+    let total: f64 = segments.iter().map(|s| s.minutes).sum();
+    assert!(total > 0.2, "{total}");
+    for s in &segments {
+        assert!(s.minutes > 0.0 && s.minutes <= s.length / 1000.0 * 1.001, "{}", s.minutes);
+    }
+}

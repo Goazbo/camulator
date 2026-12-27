@@ -7,6 +7,7 @@ use super::{
     Warning, SAME,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
+use crate::machine::Feed;
 
 /// Interprets the whole text, from the machine at `start`.
 pub(super) fn run(
@@ -59,6 +60,7 @@ impl Interpreter {
                 plane: Plane::XY,
                 absolute: true,
                 inches: false,
+                inverse_time: false,
                 feed: None,
                 written_feed: None,
                 selected_tool: 0,
@@ -118,6 +120,11 @@ impl Interpreter {
         let block = Block::read(code)?;
         if self.rapid_has_own_feed {
             check_smoothieware(code)?;
+            if block.inverse_time == Some(true) {
+                return Err("G93 is not supported on this machine: its firmware ignores it \
+                    and would take F as mm/min"
+                    .into());
+            }
         }
         if let Some(code) = block.unknown_m {
             self.warn(id, format!("unknown code M{code} is kept as it is"));
@@ -158,6 +165,11 @@ impl Interpreter {
             }
         }
 
+        // A controller refuses such a line also when it moves nothing.
+        if matches!(block.motion, Some(1..=3)) && self.state.inverse_time {
+            inverse_time(&block)?;
+        }
+
         let other = block.other || block.home || (block.has_center() && !(moves && arc_mode));
         Ok(match move_id {
             Some(id) => LineContent::Move {
@@ -185,9 +197,15 @@ impl Interpreter {
             motion: state.motion,
             plane: state.plane,
             absolute: state.absolute,
+            inverse_time: state.inverse_time,
             feed: None,
         };
         modes.apply(block, self.rapid_has_own_feed);
+        if state.inverse_time != modes.inverse_time {
+            state.inverse_time = modes.inverse_time;
+            state.feed = None;
+            state.written_feed = None;
+        }
         state.motion = modes.motion;
         state.plane = modes.plane;
         state.absolute = modes.absolute;
@@ -352,7 +370,8 @@ impl Interpreter {
         };
         let feed = match motion {
             Motion::Rapid => None,
-            _ => Some(self.move_feed(motion, &start, &end)?),
+            _ if self.state.inverse_time => Some(inverse_time(block)?),
+            _ => Some(Feed::Speed(self.speed(motion, &start, &end)?)),
         };
         let id = self.program.moves.len() as MoveId;
         self.program.moves.push(Move {
@@ -371,7 +390,7 @@ impl Interpreter {
         Ok(Some(id))
     }
 
-    fn move_feed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
+    fn speed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
         // Unit conversions leave a restated position a hair off.
         let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
         let only_rotary = motion == Motion::Linear && !(0..3).any(goes) && goes(3);
@@ -385,6 +404,18 @@ impl Interpreter {
             _ => Err("feed move without a feed rate".into()),
         }
     }
+}
+
+/// The feed of a G1, G2 or G3 line in G93.
+fn inverse_time(block: &Block) -> LineResult<Feed> {
+    let Some(f) = block.feed else {
+        return Err("a feed move needs an F of its own in G93".into());
+    };
+    let minutes = 1.0 / f;
+    if !minutes.is_finite() {
+        return Err("F is too small for G93".into());
+    }
+    Ok(Feed::Minutes(minutes))
 }
 
 /// The axes that some G0-G3 line names. Only these can become unknown.

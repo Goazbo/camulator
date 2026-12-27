@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use super::{editable, Cursor, Edit, Planner, Replacement, SlowDown};
 use crate::analysis::Analysis;
 use crate::geom::Result;
+use crate::machine::Feed;
 use crate::segment::Segment;
 
 /// Speeds are whole powers of this share of the present one.
@@ -125,9 +126,18 @@ fn edit(planner: &Planner, part: &[Segment], steps: u32, min_feed: f64) -> Resul
     let slowed = STEP.powi(steps as i32);
     let needs = part.iter().map(|s| {
         let share = (s.t1 - s.t0) / (last.t1 - first.t0);
-        distance * share / (s.minutes / slowed)
+        (share, s.minutes / slowed)
     });
-    let feed = needs.fold(f64::INFINITY, f64::min).max(min_feed);
+    let feed = match m.feed {
+        Some(Feed::Minutes(_)) => {
+            let takes = needs.map(|(share, minutes)| minutes / share).fold(0.0, f64::max);
+            Feed::Minutes(takes.min(distance / min_feed))
+        }
+        _ => {
+            let speeds = needs.map(|(share, minutes)| distance * share / minutes);
+            Feed::Speed(speeds.fold(f64::INFINITY, f64::min).max(min_feed))
+        }
+    };
     let minutes: f64 = part.iter().map(|s| s.minutes).sum();
     // An axis limit or the lowest feed may leave nothing to gain.
     let takes = planner.machine.duration(&start, &end, path, Some(feed));

@@ -7,7 +7,7 @@ use camulator::analysis::Settings;
 use camulator::emit::emit;
 use camulator::gcode::{parse, Motion, Program};
 use camulator::job::Job;
-use camulator::machine::Machine;
+use camulator::machine::{Feed, Machine};
 use camulator::optimize::{OptimizeSettings, Plan, SlowDown};
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
@@ -158,8 +158,17 @@ pub fn job(seed: u64) -> Job {
         if !r.chance(4) {
             gcode.push_str("G21 G90 G17\nT1 M6\nF300\nG0 X0 Y0 Z5\nG0 A0\n");
         }
+        // In G93, where most lines then need their F.
+        let inverse = r.chance(3);
+        if inverse {
+            gcode.push_str("G93\n");
+        }
         for _ in 0..r.below(25) {
-            gcode.push_str(&random_line(&mut r));
+            let mut line = random_line(&mut r);
+            if inverse && !line.contains('F') && !r.chance(12) {
+                line.insert_str(0, &format!("F{} ", 1 + r.below(200)));
+            }
+            gcode.push_str(&line);
         }
         if r.chance(3) {
             mutate(&mut r, &mut gcode);
@@ -200,7 +209,9 @@ pub fn job(seed: u64) -> Job {
 fn consistent(program: &Program) -> Result<(), String> {
     for m in &program.moves {
         let mut numbers: Vec<f64> = m.start.iter().chain(&m.end).copied().collect();
-        numbers.extend(m.feed);
+        numbers.extend(m.feed.map(|feed| match feed {
+            Feed::Speed(value) | Feed::Minutes(value) => value,
+        }));
         if let Motion::Arc { center, sweep, .. } = m.motion {
             numbers.extend(center);
             numbers.push(sweep);
@@ -269,6 +280,9 @@ pub fn check(job: &Job, events: &mut Events) -> Result<(), String> {
         Ok(done) => {
             if !done.plan.edits.is_empty() {
                 events.add("texts edited".into());
+                if program.lines.iter().any(|l| l.state_after.inverse_time) {
+                    events.add("texts edited with G93".into());
+                }
             }
             parse(&done.gcode, job.start, &job.machine.dialect)
                 .map(|_| ())
@@ -278,7 +292,7 @@ pub fn check(job: &Job, events: &mut Events) -> Result<(), String> {
             let known = ["inch programs", "longer than the machine's limit"];
             // A feed below what the machine resolves cannot be written.
             let resolved = 0.5 * 10f64.powi(-i32::from(job.machine.decimals));
-            let tiny = program.moves.iter().any(|m| m.feed.is_some_and(|f| f <= resolved))
+            let tiny = program.moves.iter().any(|m| matches!(m.feed, Some(Feed::Speed(f)) if f <= resolved))
                 && e.message.contains("rounds to zero");
             if tiny || known.iter().any(|k| e.message.contains(k)) {
                 events.add(format!("text not optimized: {}", reason(&e.message)));

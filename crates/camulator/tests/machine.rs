@@ -3,7 +3,7 @@ mod common;
 use std::f64::consts::PI;
 
 use camulator::geom::Axes;
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
 use camulator::stock::{Stock, StockShape, ZZero};
 use common::{centerline_stock, table, TempDir, EPS, UP, ZERO};
 
@@ -75,7 +75,7 @@ fn pose_adds_the_program_zero_then_turns_about_the_table_axis() {
 
 #[track_caller]
 fn assert_minutes(m: &Machine, from: Axes, to: Axes, path_mm: f64, feed: Option<f64>, expected: f64) {
-    assert_near("minutes", m.duration(&from, &to, path_mm, feed), expected);
+    assert_near("minutes", m.duration(&from, &to, path_mm, feed.map(Feed::Speed)), expected);
 }
 
 fn with_rule(feed_rule: FeedRule) -> Machine {
@@ -100,7 +100,7 @@ fn feed_time_is_the_path_length_over_feed() {
         ("a move of exactly 1 mm", axes(1.0, 0.0, 0.0, 0.0), 1.0, 100.0, 0.01),
     ] {
         for m in both_machines() {
-            assert_near(name, m.duration(&ZERO, &to, path, Some(feed)), expected);
+            assert_near(name, m.duration(&ZERO, &to, path, Some(Feed::Speed(feed))), expected);
         }
     }
 }
@@ -127,7 +127,7 @@ fn feed_time_is_limited_by_each_axis_own_speed() {
         ("a rotary axis", axes(1.0, 0.0, 0.0, 360.0), 1.0, 360.0, 0.1),
         ("a rotary only move", axes(0.0, 0.0, 0.0, -360.0), 0.0, 7200.0, 0.1),
     ] {
-        assert_near(name, m.duration(&ZERO, &to, path, Some(feed)), expected);
+        assert_near(name, m.duration(&ZERO, &to, path, Some(Feed::Speed(feed))), expected);
     }
 }
 
@@ -469,5 +469,23 @@ fn feed_distance_ignores_the_axis_limits_and_nothing_has_none() {
     for m in both_machines() {
         assert_distance(&m, ZERO, axes(100.0, 0.0, 0.0, 0.0), 100.0, 100.0);
         assert_distance(&m, ZERO, ZERO, 0.0, 0.0);
+    }
+}
+
+#[test]
+fn an_inverse_time_move_takes_its_minutes_but_no_axis_goes_faster_than_its_limit() {
+    let rules = [FeedRule::Path, FeedRule::AllAxes, FeedRule::TurnLength {
+        extra: 30.0,
+        min_radius: 1.0,
+        rotary_only_max: 360.0,
+    }];
+    for feed_rule in rules {
+        let m = machine(Some(RotaryAxis { feed_rule, ..table() }));
+        let minutes = |to: Axes, path, minutes| m.duration(&ZERO, &to, path, Some(Feed::Minutes(minutes)));
+        assert_near("whatever the F rule", minutes(axes(100.0, 0.0, 0.0, 7200.0), 100.0, 3.0), 3.0);
+        assert_near("only A", minutes(axes(0.0, 0.0, 0.0, 90.0), 0.0, 0.5), 0.5);
+        assert_near("X is slower", minutes(axes(100.0, 0.0, 0.0, 0.0), 100.0, 0.001), 0.1);
+        assert_near("A is slower", minutes(axes(1.0, 0.0, 0.0, 7200.0), 1.0, 0.001), 2.0);
+        assert_near("nowhere", minutes(ZERO, 0.0, 0.0), 0.0);
     }
 }

@@ -25,6 +25,8 @@ pub struct Step {
     pub to: Axes,
     pub arc: Option<Arc>,
     pub feed: f64,
+    /// G93: F is one over the minutes of the line.
+    pub inverse: bool,
     pub tool: u32,
     /// False where the way there is unknown, so that nothing is cut.
     pub known_way: bool,
@@ -87,6 +89,10 @@ impl Step {
                 total += fastest;
                 continue;
             }
+            if self.inverse {
+                total += fastest.max((b - a) / pieces as f64 / self.feed);
+                continue;
+            }
             let path = self.path() * (b - a) / pieces as f64;
             let mut distance = path;
             if let Some(rotary) = &machine.rotary {
@@ -121,7 +127,9 @@ pub struct After {
     pub motion: Option<u8>,
     pub plane: u8,
     pub absolute: bool,
+    /// 0 in G93, where it holds for its own line only.
     pub feed: f64,
+    pub inverse: bool,
     pub shift: Axes,
 }
 
@@ -168,6 +176,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         plane: 17,
         absolute: true,
         feed: 0.0,
+        inverse: false,
         shift: [0.0; 4],
     };
     let mut certain = [false; 4];
@@ -210,6 +219,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     to: s.at,
                     arc: None,
                     feed: s.feed,
+                    inverse: false,
                     tool: loaded,
                     known_way: certain[3] || from[3] == s.at[3],
                     certain: true,
@@ -223,7 +233,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         }
         let mut axes: [Option<f64>; 4] = [None; 4];
         let mut offsets: [Option<f64>; 3] = [None; 3];
-        let (mut radius, mut feed, mut code) = (None, None, None);
+        let (mut radius, mut feed, mut code, mut inverse) = (None, None, None, None);
         let (mut home, mut g92, mut other, mut change) = (false, None, false, false);
         for &(letter, value) in &all {
             if !value.is_finite() {
@@ -249,6 +259,8 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     900 => s.absolute = true,
                     910 => s.absolute = false,
                     210 => {}
+                    930 => inverse = Some(true),
+                    940 => inverse = Some(false),
                     280 | 300 | 530 => home = true,
                     920 => g92 = Some(true),
                     921 | 922 => g92 = Some(false),
@@ -266,7 +278,19 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 feed = None;
             }
         }
-        s.feed = feed.unwrap_or(s.feed);
+        if inverse.is_some_and(|inverse| inverse != s.inverse) {
+            s.inverse = !s.inverse;
+            s.feed = 0.0;
+        }
+        // What the line's move runs at.
+        let line_feed = if s.inverse { feed.unwrap_or(0.0) } else { feed.unwrap_or(s.feed) };
+        if !s.inverse {
+            s.feed = line_feed;
+        }
+        // As rs274: also a G1 that moves nothing.
+        if s.inverse && matches!(code, Some(1..=3)) && !(line_feed > 0.0) {
+            return Err(format!("line {}: G93 without F", line + 1));
+        }
         if change {
             loaded = selected;
         }
@@ -311,7 +335,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 } else {
                     None
                 };
-                if mode != 0 && !(s.feed > 0.0) {
+                if mode != 0 && !(line_feed > 0.0) {
                     return Err(format!("line {}: feed move without F", line + 1));
                 }
                 let stated = |k: usize| s.absolute && axes[k].is_some();
@@ -322,7 +346,8 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     from,
                     to,
                     arc,
-                    feed: s.feed,
+                    feed: line_feed,
+                    inverse: s.inverse,
                     tool: loaded,
                     known_way: arc.is_some() || !(0..4).any(unknown),
                     certain: (0..4).all(|k| certain[k] || k == 3 && !mentions_a),

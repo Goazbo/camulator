@@ -11,7 +11,7 @@ use crate::gcode::{
     Program, AXIS_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
-use crate::machine::Machine;
+use crate::machine::{Feed, Machine};
 use crate::optimize::{relink_path, Cursor, Edit, Plan, Replacement};
 
 mod check;
@@ -19,7 +19,7 @@ mod line;
 
 use check::check_plan;
 use line::{
-    ending, fitted, number, plane_code, with_code, MotionLine, COORDINATE_DECIMALS,
+    ending, fitted, inverse_time, number, plane_code, with_code, MotionLine, COORDINATE_DECIMALS,
 };
 
 /// An empty plan returns the input byte for byte. Otherwise the program must be
@@ -63,6 +63,10 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
 }
 
 const NONE: [bool; 4] = [false; 4];
+
+/// Of each line that states drifted axes in G93: too short to matter, yet not
+/// so fast that F would be unusable.
+const CORRECTION_MINUTES: f64 = 1e-6;
 
 /// A position off by no more than this on each axis is the same to the parser,
 /// whose limit is 1e-6 over two axes. 6 decimals always keep within it.
@@ -131,6 +135,7 @@ impl<'a> Writer<'a> {
                 motion: None,
                 plane: Plane::XY,
                 absolute: true,
+                inverse_time: false,
                 feed: None,
             },
             source: 0,
@@ -286,6 +291,9 @@ impl<'a> Writer<'a> {
             for line in &program.lines[first.line as usize..=last.line as usize] {
                 if !matches!(line.content, LineContent::Move { .. }) {
                     self.end_wrap()?;
+                    if line.content == LineContent::ModeOnly {
+                        self.feed_mode_before(line)?;
+                    }
                     self.keep(line)?;
                 }
             }
@@ -332,7 +340,7 @@ impl<'a> Writer<'a> {
                     from: down,
                     to: end,
                     stated: NONE,
-                    feed: Some(plunge_feed),
+                    feed: Some(Feed::Speed(plunge_feed)),
                 })?;
                 self.stated_written = Some(last.id);
                 self.turns.program += i64::from(turns);
@@ -357,7 +365,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes the part of a move from a to b along its own path.
-    fn part(&mut self, m: &Move, a: f64, b: f64, feed: Option<f64>) -> Result<()> {
+    fn part(&mut self, m: &Move, a: f64, b: f64, feed: Option<Feed>) -> Result<()> {
         self.set_source(m.line);
         let (from, to) = (m.at(a), m.at(b));
         let mut motion = m.motion;
@@ -377,19 +385,22 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// The F that lets a piece of a move keep the speed of the whole.
-    fn piece_feed(&self, m: &Move, a: f64, b: f64) -> Option<f64> {
-        let feed = m.feed?;
+    /// The feed that lets a piece of a move keep the speed of the whole.
+    fn piece_feed(&self, m: &Move, a: f64, b: f64) -> Option<Feed> {
+        let speed = match m.feed? {
+            Feed::Speed(speed) => speed,
+            Feed::Minutes(minutes) => return Some(Feed::Minutes(minutes * (b - a))),
+        };
         let path = m.path_mm();
         let share = self.machine.feed_distance(&m.start, &m.end, path) * (b - a);
         let (from, to) = (m.at(a), m.at(b));
         let own = self.machine.feed_distance(&from, &to, path * (b - a));
         let ratio = if share > 0.0 { own / share } else { 1.0 };
-        Some(if (ratio - 1.0).abs() > 0.01 {
-            feed * ratio
+        Some(Feed::Speed(if (ratio - 1.0).abs() > 0.01 {
+            speed * ratio
         } else {
-            feed
-        })
+            speed
+        }))
     }
 
     fn set_source(&mut self, line: LineId) {
@@ -419,7 +430,9 @@ impl<'a> Writer<'a> {
         let behind = 360.0 * self.turns.program as f64;
         line.from[3] -= behind;
         line.to[3] -= behind;
-        let (code, words) = line.words(self.machine, self.shift(), self.modes.plane);
+        let own_f = self.own_f(line.feed)?;
+        let (code, words) =
+            line.words(self.machine, self.shift(), self.modes.plane, own_f.as_deref());
         self.follow_drift(&line, &words);
         if words.is_empty() {
             return Ok(false);
@@ -429,7 +442,7 @@ impl<'a> Writer<'a> {
                 self.modes.plane = plane;
             }
         }
-        let feed = self.feed_word(line.feed)?;
+        let feed = self.feed_word(line.feed, own_f)?;
         self.begin_wrap()?;
         self.modes.motion = Some(code);
         self.push_with_feed(words, feed)?;
@@ -475,8 +488,16 @@ impl<'a> Writer<'a> {
             line.extend_from_slice(words);
             line
         };
+        // In G93 the time of so short a way is all but nothing.
+        let feed = self.last.feed.map(|feed| match feed {
+            Feed::Speed(speed) => Feed::Speed(speed),
+            Feed::Minutes(_) => Feed::Minutes(CORRECTION_MINUTES),
+        });
+        let own_f = self.own_f(feed)?;
         let together = with_code(&words);
-        let lines = if fitted(&together, self.machine).is_some() {
+        let mut all = together.clone();
+        all.extend(own_f.clone());
+        let lines = if fitted(&all, self.machine).is_some() {
             vec![together]
         } else {
             words.chunks(1).map(with_code).collect()
@@ -484,12 +505,23 @@ impl<'a> Writer<'a> {
         // Also after a kept line that went back to G91.
         for line in lines {
             self.begin_wrap()?;
-            let feed = self.feed_word(self.last.feed)?;
+            let feed = self.feed_word(feed, own_f.clone())?;
             self.modes.motion = Some(code);
             self.push_with_feed(line, feed)?;
         }
         self.drift = [0.0; 4];
         Ok(())
+    }
+
+    /// The F word that a G93 line must have, whatever was written before.
+    fn own_f(&self, feed: Option<Feed>) -> Result<Option<String>> {
+        let Some(Feed::Minutes(minutes)) = feed else {
+            return Ok(None);
+        };
+        match inverse_time(minutes) {
+            Some(word) => Ok(Some(word)),
+            None => Err(Error::at(self.source, "an inverse time feed cannot be written")),
+        }
     }
 
     /// The feed as written, if the controller does not have it already.
@@ -499,12 +531,16 @@ impl<'a> Writer<'a> {
         (!same).then_some(text)
     }
 
-    /// The F word, if it is needed.
-    fn feed_word(&mut self, feed: Option<f64>) -> Result<Option<String>> {
+    /// The F word, if one is needed, after the line that sets its feed mode.
+    fn feed_word(&mut self, feed: Option<Feed>, own_f: Option<String>) -> Result<Option<String>> {
         let Some(feed) = feed else {
             return Ok(None);
         };
-        let Some(text) = self.changed_feed(feed) else {
+        self.set_feed_mode(matches!(feed, Feed::Minutes(_)))?;
+        let Feed::Speed(speed) = feed else {
+            return Ok(own_f);
+        };
+        let Some(text) = self.changed_feed(speed) else {
             return Ok(None);
         };
         match text.parse::<f64>() {
@@ -514,6 +550,24 @@ impl<'a> Writer<'a> {
             }
             _ => Err(Error::at(self.source, "a feed rate rounds to zero")),
         }
+    }
+
+    /// Writes G93 or G94 if the controller is not in that mode.
+    fn set_feed_mode(&mut self, inverse_time: bool) -> Result<()> {
+        if self.modes.inverse_time != inverse_time {
+            self.push_words(&[if inverse_time { "G93" } else { "G94" }.to_string()])?;
+            self.modes.inverse_time = inverse_time;
+            self.modes.feed = None;
+        }
+        Ok(())
+    }
+
+    /// A mode line that stays inside an edit means what it did only in the
+    /// feed mode it had: a bare G1 is refused in G93.
+    fn feed_mode_before(&mut self, line: &Line) -> Result<()> {
+        let before = (line.id as usize).checked_sub(1);
+        let inverse = before.is_some_and(|i| self.program.lines[i].state_after.inverse_time);
+        self.set_feed_mode(inverse)
     }
 
     fn begin_wrap(&mut self) -> Result<()> {
@@ -543,11 +597,11 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// A move line. F goes on a line of its own before it if need be.
+    /// A move line. In G94, F goes on a line of its own before it if need be.
     fn push_with_feed(&mut self, mut words: Vec<String>, feed: Option<String>) -> Result<()> {
         if let Some(feed) = feed {
             words.push(feed);
-            if fitted(&words, self.machine).is_none() {
+            if !self.modes.inverse_time && fitted(&words, self.machine).is_none() {
                 let feed = words.split_off(words.len() - 1);
                 self.push_words(&feed)?;
             }
@@ -566,9 +620,11 @@ impl<'a> Writer<'a> {
     // ------------------------------------------------------------ restoring
 
     /// Sets what the replaced lines had set. G2 and G3 are left to the next line
-    /// that relies on them. F is never on a line with G0, see Dialect.
+    /// that relies on them, and so is G1 in G93, where it may not stand without
+    /// its own F. F is never on a line with G0, see Dialect.
     fn restore(&mut self, target: &ControllerState, states_motion: bool) -> Result<()> {
         let mut words = Vec::new();
+        self.set_feed_mode(target.inverse_time)?;
         // The kept lines get the very feed they had.
         let mut feed = target
             .feed
@@ -585,7 +641,7 @@ impl<'a> Writer<'a> {
             }
         }
         if let Some(code @ (0 | 1)) = target.motion.filter(|_| !states_motion) {
-            if self.modes.motion != target.motion {
+            if self.modes.motion != target.motion && !(code == 1 && target.inverse_time) {
                 words.push(format!("G{code}"));
                 self.modes.motion = target.motion;
             }

@@ -28,6 +28,15 @@ pub struct Dialect {
     pub rapid_has_own_feed: bool,
 }
 
+/// What an F word says about a move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Feed {
+    /// mm/min, or degrees/min when only A moves.
+    Speed(f64),
+    /// The minutes that the whole move takes, G93.
+    Minutes(f64),
+}
+
 /// A table that turns the stock about a line along X.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,22 +131,27 @@ impl Machine {
 
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
-    pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<f64>) -> f64 {
+    pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
         let travel = |index: usize| (to[index] - from[index]).abs();
         // The time the slowest axis needs at its own limit.
         let fastest = self
             .axes()
             .map(|index| travel(index) / self.max_rate[index])
             .fold(0.0, f64::max);
-        let feed = match feed {
-            Some(feed) => feed,
-            None => return fastest,
-        };
-        let distance = self.feed_distance(from, to, path_mm);
-        if distance == 0.0 {
-            fastest
-        } else {
-            fastest.max(distance / feed)
+        match feed {
+            Some(feed) => fastest.max(self.feed_minutes(from, to, path_mm, feed)),
+            None => fastest,
+        }
+    }
+
+    /// The time that F asks for. Ignores the axis limits.
+    pub fn feed_minutes(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Feed) -> f64 {
+        match feed {
+            Feed::Speed(speed) => match self.feed_distance(from, to, path_mm) {
+                distance if distance == 0.0 => 0.0,
+                distance => distance / speed,
+            },
+            Feed::Minutes(minutes) => minutes,
         }
     }
 

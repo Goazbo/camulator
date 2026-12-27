@@ -179,6 +179,57 @@ def air_toolchange():
     return out
 
 
+def inverse_time():
+    """G93: every feed line has F = 1 / its minutes. The path is the XYZ
+    length, or the degrees where only A turns, so that any F rule agrees."""
+    out = header("4 axis in inverse time feed", 1)
+    at = {"X": -5.0, "Y": 0.0, "Z": R + 5, "A": 0.0}
+
+    def line(code, feed=None, **to):
+        length = math.dist([at[k] for k in "XYZ"], [to.get(k, at[k]) for k in "XYZ"])
+        length = length or abs(to.get("A", at["A"]) - at["A"])
+        words = [code] + [f"{k}{n(v)}" for k, v in to.items()]
+        if feed:
+            words.append(f"F{n(feed / length)}")
+        at.update(to)
+        out.append(" ".join(words))
+
+    out.append(f"G0 Z{n(at['Z'])}")
+    out.append("G0 X-5 Y0 A0")
+    out.append("G93")
+    for a, label in ((0, "a flat"), (180, "the other side")):
+        out.append(f"({label}, then back in the air)")
+        if a:
+            line("G1", 3600, A=a)
+        line("G1", 150, Z=R - 1)
+        line("G1", 600, X=45)
+        line("G1", 600, Z=R + 2)
+        line("G1", 600, X=-5)
+    out.append("(a helical flat, and the same way back in the air)")
+    line("G1", 150, Z=R - 1.5)
+    for i in range(1, 9):
+        line("G1", 600, X=-5 + 6.25 * i, A=180 + 45 * i)
+    for i in range(7, -1, -1):
+        line("G1", 600, X=-5 + 6.25 * i, A=180 + 45 * i)
+    out.append("(a line in units per minute, in the air)")
+    line("G0", Z=R + 2)
+    out.append("G94")
+    out.append("G1 X45 F900")
+    at["X"] = 45.0
+    out.append("G93")
+    out.append("(a half circle that cuts, then turning in the air)")
+    line("G0", X=20, Y=-4)
+    line("G1", 150, Z=R - 3)
+    out.append(f"G3 X20 Y4 I0 J4 F{n(600 / (4 * math.pi))}")
+    at["Y"] = 4.0
+    line("G1", 600, Z=R + 5)
+    line("G1", 3600, A=900)
+    line("G1", 600, X=-5)
+    out.append(f"G0 Z{n(R + 5)}")
+    out.append("M5")
+    return out
+
+
 def no_air():
     # Every feed move removes material: each pass starts and ends with the
     # tool just touching the end faces of the 60 x 40 x 10 box.
@@ -203,6 +254,7 @@ FILES = {
     "gen_4axis_indexed.nc": indexed,
     "gen_4axis_helix_groove.nc": helix_groove,
     "gen_4axis_air_toolchange.nc": air_toolchange,
+    "gen_4axis_inverse_time.nc": inverse_time,
 }
 
 

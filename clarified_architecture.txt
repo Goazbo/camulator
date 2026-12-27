@@ -30,7 +30,6 @@ Out of scope:
   - Multiple users.
 
 Later:
-  - G93.
   - Checking that a relink is actually faster than what it replaces.
   - Lowering the feed at high load.
 
@@ -269,6 +268,11 @@ begin with a line number and a code (read in GcodeDispatch.cpp). With this
 setting such lines are refused. The time of a G0 is always that
 of the speed limits; an F that slows it down is not counted.
 
+In G93, inverse time feed, F says how long a G1, G2 or G3 takes: 1/F minutes
+for the whole move, whatever the F rule, and never converted from inches. No
+axis goes over its limit for it. G0 ignores F. A part of such a move takes its
+share of the minutes.
+
 The time of a segment is its share of the whole move's time, but not less than
 the axis limits allow for that segment. For an arc, which moves the axes unevenly,
 the limits count only segment by segment, not in the whole move's time.
@@ -292,13 +296,21 @@ sets where X and Y zero are on the stock.
 --------------
 
 Understood: G0 G1 G2 G3, G17 G18 G19, G20 G21, G90 G91, F, X Y Z A,
-I J K R, comments, line numbers, T and M6.
+I J K R, comments, line numbers, T and M6, G93 and G94.
 
 Kept in place and not interpreted: M3, M5, G4 and anything else that does not
 affect position.
 
-Refused with a clear error, because the simulation would be wrong: G93,
+Refused with a clear error, because the simulation would be wrong: G95,
 G41/G42, G81-G89 drilling cycles, B and C words.
+
+G93 and G94 are modes, one group; a program starts in G94.
+  - In G93 every G1, G2 and G3 line needs an F of its own, more than 0, also one
+    that moves nothing, as controllers refuse it. An F elsewhere means nothing.
+  - After a change of mode, either way, no F is known.
+  - They are not barriers.
+  - Where G0 has its own feed (below, Smoothieware) G93 is refused: Makera's
+    firmware ignores it and would take F as mm/min.
 
 G92 is supported. It moves nothing; it renames the current position, so that
 "G92 X0" makes the program call the current X zero. The parser keeps the shift:
@@ -341,7 +353,7 @@ Details [ASSUMED]:
     Where A is unknown it is as with drop_turns, but the program knows A as 0
     afterwards.
   - Kept as barriers: G4, G15, G40, G43, G49, G50, G54, G61, G61.1, G64, G69,
-    G80, G91.1, G94, G97-G99, S, T alone, O program numbers, %, and the M codes
+    G80, G91.1, G97-G99, S, T alone, O program numbers, %, and the M codes
     for stops, spindle, coolant, clamps and overrides (M0 M1 M3-M5 M7-M11
     M48-M53 M60). After M2 or M30 every line is a barrier.
   - Every other G code is refused: it may move the machine or change what later
@@ -362,7 +374,7 @@ Details [ASSUMED]:
   - Defaults before any code: G17 G90 G21, tool 0, no motion, no feed.
   - I J K are measured from the start point. An arc's center is at the start's
     level on the third axis. An arc line needs no axis words if it has I J K.
-  - A barrier code on a move line, such as G94, sets has_other_commands.
+  - A barrier code on a move line, such as G54, sets has_other_commands.
   - Axis words before any G0-G3 are an error. G80 clears the motion, so the
     same applies after it.
   - G53 with axis words while G1, G2 or G3 is in effect is refused. G92.1 and
@@ -390,7 +402,7 @@ The position at the start of the program is a user setting.
 
 Barriers: air is never joined across a line that is neither a move, a comment
 nor blank. A line with both a move and another command, such as G1 X10 M5, is
-also a barrier and is never edited. Coordinate modes and F alone are not barriers, but the emitter must
+also a barrier and is never edited. Coordinate and feed modes and F alone are not barriers, but the emitter must
 restore their effect if their line is deleted.
 
 
@@ -544,6 +556,8 @@ finished part is the same.
     the axis, that F can be above the one of the line and still be slower.
   - F is not lowered below the lowest feed. An edit that would not make its part
     slower is left out.
+  - In G93 the edit gets the minutes that its slowest segment needs, but no
+    more than its feed distance takes at the lowest feed.
 
 A load can stay above the limit: at the lowest feed, on a line that also has
 another command, or where a position is not certain. The report gives the
@@ -561,10 +575,18 @@ Settings that are not finite, or not more than zero, are errors.
   - Inside an edit, move lines are replaced. Passive and mode-only lines stay,
     after the new lines. Comments that share a line with a replaced move are
     lost.
+  - A piece or slowed piece of a G93 move is written in G93, and each of its
+    lines has F = 1/(its minutes) with 6 significant digits, also when it equals
+    the last one. F stays on the line: coordinates get fewer decimals instead.
+    The plunge of a relink is written in G94. G93 and G94 are written on lines
+    of their own where the mode changes, also before a mode line that stays
+    inside an edit, so that it is read in the mode it had.
   - After an edit, whatever the replaced lines had set and the new ones did not
-    is restored, on one line: F, plane, G90/G91, and motion G0 or G1. Nothing is
-    written when nothing differs. The motion code is left out when the next line
-    is a move line with its own G code.
+    is restored: G93 or G94, then on one line F (in G94), plane, G90/G91, and
+    motion G0 or G1. Nothing is written when nothing differs. A G1 is not
+    restored in G93, where it may not stand without an F: the next move line
+    that relies on it gets it, as below. The motion code is left out when the
+    next line is a move line with its own G code.
   - Edits on consecutive lines are written as one: nothing is restored between
     them, and in a G91 section they are wrapped once.
   - Motion G2 or G3 is not restored that way: controllers may refuse a bare G2.
@@ -583,7 +605,7 @@ Settings that are not finite, or not more than zero, are errors.
     only those axes, with 6 decimals: else a kept full circle would not close,
     and a kept arc would get another center. They have the G code of the last
     new line, G1 after an arc, and go one axis a line if need be. If even that
-    does not fit, it is an error.
+    does not fit, it is an error. In G93 each of them takes 1e-6 minutes.
   - Only axes that change are written, without trailing zeros and never -0,
     and also every axis that a replaced line states in G90, even if unchanged:
     it may be the only line that brings the real machine there. In a relink, X,

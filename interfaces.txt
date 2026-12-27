@@ -32,6 +32,8 @@ errors, to catch typing mistakes.
     stock frame. start: where the machine is before the program, in program
     coordinates. granularity: the longest piece of a move that is judged as
     one. tools is a copy, so later changes of the library do not reach the job.
+    gcode may be in G93, inverse time feed, unless the machine's G0 has its own
+    feed. plunge_feed and min_feed are speeds also then.
     air_margin: less than one voxel is used as one voxel. voxel: at most half
     the thinnest side of the stock, and in practice at most half the thinnest
     pass. A program may have at most 10 million segments.

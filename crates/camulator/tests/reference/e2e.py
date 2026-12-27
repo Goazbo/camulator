@@ -46,7 +46,8 @@ START_ABOVE = 30.0  # the start position is this far above the stock
 # must be gone. Lower bounds worked out from generate.py: the passes that are
 # clear of the stock by more than the margin, ignoring the repeated depths, and
 # those after the tool change, which stay because Z is not stated again.
-KNOWN_AIR = {"gen_3axis_pocket_air": 0.25, "gen_4axis_air_toolchange": 0.10}
+KNOWN_AIR = {"gen_3axis_pocket_air": 0.25, "gen_4axis_air_toolchange": 0.10,
+             "gen_4axis_inverse_time": 0.25}
 NOTHING_TO_DO = {"gen_3axis_no_air"}  # the output must be byte identical
 
 
@@ -168,16 +169,21 @@ def feed_minutes(rule, p0, p1, path, feed, unit):
 
 def seconds(canon, machine):
     """Run time from the moves rs274 reports. No acceleration; a G0 takes as
-    long as its slowest axis. The first move is the one to the start."""
+    long as its slowest axis. The first move is the one to the start. In G93
+    rs274 gives each move the rate that makes it take 1/F: the XYZ path, or
+    the degrees if only A turns, over that rate."""
     rate, rule = machine["max_rate"], machine["rotary"]["feed_rule"]
     pos, feed, unit, plane, total, first = [0.0] * 4, 0.0, 1.0, (0, 1), 0.0, True
+    inverse = False
     with open(canon) as f:
         for line in f:
             m = re.match(r".*?\b([A-Z0-9_]+)\((.*)\)\s*$", line)
             if not m:
                 continue
             name, args = m[1], m[2]
-            if name == "USE_LENGTH_UNITS":
+            if name == "COMMENT" and "feed mode set to" in args:
+                inverse = "inverse time" in args
+            elif name == "USE_LENGTH_UNITS":
                 unit = 25.4 if "INCHES" in args else 1.0
             elif name == "SELECT_PLANE":
                 plane = (2, 0) if "XZ" in args else (1, 2) if "YZ" in args else (0, 1)
@@ -212,7 +218,8 @@ def seconds(canon, machine):
                     limits = [abs(end[i] - pos[i]) / rate[i] for i in range(4)]
                 if not first:
                     if name != "STRAIGHT_TRAVERSE":
-                        limits.append(feed_minutes(rule, pos, end, path, feed, unit))
+                        limits.append(feed_minutes("Path" if inverse else rule,
+                                                   pos, end, path, feed, unit))
                     total += max(limits)
                 pos, first = end, False
     return total * 60
@@ -298,6 +305,11 @@ def check_program(checker, name, program, jobfile, machine, args):
     if gcode[:1].islower():
         # Smoothieware ignores such lines, so the program is for another machine.
         job["machine"]["dialect"]["rapid_has_own_feed"] = False
+    if re.search(r"(?im)^[^(;]*G93(?!\d)", gcode):
+        # Smoothieware ignores G93: a controller like LinuxCNC.
+        job["machine"]["rotary"]["feed_rule"] = "Path"
+        job["machine"]["dialect"] = {"drop_turns": None, "max_line_length": None,
+                                     "rapid_has_own_feed": False}
     jobpath = os.path.join(out, name + ".job.json")
     with open(jobpath, "w") as f:
         json.dump(job, f, indent=1)

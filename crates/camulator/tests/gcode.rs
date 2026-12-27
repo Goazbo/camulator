@@ -10,7 +10,7 @@ use camulator::gcode::{
     parse, ControllerState, LineContent, Motion, Move, Plane, Program, Warning,
 };
 use camulator::geom::Axes;
-use camulator::machine::Dialect;
+use camulator::machine::{Dialect, Feed};
 use common::{seeded, Random, ZERO};
 
 /// A start position with a different value on every axis.
@@ -60,6 +60,15 @@ fn assert_close(actual: &[f64], expected: &[f64]) {
     let same = actual.len() == expected.len()
         && actual.iter().zip(expected).all(|(a, b)| close(*a, *b));
     assert!(same, "got {actual:?}, expected {expected:?}");
+}
+
+/// The F of a move in G94.
+#[track_caller]
+fn speed(m: &Move) -> f64 {
+    match m.feed {
+        Some(Feed::Speed(speed)) => speed,
+        other => panic!("not a speed: {other:?}"),
+    }
 }
 
 fn last_move(p: &Program) -> &Move {
@@ -190,9 +199,9 @@ fn g1_is_linear_with_the_feed() {
     let p = run("G1 X1 F250\n");
     let m = last_move(&p);
     assert_eq!(m.motion, Motion::Linear);
-    assert_eq!(m.feed, Some(250.0));
+    assert_eq!(m.feed, Some(Feed::Speed(250.0)));
     // Slow, but not zero.
-    assert_eq!(last_move(&run("G1 X1 F0.5\n")).feed, Some(0.5));
+    assert_eq!(last_move(&run("G1 X1 F0.5\n")).feed, Some(Feed::Speed(0.5)));
 }
 
 #[test]
@@ -202,7 +211,7 @@ fn a_bare_axis_word_repeats_the_last_motion() {
     use Motion::{Linear, Rapid};
     assert_eq!(motions, [Linear, Linear, Rapid, Rapid]);
     assert_eq!(p.moves[1].end, axes(20.0, 0.0, 0.0));
-    assert_eq!(p.moves[1].feed, Some(100.0));
+    assert_eq!(p.moves[1].feed, Some(Feed::Speed(100.0)));
 }
 
 #[test]
@@ -266,7 +275,7 @@ fn inches_convert_lengths_and_feed_but_not_rotary_words() {
     let m = last_move(&p);
     // 1 in = 25.4 mm
     assert_close(&m.end, &[25.4, -50.8, 12.7, 90.0]);
-    assert_close(&[m.feed.unwrap()], &[254.0]);
+    assert_close(&[speed(m)], &[254.0]);
     assert!(state(&p).inches);
     assert_close(&[state(&p).feed.unwrap()], &[254.0]);
 }
@@ -275,14 +284,14 @@ fn inches_convert_lengths_and_feed_but_not_rotary_words() {
 fn g21_returns_to_mm() {
     let p = run("G20\nG0 X1\nG21\nG1 X1 F10\n");
     assert_close(&last_move(&p).end, &axes(1.0, 0.0, 0.0));
-    assert_eq!(last_move(&p).feed, Some(10.0));
+    assert_eq!(last_move(&p).feed, Some(Feed::Speed(10.0)));
     assert!(!state(&p).inches);
 }
 
 #[test]
 fn a_feed_set_in_mm_is_not_converted_by_a_later_g20() {
     let p = run("F100\nG20\nG1 X1\n");
-    assert_eq!(last_move(&p).feed, Some(100.0));
+    assert_eq!(last_move(&p).feed, Some(Feed::Speed(100.0)));
 }
 
 #[test]
@@ -314,7 +323,7 @@ fn words_can_be_written_in_many_ways() {
         let m = last_move(&p);
         assert_eq!(m.motion, Motion::Linear, "{text}");
         assert_eq!(m.end, axes(10.0, 5.0, 0.0), "{text}");
-        assert_eq!(m.feed, Some(100.0), "{text}");
+        assert_eq!(m.feed, Some(Feed::Speed(100.0)), "{text}");
     }
 }
 
@@ -327,7 +336,7 @@ fn numbers_may_omit_the_leading_zero() {
 #[test]
 fn each_move_carries_the_loaded_tool_and_current_feed() {
     let p = run("T3\nG1 X1 F10\nM6\nG1 X2\nT4\nG1 X3 F20\nM6\nG1 X4\n");
-    let got: Vec<(u32, Option<f64>)> = p.moves.iter().map(|m| (m.tool, m.feed)).collect();
+    let got: Vec<(u32, Option<f64>)> = p.moves.iter().map(|m| (m.tool, m.feed.map(|_| speed(m)))).collect();
     let expected = [
         (0, Some(10.0)),
         (3, Some(10.0)),
@@ -435,7 +444,7 @@ fn g3_turns_a_quarter_counterclockwise_in_every_plane() {
             c.point(0.0, 10.0, 5.0),
         );
         assert_close(&[m.path_mm()], &[5.0 * PI]); // 2*pi*10 / 4
-        assert_eq!(m.feed, Some(100.0));
+        assert_eq!(m.feed, Some(Feed::Speed(100.0)));
     }
 }
 
@@ -665,7 +674,6 @@ fn a_move_with_another_command_is_flagged() {
         "G40 G0 X1",
         "G49 G0 X1",
         "G80 G0 X1",
-        "G94 G1 X1",
     ] {
         assert_move_flag(line, true);
     }
@@ -683,6 +691,8 @@ fn comments_line_numbers_feed_and_modes_do_not_flag_a_move() {
         "G91 G1 X10",
         "G20 G1 X1",
         "G18 G0 X1",
+        "G94 G1 X1",
+        "G93 G1 X1 F2",
     ] {
         assert_move_flag(line, false);
     }
@@ -741,8 +751,8 @@ fn other_commands_without_axis_words_are_barriers() {
         &[
             "G15", "G50", "G61", "G61.1", "G64 P0.01", "G69", "G97", "G98", "G99", "M1", "M7", "M10",
             "M48", "M49", "M0", "M3", "M3 S12000", "M5", "M6", "M8", "M9", "M30", "M2", "S12000", "T1",
-            "T1 M6", "G4 P1", "G54", "G40", "G43 H1", "G49", "G80", "G91.1", "G94", "O1000",
-            "%", "G90 M3", "G90 G94",
+            "T1 M6", "G4 P1", "G54", "G40", "G43 H1", "G49", "G80", "G91.1", "O1000",
+            "%", "G90 M3",
         ],
         LineContent::Barrier,
     );
@@ -809,6 +819,7 @@ fn state_before_any_command_is_the_default() {
         plane: Plane::XY,
         absolute: true,
         inches: false,
+        inverse_time: false,
         feed: None,
         written_feed: None,
         selected_tool: 0,
@@ -827,6 +838,7 @@ fn state_after_each_line_records_every_field() {
         plane: Plane::ZX,
         absolute: false,
         inches: false,
+        inverse_time: false,
         feed: Some(200.0),
         written_feed: Some(200.0),
         selected_tool: 0,
@@ -993,8 +1005,8 @@ fn assert_refused(lines: &[&str]) {
 }
 
 #[test]
-fn inverse_time_and_per_revolution_feed_are_refused() {
-    assert_refused(&["G93", "G93 G1 X1 F2", "G95"]);
+fn per_revolution_feed_is_refused() {
+    assert_refused(&["G95"]);
 }
 
 #[test]
@@ -1091,8 +1103,8 @@ fn an_arc_with_radii_differing_by_more_than_0_05_mm_is_refused() {
 
 #[test]
 fn the_error_line_counts_every_kind_of_line() {
-    assert_eq!(error_line("(a)\r\n\r\n%\nM3\nG93"), 4);
-    assert_eq!(error_line("G93\n"), 0);
+    assert_eq!(error_line("(a)\r\n\r\n%\nM3\nG95"), 4);
+    assert_eq!(error_line("G95\n"), 0);
 }
 
 // ---------------------------------------------------------------- program
@@ -1368,9 +1380,9 @@ fn an_axis_mentioned_only_from_unknown_still_becomes_unknown() {
 #[test]
 fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
     let p = run("G20\nG1 A90 F360\nG1 X1 A0\n");
-    assert_close(&[p.moves[0].feed.unwrap()], &[360.0]);
+    assert_close(&[speed(&p.moves[0])], &[360.0]);
     // 360 in/min = 9144 mm/min
-    assert_close(&[p.moves[1].feed.unwrap()], &[9144.0]);
+    assert_close(&[speed(&p.moves[1])], &[9144.0]);
     assert_close(&[p.lines[1].state_after.feed.unwrap()], &[9144.0]);
 }
 
@@ -1508,7 +1520,7 @@ fn g92_and_drop_turns_leave_certainty_as_it_is() {
 fn a_restated_position_in_the_other_unit_leaves_a_turn_rotary_only() {
     // 0.25 in is not exactly 6.35 mm in floating point.
     let p = run("G0 Z6.35\nG20\nG1 Z0.25 A90 F10\n");
-    assert_eq!(last_move(&p).feed, Some(10.0));
+    assert_eq!(last_move(&p).feed, Some(Feed::Speed(10.0)));
 }
 
 // ---------------------------------------------------------------- random and damaged input
@@ -1588,7 +1600,8 @@ fn much_random_and_damaged_input_does_not_panic() {
 
 fn feeds_if(text: &str, rapid_has_own_feed: bool) -> Vec<Option<f64>> {
     let dialect = Dialect { rapid_has_own_feed, ..Dialect::default() };
-    parse_with(text, ZERO, &dialect).moves.iter().map(|m| m.feed).collect()
+    let moves = parse_with(text, ZERO, &dialect).moves;
+    moves.iter().map(|m| m.feed.map(|_| speed(m))).collect()
 }
 
 #[test]
@@ -1700,4 +1713,98 @@ fn a_return_a_setting_must_name_a_zero() {
         let dialect = Dialect { return_a: Some(setting.to_string()), ..Dialect::default() };
         assert!(parse("G0 X1\n", ZERO, &dialect).is_err(), "{setting}");
     }
+}
+
+// ---------------------------------------------------------------- inverse time feed
+
+fn move_feeds(text: &str) -> Vec<Option<Feed>> {
+    run(text).moves.iter().map(|m| m.feed).collect()
+}
+
+#[track_caller]
+fn assert_error_at(text: &str, line: u32, what: &str) {
+    let error = parse(text, ZERO, &Dialect::default()).expect_err(text);
+    assert_eq!(error.line, Some(line), "{text:?}");
+    assert!(error.message.contains(what), "{text:?}: {}", error.message);
+}
+
+#[test]
+fn f_in_g93_is_one_over_the_minutes_of_the_move() {
+    let text = "G93\nG1 X10 F2\nX20 F4\nG2 X30 I5 F0.5\nG0 X0\nG3 I5 F8\n";
+    let minutes = |m| Some(Feed::Minutes(m));
+    assert_eq!(move_feeds(text), [minutes(0.5), minutes(0.25), minutes(2.0), None, minutes(0.125)]);
+}
+
+#[test]
+fn every_feed_line_in_g93_needs_an_f_of_its_own() {
+    let cases = [
+        ("G1", ["X20", "G1 X20", "G1", "G1 G90", "G2 X20 I5", "A90", "X10"].as_slice()),
+        ("G2", ["X20 I5", "G3 I5", "I5", "G1 X10"].as_slice()),
+    ];
+    for (first, lines) in cases {
+        for line in lines {
+            let text = format!("G93\n{first} X10 I5 F2\n{line}\n");
+            assert_error_at(&text.replace("G1 X10 I5", "G1 X10"), 2, "needs an F of its own in G93");
+        }
+    }
+    assert_error_at("F100\nG93 G1 X1\n", 1, "needs an F of its own in G93");
+}
+
+#[test]
+fn f_of_zero_or_less_in_g93_is_an_error() {
+    assert_error_at("G93\nG1 X1 F0\n", 1, "F");
+    assert_error_at("G93\nG1 X1 F-2\n", 1, "F");
+    // Its minutes are no number.
+    let tiny = format!("G93\nG1 X1 F0.{}1\n", "0".repeat(320));
+    assert_error_at(&tiny, 1, "F");
+}
+
+#[test]
+fn g0_and_lines_that_move_nothing_ignore_f_in_g93() {
+    assert_eq!(move_feeds("G93\nF0\nF7\nG0 X1 F0\nG0 X2 F9\n"), [None, None]);
+    assert_eq!(content("G93\nF7\n"), LineContent::ModeOnly);
+    assert_eq!(state(&run("G93\nF7\n")).feed, None);
+    assert_eq!(state(&run("G93\nG1 X1 F7\n")).feed, None);
+}
+
+#[test]
+fn a_change_of_the_feed_mode_forgets_f() {
+    assert_error_at("G1 X1 F100\nG93\nG94\nG1 X2\n", 3, "feed");
+    assert_error_at("F100\nG93\nG1 X2\n", 2, "needs an F of its own");
+    assert_error_at("G93\nG1 X1 F2\nG94\nX2\n", 3, "feed");
+    let p = run("G93\nG1 X1 F2\nG94 F300\nG1 X2\n");
+    assert_eq!(p.moves[1].feed, Some(Feed::Speed(300.0)));
+    assert!(state(&run("F100\nG93\n")).inverse_time);
+    assert_eq!(state(&run("F100\nG93\nG94\n")).feed, None);
+    assert_eq!(state(&run("F100\nG93\nG94\n")).written_feed, None);
+    // The mode it is in already is no change.
+    assert_eq!(state(&run("F100\nG94\n")).feed, Some(100.0));
+    assert_eq!(state(&run("G93\nG93\n")).inverse_time, true);
+}
+
+#[test]
+fn f_in_g93_is_not_converted_from_inches_and_not_by_the_axes() {
+    let p = run("G20\nG93\nG1 X1 F2\nA90 F4\nX2 A180 F5\n");
+    let got: Vec<Option<Feed>> = p.moves.iter().map(|m| m.feed).collect();
+    assert_eq!(got, [0.5, 0.25, 0.2].map(|m| Some(Feed::Minutes(m))));
+}
+
+#[test]
+fn g93_and_g94_are_modes_not_barriers() {
+    for line in ["G93", "G94"] {
+        assert_eq!(content(&format!("{line}\n")), LineContent::ModeOnly, "{line}");
+        assert_move_flag(&format!("{line} G1 X10 F2"), false);
+    }
+    assert_refused(&["G93 G94", "G93 G93 G1 X1 F2"]);
+}
+
+#[test]
+fn g93_is_refused_where_g0_has_its_own_feed() {
+    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    for text in ["G93\n", "G0 X1\nG93 G1 X2 F2\n"] {
+        let error = parse(text, ZERO, &smoothie).expect_err(text);
+        assert!(error.message.contains("G93"), "{}", error.message);
+        assert!(error.message.contains("ignores"), "{}", error.message);
+    }
+    assert!(parse("G94\nG1 X1 F5\n", ZERO, &smoothie).is_ok());
 }

@@ -6,10 +6,10 @@ use std::sync::Mutex;
 
 use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
-use camulator::gcode::parse;
+use camulator::gcode::{parse, LineContent};
 use camulator::geom::Axes;
 use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{line_fates, LineFate, OptimizeSettings, Plan, Replacement, SlowDown};
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
@@ -1155,3 +1155,87 @@ const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-
 "analysis": {"air_margin": 0.6022642571049144, "workers": 1},
 "optimize": {"min_air_run": 0.0, "lead_in": 0.5, "clearance": 2.915748036466539,
 "plunge_gap": 0.9907232206314802, "plunge_feed": 341.0, "slow_down": null}}"#;
+
+// ---------------------------------------------------------------- inverse time feed
+
+#[test]
+fn a_g93_program_is_optimized_and_cuts_the_same_stock() {
+    // A groove, then back above the stock.
+    let job = job("T1 M6\nG0 Z2\nG0 X-5 Y0\nG93\nG1 Z-1 F100\nG1 X40 F20\nG1 Z3 F100\nG1 X-5 F10\nG0 Z10\n");
+    let (before, optimized) = optimize(&job);
+    // G0 at 1200 mm/min: 8, 5 and 7 mm. The feed moves take 1/F.
+    let hand = 20.0 / 1200.0 + 0.01 + 0.05 + 0.01 + 0.1;
+    assert!((minutes(&before) - hand).abs() < 1e-9, "{}", minutes(&before));
+    assert_passed(&optimized);
+    assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
+    assert!(saved_minutes(&optimized) > 0.1, "{}", optimized.gcode);
+    // What is left of the groove's line keeps its speed, 900 mm/min.
+    let piece = optimized.gcode.lines().find(|l| l.starts_with("G1 X")).expect(&optimized.gcode);
+    let words: Vec<f64> = piece.split([' ', 'X', 'F']).filter_map(|w| w.parse().ok()).collect();
+    let [x, f] = words[..] else { panic!("{piece:?} in {}", optimized.gcode) };
+    assert!((f - 900.0 / (x + 5.0)).abs() < 1e-4, "{piece:?}");
+}
+
+/// The program in G93: each feed move with the minutes that its F gives it.
+fn in_inverse_time(job: &Job) -> String {
+    let program = parse(&job.gcode, job.start, &job.machine.dialect).expect("a program");
+    let mut text = String::from("G93\n");
+    for line in &program.lines {
+        let mut words: Vec<&str> = line.text.split_whitespace().filter(|w| !w.starts_with('F')).collect();
+        let f;
+        if let LineContent::Move { id, .. } = line.content {
+            let m = &program.moves[id as usize];
+            if let Some(Feed::Speed(speed)) = m.feed {
+                let distance = job.machine.feed_distance(&m.start, &m.end, m.path_mm());
+                f = format!("F{:.9}", speed / distance);
+                words.push(&f);
+            }
+        }
+        text.push_str(&words.join(" "));
+        text.push('\n');
+    }
+    text
+}
+
+#[test]
+fn a_program_and_its_translation_to_g93_simulate_and_optimize_alike() {
+    let flat_work = "T1 M6\nG0 Z2\nG0 X-5 Y0\nG1 Z-1 F300\nG1 X40 F600\nG1 Z3\nG1 X10\nG1 Z-2 F200\n\
+                     G1 X16\nG2 X10 I-3 F400\nG1 X-8 Y4\nG0 Z10\n";
+    let turning = "T1 M6\nG0 Z6\nG0 X-5 Y0 A0\nG1 Z-1 F300\nG1 X12 A360 F600\nG1 Z4\nG1 A720\nG1 X2 A1080\n\
+                   G1 Z-2 F200\nG1 X12 A1440\nG1 X30 Z8\nG0 Z12\n";
+    let slow = SlowDown { max_load: BTreeMap::from([(1, 40.0)]), min_feed: 20.0 };
+    for (text, rotary) in [(flat_work, false), (turning, true)] {
+        for slow_down in [None, Some(slow.clone())] {
+            let mut speed = job(text);
+            if rotary {
+                speed.machine = rotary_machine();
+                speed.stock.z_zero = ZZero::Centerline;
+                speed.stock.xy_zero = [0.0, 0.0];
+            }
+            speed.optimize.slow_down = slow_down;
+            let mut inverse = speed.clone();
+            inverse.gcode = in_inverse_time(&speed);
+            let (a, done_a) = optimize(&speed);
+            let (b, done_b) = optimize(&inverse);
+            assert_eq!(a.segments.len(), b.segments.len());
+            for (x, y) in a.segments.iter().zip(&b.segments) {
+                assert!((x.minutes - y.minutes).abs() <= 1e-6 * x.minutes, "{x:?}\n{y:?}");
+            }
+            for (x, y) in a.analysis.results.iter().zip(&b.analysis.results) {
+                assert_eq!((x.class, x.volume), (y.class, y.volume));
+            }
+            assert_passed(&done_a);
+            assert_passed(&done_b);
+            assert!(!done_a.plan.edits.is_empty());
+            let edits = |done: &Optimized| done.plan.edits.len();
+            assert_eq!(edits(&done_a), edits(&done_b), "{}\n{}", done_a.gcode, done_b.gcode);
+            for (x, y) in done_a.plan.edits.iter().zip(&done_b.plan.edits) {
+                assert_eq!((x.from, x.to), (y.from, y.to));
+                assert_eq!(std::mem::discriminant(&x.replacement), std::mem::discriminant(&y.replacement));
+            }
+            let (x, y) = (minutes(&done_a.simulation), minutes(&done_b.simulation));
+            assert!((x - y).abs() <= 1e-4 * x, "{x} {y}\n{}\n{}", done_a.gcode, done_b.gcode);
+            assert_eq!(differences(&done_a.simulation.grid, &done_b.simulation.grid), 0);
+        }
+    }
+}

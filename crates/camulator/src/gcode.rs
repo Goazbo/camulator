@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::geom::{Axes, Error, LineId, MoveId, Result, Vec3};
-use crate::machine::Dialect;
+use crate::machine::{Dialect, Feed};
 
 mod arc;
 mod block;
@@ -35,8 +35,8 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// mm/min, or degrees/min when only A moves. None for G0.
-    pub feed: Option<f64>,
+    /// None for G0.
+    pub feed: Option<Feed>,
     /// T number in the spindle.
     pub tool: u32,
     /// Axes the line states in G90. Their position is certain afterwards.
@@ -57,7 +57,9 @@ pub struct ControllerState {
     pub plane: Plane,
     pub absolute: bool,
     pub inches: bool,
-    /// Always mm/min, also when the file is in inches.
+    /// G93: F is 1/minutes and holds for its own line only.
+    pub inverse_time: bool,
+    /// Always mm/min, also when the file is in inches. None in G93.
     pub feed: Option<f64>,
     /// The F number as written, for moves where it means degrees/min. It was
     /// written in inches when it differs from `feed`.
@@ -320,7 +322,8 @@ pub(crate) struct Modes {
     pub(crate) motion: Option<u8>,
     pub(crate) plane: Plane,
     pub(crate) absolute: bool,
-    /// As written.
+    pub(crate) inverse_time: bool,
+    /// As written. Stays unset in G93.
     pub(crate) feed: Option<f64>,
 }
 
@@ -328,6 +331,11 @@ impl Modes {
     fn apply(&mut self, block: &Block, rapid_has_own_feed: bool) {
         self.plane = block.plane.unwrap_or(self.plane);
         self.absolute = block.absolute.unwrap_or(self.absolute);
+        // After a change of the feed mode no F is known.
+        if block.inverse_time.is_some_and(|inverse| inverse != self.inverse_time) {
+            self.inverse_time = !self.inverse_time;
+            self.feed = None;
+        }
         if block.cancel_motion {
             self.motion = None;
         }
@@ -340,7 +348,9 @@ impl Modes {
                 feed = None;
             }
         }
-        self.feed = feed.or(self.feed);
+        if !self.inverse_time {
+            self.feed = feed.or(self.feed);
+        }
     }
 
     /// Takes in a line that the parser has accepted. Only after the program's

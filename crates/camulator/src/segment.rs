@@ -229,7 +229,7 @@ impl Splitter<'_> {
         // can an axis move unevenly.
         let whole = match mv.feed {
             Some(feed) if arc => {
-                self.machine.feed_distance(&mv.start, &mv.end, mv.path_mm()) / feed
+                self.machine.feed_minutes(&mv.start, &mv.end, mv.path_mm(), feed)
             }
             _ => self.machine.duration(&mv.start, &mv.end, mv.path_mm(), mv.feed),
         };

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{Motion, Move, Program};
 use crate::geom::{positive, zero_or_more, Axes, Error, LineId, MoveId, Result};
-use crate::machine::Machine;
+use crate::machine::{Feed, Machine};
 use crate::segment::Segment;
 use crate::stock::Stock;
 
@@ -53,8 +53,9 @@ pub enum Replacement {
     /// Retract to clear_z, travel, go down.
     /// It ends `turns` whole turns of A short of where the replaced moves end.
     Relink { clear_z: f64, plunge_from_z: f64, plunge_feed: f64, turns: i32 },
-    /// The same path at this F. Within one feed move.
-    Slow { feed: f64 },
+    /// The same path at this feed, whose minutes are those of this part.
+    /// Within one feed move.
+    Slow { feed: Feed },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -356,7 +357,7 @@ impl Planner<'_> {
         let after = g0(&start, &up)
             + g0(&up, &over)
             + g0(&over, &down)
-            + self.machine.duration(&down, &end, plunge, Some(plunge_feed));
+            + self.machine.duration(&down, &end, plunge, Some(Feed::Speed(plunge_feed)));
         let edit = Edit {
             from: Cursor { move_id: first.move_id, t: first.t0 },
             to: Cursor { move_id: last.move_id, t: last.t1 },

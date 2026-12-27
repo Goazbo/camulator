@@ -97,6 +97,8 @@ Seen in refsim:
   pub_4axis_cone_helical    the whole surface turned to a cone
   pub_4axis_groove          the whole surface cut, with a wavy depth
 
+  gen_4axis_inverse_time    two flats, a helical one and a half circle
+
 For all of them Y0 and Z0 are on the rotary axis. The stock is a cylinder
 around the X axis unless stated.
 
@@ -118,6 +120,14 @@ gen_4axis_air_toolchange.nc
   T1: flat, diameter 6.  T2: ball nose, diameter 3.
   Exercises: runs of consecutive air lines, M5 / T2 M6 / M3 between runs, A
   turning during feed.
+
+gen_4axis_inverse_time.nc
+  Source: generate.py.        License: same as this repository.
+  Stock: cylinder diameter 20, X 0 to 40.   Zero: X0 at the left end.
+  T1: flat, diameter 6.
+  Exercises: G93 feed, with a part in G94, arcs, A alone and with X, and runs
+  of air between cuts. For a controller that knows G93: e2e.py runs it with the
+  F rule of LinuxCNC and without the Z1's own F on G0.
 
 real_4axis_chain.nc
   Source: written by DeskProto for a Makera Z1. The first pocket was off

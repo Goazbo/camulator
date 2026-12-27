@@ -492,6 +492,17 @@ fn an_output_that_cannot_be_written_is_an_error_that_names_it() {
 // optimize
 
 #[test]
+fn a_program_with_inverse_time_feed_is_optimized() {
+    let dir = TempDir::new();
+    let program = "T1 M6\nG0 X-3 Y0 Z5\nG93\nG1 Z-1 F60\nG1 X40 F1\nG0 Z5\n";
+    dir.job("a.job", &job(program));
+    dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
+    let out = String::from_utf8(dir.read("out.nc")).unwrap();
+    assert!(out.starts_with("T1 M6\nG0 X-3 Y0 Z5\nG93\nG1 Z-1 F60\nG1 X"), "{out}");
+    assert!(out.len() > program.len(), "{out}");
+}
+
+#[test]
 fn optimize_writes_the_output_and_says_what_changed() {
     let dir = setup(AIR_IN_A_LINE);
     let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();

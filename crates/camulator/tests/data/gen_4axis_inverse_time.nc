@@ -1,0 +1,50 @@
+(4 axis in inverse time feed)
+G21 G90 G17
+T1 M6
+M3 S10000
+G0 Z15
+G0 X-5 Y0 A0
+G93
+(a flat, then back in the air)
+G1 Z9 F25
+G1 X45 F12
+G1 Z12 F200
+G1 X-5 F12
+(the other side, then back in the air)
+G1 A180 F20
+G1 Z9 F50
+G1 X45 F12
+G1 Z12 F200
+G1 X-5 F12
+(a helical flat, and the same way back in the air)
+G1 Z8.5 F42.857
+G1 X1.25 A225 F96
+G1 X7.5 A270 F96
+G1 X13.75 A315 F96
+G1 X20 A360 F96
+G1 X26.25 A405 F96
+G1 X32.5 A450 F96
+G1 X38.75 A495 F96
+G1 X45 A540 F96
+G1 X38.75 A495 F96
+G1 X32.5 A450 F96
+G1 X26.25 A405 F96
+G1 X20 A360 F96
+G1 X13.75 A315 F96
+G1 X7.5 A270 F96
+G1 X1.25 A225 F96
+G1 X-5 A180 F96
+(a line in units per minute, in the air)
+G0 Z12
+G94
+G1 X45 F900
+G93
+(a half circle that cuts, then turning in the air)
+G0 X20 Y-4
+G1 Z7 F30
+G3 X20 Y4 I0 J4 F47.746
+G1 Z15 F75
+G1 A900 F5
+G1 X-5 F24
+G0 Z15
+M5

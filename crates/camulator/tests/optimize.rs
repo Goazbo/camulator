@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Dialect, Machine};
+use camulator::machine::{Feed, Dialect, Machine};
 use camulator::optimize::{
     line_fates, plan, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
 };
@@ -191,6 +191,13 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
+/// The number of a feed, speed or minutes.
+fn rate(feed: Feed) -> f64 {
+    match feed {
+        Feed::Speed(value) | Feed::Minutes(value) => value,
+    }
+}
+
 fn same_edit(a: &Edit, b: &Edit) -> bool {
     let cursor = |a: Cursor, b: Cursor| a.move_id == b.move_id && close(a.t, b.t);
     let replacement = match (&a.replacement, &b.replacement) {
@@ -209,7 +216,7 @@ fn same_edit(a: &Edit, b: &Edit) -> bool {
                 turns: n2,
             },
         ) => close(*c1, *c2) && close(*p1, *p2) && close(*f1, *f2) && n1 == n2,
-        (Replacement::Slow { feed: f1 }, Replacement::Slow { feed: f2 }) => close(*f1, *f2),
+        (Replacement::Slow { feed: f1 }, Replacement::Slow { feed: f2 }) => close(rate(*f1), rate(*f2)),
         _ => false,
     };
     cursor(a.from, b.from) && cursor(a.to, b.to) && replacement
@@ -323,7 +330,7 @@ fn a_g0_is_part_of_a_run_but_does_not_start_one() {
 
 const BARRIERS: &[&str] = &[
     "M0", "M3", "M5", "M8", "M9", "T2", "M6 T2", "T2 M6", "S9000", "G4 P1", "G54", "G40", "G43 H1",
-    "G49", "G80", "G91.1", "G94", "G61", "G64", "G92 X10", "G92.1", "O100", "%", "M331",
+    "G49", "G80", "G91.1", "G61", "G64", "G92 X10", "G92.1", "O100", "%", "M331",
 ];
 
 #[test]
@@ -340,7 +347,7 @@ fn air_is_never_joined_across_a_barrier() {
 
 #[test]
 fn a_move_with_another_command_is_never_edited() {
-    for command in ["M5", "M3", "M8", "S100", "G54", "G94", "T2", "M6"] {
+    for command in ["M5", "M3", "M8", "S100", "G54", "T2", "M6"] {
         let actual = planned(&format!("G1 X10 F600 {command}\n"), &[AIR10]);
         assert_case(command, actual, &[]);
     }
@@ -1157,8 +1164,8 @@ fn slow_plan(text: &str, loads: &[&[f64]], lead_in: f64) -> Plan {
     slow_plan_on(&program(text), loads, &machine(), &settings)
 }
 
-fn slow(from: (u32, f64), to: (u32, f64), feed: f64) -> Edit {
-    edit(from, to, Replacement::Slow { feed })
+fn slow(from: (u32, f64), to: (u32, f64), speed: f64) -> Edit {
+    edit(from, to, Replacement::Slow { feed: Feed::Speed(speed) })
 }
 
 /// F 600 slowed by this many steps.
@@ -1279,6 +1286,32 @@ fn only_moves_from_a_certain_position_are_slowed() {
             .collect();
         let plan = slow_plan_on(&program, &loads, &machine(), &slowing());
         assert_eq!(plan.edits.len(), edits, "{text}: {:?}", plan.edits);
+    }
+}
+
+#[test]
+fn an_inverse_time_move_is_slowed_to_more_minutes_down_to_the_lowest_feed() {
+    // 10 mm in 1/60 min is 600 mm/min. The edit covers 1 mm of it.
+    let program = program("G93\nG1 X10 F60\n");
+    let cases = [
+        (105.0, 1.0, Some(600.0 * 0.9)),
+        (200.0, 1.0, Some(f(7))),
+        (200.0, 300.0, Some(300.0)),
+        (200.0, 600.0, None),
+        (200.0, 700.0, None),
+    ];
+    for (load, min_feed, speed) in cases {
+        let settings = OptimizeSettings {
+            slow_down: Some(SlowDown { max_load: limits(100.0), min_feed }),
+            ..slowing()
+        };
+        let plan = slow_plan_on(&program, &[&ten(&[(4, load)])], &machine(), &settings);
+        let expected = speed.map(|speed| {
+            let feed = Feed::Minutes(1.0 / speed);
+            edit((0, 0.4), (0, 0.5), Replacement::Slow { feed })
+        });
+        let expected: Vec<Edit> = expected.into_iter().collect();
+        assert_case(&format!("load {load}, lowest {min_feed}"), plan, &expected);
     }
 }
 
@@ -1489,7 +1522,7 @@ fn assert_slow_sound(program: &Program, plan: &Plan, without: &Plan, slow_down: 
         let m = &program.moves[e.from.move_id as usize];
         assert_eq!(e.from.move_id, e.to.move_id, "{e:?}");
         assert!(e.from.t < e.to.t && m.motion != Motion::Rapid, "{e:?}");
-        assert!(feed >= slow_down.min_feed && feed < m.feed.unwrap(), "{e:?}");
+        assert!(rate(feed) >= slow_down.min_feed && rate(feed) < rate(m.feed.unwrap()), "{e:?}");
         let content = &program.lines[m.line as usize].content;
         assert!(
             matches!(content, camulator::gcode::LineContent::Move { has_other_commands: false, .. }),

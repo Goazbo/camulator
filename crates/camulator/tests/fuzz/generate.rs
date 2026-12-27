@@ -150,6 +150,8 @@ struct Writer<'a> {
     drop_turns: bool,
     return_a: bool,
     own_feed: bool,
+    /// G93.
+    inverse: bool,
     /// The stock in program coordinates.
     low: [f64; 3],
     high: [f64; 3],
@@ -195,6 +197,7 @@ impl<'a> Writer<'a> {
             drop_turns: machine.dialect.drop_turns.is_some(),
             return_a: machine.dialect.return_a.is_some(),
             own_feed: machine.dialect.rapid_has_own_feed,
+            inverse: false,
             low,
             high,
             voxel: 0.3,
@@ -256,6 +259,35 @@ impl<'a> Writer<'a> {
         format!("F{}", self.r.between(30.0, 2000.0).round())
     }
 
+    /// The F of a feed line, which in G93 is one over its minutes.
+    fn line_feed(&mut self) -> String {
+        if !self.inverse {
+            return self.feed();
+        }
+        // Now and then faster than any axis, or very slow.
+        let f = match self.r.below(12) {
+            0 => self.r.between(1e3, 1e7),
+            1 => self.r.between(0.001, 0.1),
+            _ => self.r.between(0.5, 400.0),
+        };
+        format!("F{f:.4}")
+    }
+
+    /// G93 on, or off with a new F, which is unknown then. Smoothieware
+    /// ignores G93.
+    fn switch_mode(&mut self) {
+        if self.own_feed {
+            return;
+        }
+        self.inverse = !self.inverse;
+        if self.inverse {
+            self.raw("G93");
+        } else {
+            let feed = self.feed();
+            self.raw(&format!("G94 {feed}"));
+        }
+    }
+
     /// The axis words that take the machine to the target, which is where it is
     /// afterwards.
     fn axis_words(&mut self, target: Target) -> Vec<String> {
@@ -286,12 +318,19 @@ impl<'a> Writer<'a> {
         }
         self.motion = Some(code);
         words.extend(axes);
-        if code == 1 && self.r.chance(8) || code == 0 && self.r.chance(25) {
-            words.push(self.feed());
+        // Now and then G93 starts on the move line itself.
+        if code == 1 && !self.inverse && !self.own_feed && self.r.chance(60) {
+            self.inverse = true;
+            words.insert(0, "G93".to_string());
+        }
+        let needs_f = code == 1 && (self.inverse || self.r.chance(8));
+        if needs_f || code == 0 && self.r.chance(25) {
+            words.push(self.line_feed());
         }
         // A move line with another command is never edited.
         if self.r.chance(30) {
-            words.push(self.r.pick(&["M8", "M5", "M3", "S1000", "G54", "G94"]).to_string());
+            let other = self.r.pick(&["M8", "M5", "M3", "S1000", "G54", "G40"]);
+            words.push(other.to_string());
         }
         self.line(words);
     }
@@ -357,7 +396,14 @@ impl<'a> Writer<'a> {
         }
         self.position_all();
         let noisy = self.r.chance(5);
+        // Some programs are in G93 as a whole, others in parts.
+        if self.r.chance(4) {
+            self.switch_mode();
+        }
         for _ in 0..1 + self.r.below(5) {
+            if self.r.chance(8) {
+                self.switch_mode();
+            }
             let choice = if noisy { 4 + self.r.below(8) } else { self.r.below(15) };
             match choice {
                 0 => self.raster(),
@@ -644,8 +690,8 @@ impl<'a> Writer<'a> {
                     words.push(format!("{}{:.4}", ["I", "J", "K"][k], center[k] - from[k]));
                 }
             }
-            if self.r.chance(6) {
-                words.push(self.feed());
+            if self.inverse || self.r.chance(6) {
+                words.push(self.line_feed());
             }
             self.line(words);
         }
@@ -760,6 +806,7 @@ impl<'a> Writer<'a> {
             "G4 P1",
             "G21",
             "G94",
+            "G93",
             "S200",
             "F",
             "G0",
@@ -776,10 +823,22 @@ impl<'a> Writer<'a> {
                     self.motion = Some(1);
                 }
             }
-            "G0" | "G1" => {
-                self.motion = Some(line.as_bytes()[1] - b'0');
+            "G0" => {
+                self.motion = Some(0);
                 self.raw(line);
             }
+            "G1" => {
+                self.motion = Some(1);
+                if self.inverse {
+                    let feed = self.line_feed();
+                    self.raw(&format!("G1 {feed}"));
+                } else {
+                    self.raw(line);
+                }
+            }
+            // The mode it is in already, or the other one.
+            "G93" | "G94" if (line == "G93") != self.inverse => self.switch_mode(),
+            "G93" if self.own_feed => {}
             "G90" => {
                 self.absolute = true;
                 self.raw(line);
