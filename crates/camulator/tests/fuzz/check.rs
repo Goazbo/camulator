@@ -279,7 +279,7 @@ fn owner(job: &Job, text: &str, value: u32) -> String {
     }
     let program = camulator::gcode::parse(text, job.start, &job.machine.dialect);
     let segments = program.and_then(|p| {
-        camulator::segment::split(&p, &job.machine, &job.stock, job.granularity)
+        camulator::segment::split(&p, &job.machine, &job.stock, job.granularity, &|| false)
     });
     let line = segments.ok().and_then(|s| s.get((value as usize).wrapping_sub(1)).map(|s| s.line));
     line.map_or(format!("segment {value}"), |l| format!("{}", l + 1))
@@ -577,7 +577,8 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
             if k == 3 {
                 off -= 360.0 * (off / 360.0).round();
             }
-            if a.known[k] && off.abs() > 3.0 * tolerance(job) + 1e-6 {
+            // Also after shortened lines, which emit makes up for.
+            if a.known[k] && off.abs() > 2e-6 {
                 return Err(format!(
                     "state at a kept line: input line {} {:?}, axis {k} is {} not {}",
                     i + 1,
@@ -594,7 +595,7 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
         let step = 10f64.powi(-i32::from(job.machine.decimals));
         let feed = (a.feed - b.feed).abs() > step.max(a.feed * 0.001);
         let motion = matches!((a.motion, b.motion), (Some(0), Some(1)) | (Some(1), Some(0)));
-        let moved = (0..3).any(|k| a.at[k] != b.at[k] && (a.at[k] - b.at[k]).abs() > 3.0 * tolerance(job));
+        let moved = (0..3).any(|k| a.at[k] != b.at[k] && (a.at[k] - b.at[k]).abs() > 2e-6);
         if a.absolute != b.absolute || a.plane != b.plane || feed || motion || moved {
             return Err(format!("modes at the end: input {a:?}, output {b:?}"));
         }
@@ -672,10 +673,11 @@ fn load(
         }
         factor += segment.t1 - segment.t0 - covered;
         factor /= segment.t1 - segment.t0;
-        // One F for segments that turn or bend does not suit each the same.
-        let allowance = if step.arc.is_some() || step.from[3] != step.to[3] { 1.15 } else { 1.02 };
-        let after = result.load / factor;
-        if after > slow.max_load * allowance {
+        // The new time as worked out here, finer than the product's segments:
+        // where an axis limits part of an arc, the two differ a little.
+        let after = result.load * segment.minutes
+            / (factor * step.minutes(&job.machine, segment.t0, segment.t1));
+        if after > slow.max_load * 1.02 {
             // The F that runs just this part as fast as it goes now: where
             // turning, not that of the line.
             let own = |to: f64| {
@@ -683,12 +685,13 @@ fn load(
                 let path = step.path() * (to - segment.t0);
                 job.machine.feed_distance(&a, &b, path) / step.minutes(&job.machine, segment.t0, to)
             };
-            let slowest = own(segment.t1).min(own(1.0));
+            // Neighbors slowed as one get one F, which may be too low already
+            // where that one ends.
+            let ends = (0..=64).map(|i| segment.t1 + (1.0 - segment.t1) * f64::from(i) / 64.0);
+            let slowest = ends.map(own).fold(f64::INFINITY, f64::min);
             if lowest || slowest <= slow.min_feed * 1.02 {
                 events.add("loads over the limit at the lowest feed".into());
             } else {
-                // One F for a whole edit suits segments that the axis limits
-                // or the turning slow unevenly less well.
                 let what = if step.arc.is_some() || step.from[3] != step.to[3] {
                     "load over the limit on an arc or turning move"
                 } else {

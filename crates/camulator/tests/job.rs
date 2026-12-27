@@ -171,6 +171,7 @@ fn unusual_job() -> Job {
         decimals: 4,
         dialect: Dialect {
             drop_turns: Some("G92.4 A0 S0".to_string()),
+            return_a: None,
             max_line_length: Some(63),
             rapid_has_own_feed: true,
         },
@@ -428,6 +429,7 @@ fn simulate_uses_the_text_the_start_and_the_voxel_size_of_the_job() {
 #[test]
 fn simulate_uses_the_air_margin_of_the_job() {
     // The tip is 0.75 above the stock, 1 above the top voxel centers.
+    // With voxels of 0.5 the margin is at least that.
     let mut job = job("T1 M6\nG0 X-3 Y0 Z5\nG0 Z0.75\nG1 X23 F600\n");
     let contacts = |simulation: Simulation| {
         simulation.analysis.results.iter().filter(|r| r.class == Class::Contact).count()
@@ -435,6 +437,29 @@ fn simulate_uses_the_air_margin_of_the_job() {
     assert_eq!(contacts(simulate(&job)), 0);
     job.analysis.air_margin = 1.5;
     assert!(contacts(simulate(&job)) > 0);
+}
+
+/// With fewer than 2 voxels across the stock few or no voxel centers are in
+/// it: all would be air, and nothing verified.
+#[test]
+fn a_stock_thinner_than_two_voxels_is_refused_with_the_voxel_size_that_would_do() {
+    let mut job = job("T1 M6\nG0 X-4 Y0 Z5\nG0 Z-2\nG1 X23 F600\nG0 Z5\n");
+    // The stock is 20 x 10 x 5.
+    job.voxel = 2.5;
+    simulate(&job);
+    for (voxel, stock, at_most) in [
+        (2.6, box_stock(20.0, 10.0, 5.0, [0.0, 0.0]), "2.5 mm"),
+        (9.0, box_stock(20.0, 10.0, 5.0, [0.0, 0.0]), "2.5 mm"),
+        (1e308, box_stock(20.0, 10.0, 5.0, [0.0, 0.0]), "2.5 mm"),
+        (0.6, box_stock(1.0, 10.0, 5.0, [0.0, 0.0]), "0.5 mm"),
+        (0.6, box_stock(20.0, 1.0, 5.0, [0.0, 0.0]), "0.5 mm"),
+    ] {
+        job.voxel = voxel;
+        job.stock = stock;
+        let error = job.simulate(&Watch::default()).unwrap_err();
+        let wanted = format!("voxel size of at most {at_most}");
+        assert!(error.message.contains(&wanted), "{voxel}: {error}");
+    }
 }
 
 #[test]
@@ -515,6 +540,29 @@ fn an_invalid_granularity_is_an_error() {
     for granularity in [0.0, -1.0, f64::NAN] {
         assert_invalid(&format!("granularity {granularity}"), |j| j.granularity = granularity);
     }
+}
+
+/// Finite, but the machine's times came out as null, or a run never ended.
+#[test]
+fn settings_too_large_or_small_to_calculate_with_are_an_error() {
+    assert_invalid("rate", |j| j.machine.max_rate[0] = 1e-320);
+    assert_invalid("rate", |j| j.machine.max_rate[0] = 1e19);
+    assert_invalid("start", |j| j.start[3] = 1e308);
+    assert_invalid("stock zero", |j| j.stock.xy_zero[0] = -1e308);
+    assert_invalid("rotary center", |j| {
+        let table = common::table();
+        j.machine.rotary = Some(RotaryAxis { center: [0.0, 1e308], ..table });
+    });
+}
+
+/// Voxel centers stand for material up to most of a voxel away, so a smaller
+/// margin would call thin cuts air, and the check on the same grid not see it.
+#[test]
+fn a_pass_thinner_than_a_voxel_stays_a_feed_move_whatever_margin_the_job_states() {
+    let mut job = job("T1 M6\nF600\nG0 Z10\nG0 X-20 Y0\nG1 Z-0.1\nG1 X10\nG0 Z10\n");
+    job.analysis.air_margin = 0.0;
+    let (_, done) = optimize(&job);
+    assert!(done.gcode.contains("\nG1 X10\n"), "{}", done.gcode);
 }
 
 #[test]
@@ -1028,3 +1076,47 @@ fn the_memory_estimate_is_two_slabs_and_two_views() {
         assert_eq!(estimate_bytes(&job("").stock, voxel), u64::MAX, "{voxel}");
     }
 }
+
+/// Each leaves one voxel whose center lies less than the curve tolerance from
+/// the surface of a sweep, which the split move of the output passes on the
+/// other side: a G0 of the input is then first there, or a speck is left.
+#[test]
+fn a_correct_output_passes_where_a_voxel_lies_on_the_surface_of_a_sweep() {
+    for text in [ON_A_G0, IN_THE_OPEN] {
+        let job: Job = serde_json::from_str(text).unwrap();
+        let before = job.simulate(&Watch::default()).unwrap();
+        let done = job.optimize(&before, &Watch::default()).unwrap();
+        assert!(done.report.passed, "{:?}", done.report);
+    }
+}
+
+const ON_A_G0: &str = r#"{"gcode": "F70\nT2M6\nG0 X0 Y4.74\nz16.221\nA231\nG1 X8.493 Y-11.193 Z0.282\nY0.343 A716\nG00 A-193\n",
+"stock": {"shape": {"Cylinder": {"length": 14.194515936076641,
+"diameter": 9.480521812103689}}, "z_zero": "Centerline", "xy_zero": [0.0, 0.0]},
+"machine": {"name": "fuzz", "notes": "", "rotary": {"center": [-1.1753537580370903,
+-0.5302916653454304], "reversed": true, "feed_rule": {"extra": 29.125175960361958,
+"min_radius": 1.9121055682189763, "rotary_only_max": 287.2840028628707}},
+"max_rate": [938.3112373761833, 3468.415468931198, 1701.0845808312297, 10629.541325196624],
+"rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null,
+"max_line_length": null, "rapid_has_own_feed": false}}, "tools": {"2": {"id": "t2",
+"name": "", "shape": {"Ball": {"diameter": 1.950029124505818}}}}, "start": [5.0, -4.0,
+20.0, 0.0], "voxel": 0.40253774100084544, "granularity": 0.7423142506740987,
+"analysis": {"air_margin": 0.0, "workers": 1},
+"optimize": {"min_air_run": 5.066044978797436, "lead_in": 1.9606685070320964,
+"clearance": 2.065303837880492, "plunge_gap": 0.7910215388983488, "plunge_feed": 451.0,
+"slow_down": null}}"#;
+
+const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-1.20577 Y-6.13889 Z-31.79556 A-324\nX-17.15736 Y-8.39729 A712\nX-5.70415 Y6.88312 A-478\n",
+"stock": {"shape": {"Cylinder": {"length": 23.060428373515606,
+"diameter": 13.838880782946944}}, "z_zero": "Centerline", "xy_zero": [11.530214186757803,
+0.0]}, "machine": {"name": "fuzz", "notes": "", "rotary": {"center": [0.0, 0.0],
+"reversed": false, "feed_rule": {"extra": 18.177096778526902,
+"min_radius": 0.7706463518552482, "rotary_only_max": 298.2766119018197}},
+"max_rate": [4108.935082796961, 4561.765113379806, 1354.1521335020661, 18199.837265722454],
+"rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null,
+"max_line_length": null, "rapid_has_own_feed": true}}, "tools": {"1": {"id": "t1",
+"name": "", "shape": {"Ball": {"diameter": 1.9862720035016537}}}}, "start": [3.0, -6.0,
+22.0, 0.0], "voxel": 0.6022642571049144, "granularity": 1.27564398040995,
+"analysis": {"air_margin": 0.6022642571049144, "workers": 1},
+"optimize": {"min_air_run": 0.0, "lead_in": 0.0, "clearance": 2.915748036466539,
+"plunge_gap": 0.9907232206314802, "plunge_feed": 341.0, "slow_down": null}}"#;

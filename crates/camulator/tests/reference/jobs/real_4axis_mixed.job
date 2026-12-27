@@ -1,0 +1,4 @@
+stock cylinder 0 40 5.5
+sense stock
+tool 3 flat 3
+tool 2 ball 2

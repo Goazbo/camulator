@@ -50,14 +50,14 @@ fn program(text: &str, start: Axes) -> Program {
 /// The paths of each move when nobody knows where the machine starts.
 fn unsure(text: &str) -> Vec<Vec<Path>> {
     let program = parse(text, START, &Dialect::default()).expect("valid gcode");
-    let segments = split(&program, &machine(), &stock(), 1.0).expect("segments");
+    let segments = split(&program, &machine(), &stock(), 1.0, &|| false).expect("segments");
     let of_move = |(_, segments): (usize, Vec<&Segment>)| segments.iter().map(|s| s.path).collect();
     by_move(&program, &segments).into_iter().map(of_move).collect()
 }
 
 fn run_on(machine: &Machine, text: &str, start: Axes, granularity: f64) -> (Program, Vec<Segment>) {
     let program = program(text, start);
-    let segments = split(&program, machine, &stock(), granularity).expect("segments");
+    let segments = split(&program, machine, &stock(), granularity, &|| false).expect("segments");
     (program, segments)
 }
 
@@ -265,11 +265,8 @@ fn a_move_is_cut_into_equal_segments_of_its_length() {
         // Quarter circle of radius 10: 5 pi = 15.7 mm, the chord only 14.1.
         ("an arc is measured along the arc",
          "G3 X0 Y10 I-10 J0 F100\n", [10.0, 0.0, 30.0, 0.0], 16, 5.0 * PI / 16.0, 1e-3),
-        // 2 pi 0.1601 = 1.0059 mm: just too long for one segment.
-        ("a small circle just over the granularity",
-         "G2 I0.1601 F100\n", START, 2, PI * 0.1601, 1e-3),
-        // 2 pi 0.15 = 0.9425 mm in one segment that turns all the way round.
-        ("a small circle in one segment", "G2 I0.15 F100\n", START, 1, 0.3 * PI, 1e-3),
+        // Only 2 pi 0.15 = 0.9425 mm, but no segment turns more than 30 degrees.
+        ("a small circle", "G2 I0.15 F100\n", START, 12, 0.3 * PI / 12.0, 1e-3),
     ];
     for (name, text, start, count, length, tolerance) in cases {
         let (_, segments) = run(text, start, 1.0);
@@ -316,8 +313,41 @@ fn length_is_the_larger_of_tip_travel_and_surface_travel() {
 fn a_bad_granularity_is_an_error() {
     let program = program("G1 X10 F100\n", START);
     for granularity in [0.0, -1.0, f64::NAN] {
-        let result = split(&program, &machine(), &stock(), granularity);
+        let result = split(&program, &machine(), &stock(), granularity, &|| false);
         assert!(result.is_err(), "accepted {granularity}");
+    }
+}
+
+/// Each of these would take minutes and gigabytes: they are counted and refused
+/// first, also when only all moves together are too many.
+#[test]
+fn a_program_of_absurdly_many_segments_is_refused_at_once() {
+    let huge_a = [0.0, 0.0, 10.0, 4294967296.0];
+    for (text, start, line) in [
+        // Turns A back by twelve million turns.
+        ("G1 A0 F600\n", huge_a, 0),
+        ("G1 X11000000 F600\n", START, 0),
+        ("G1 X6000000 F600\nX0\n", START, 1),
+    ] {
+        let program = program(text, start);
+        let error = split(&program, &machine(), &stock(), 1.0, &|| false).unwrap_err();
+        assert_eq!(error.line, Some(line), "{text}");
+        assert!(error.message.contains("too many segments"), "{text}: {error}");
+    }
+}
+
+#[test]
+fn segmenting_stops_when_cancelled() {
+    for text in ["G1 X100000 F600\n", "G1 A360000 F600\n"] {
+        let program = program(text, START);
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 2
+        };
+        let error = split(&program, &machine(), &stock(), 1.0, &cancelled).unwrap_err();
+        assert_eq!(error.message, "cancelled", "{text}");
+        assert_eq!(asked.get(), 3, "{text}");
     }
 }
 
@@ -443,6 +473,21 @@ fn fitted_curves_follow_the_exact_path() {
 
 // minutes
 
+/// A curve through 5 poses only follows a turn that is not too large.
+#[test]
+fn long_segments_follow_the_exact_path_too() {
+    for text in ["G1 X-9 Y5 Z22 A720 F600", "G1 A270 F600", "G2 X0 Y0 I60 J0 F600"] {
+        let (program, segments) = run(text, [0.0, 0.0, 30.0, 0.0], 1000.0);
+        for segment in &segments {
+            for step in 0..=40 {
+                let u = f64::from(step) / 40.0;
+                let off = distance(segment.path.at(u).tip, exact(&program, segment, u).tip);
+                assert!(off < 1e-3, "{text}: {off} mm off");
+            }
+        }
+    }
+}
+
 fn total_minutes(segments: &[Segment]) -> f64 {
     segments.iter().map(|s| s.minutes).sum()
 }
@@ -487,14 +532,19 @@ fn minutes_of_a_move_are_shared_evenly_by_its_segments() {
 #[test]
 fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
     // A full circle ends where it starts, so only the segments show the limit.
-    let (program, segments) = run("G2 X0 Y0 I10 J0 F100000\n", START, 1.0);
-    for s in &segments {
-        let [start, end] = [s.t0, s.t1].map(|t| program.moves[0].at(t));
-        let slowest = (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) / 1000.0;
-        assert_close(s.minutes, slowest, EPS);
+    // An eighth of it is slow at its start and faster at its end. The integral
+    // of max(|cos|, |sin|) around the circle is 4 sqrt 2.
+    let eighth = "G2 X2.928932 Y7.071068 I10 J0 F100000\n";
+    let whole = 40.0 * 2.0_f64.sqrt();
+    for (text, travel) in [("G2 X0 Y0 I10 J0 F100000\n", whole), (eighth, whole / 8.0)] {
+        let (program, segments) = run(text, START, 1.0);
+        for s in &segments {
+            let [start, end] = [s.t0, s.t1].map(|t| program.moves[0].at(t));
+            let slowest = (end[0] - start[0]).abs().max((end[1] - start[1]).abs()) / 1000.0;
+            assert_close(s.minutes, slowest, EPS);
+        }
+        assert_close(total_minutes(&segments), travel / 1000.0, 1e-4);
     }
-    // The integral of max(|cos|, |sin|) around the circle is 4 sqrt 2.
-    assert_close(total_minutes(&segments), 40.0 * 2.0_f64.sqrt() / 1000.0, 1e-4);
 }
 
 #[test]
@@ -504,7 +554,7 @@ fn an_a_word_on_a_machine_without_an_a_axis_is_an_error() {
     for line in ["G0 A90", "G91 G0 A0", "G92 A0", "G28 A0"] {
         let text = format!("G0 X1 (A)\n{line}\n");
         let program = parse(&text, START, &machine.dialect).unwrap();
-        let error = split(&program, &machine, &stock(), 1.0).unwrap_err();
+        let error = split(&program, &machine, &stock(), 1.0, &|| false).unwrap_err();
         assert_eq!(error.line, Some(1), "{line}");
         assert!(error.message.contains("no A axis"), "{error}");
     }

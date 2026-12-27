@@ -4,9 +4,11 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::analysis::Analysis;
+use crate::cut::{touches, CURVE_TOLERANCE};
 use crate::geom::{Error, LineId, Result};
 use crate::segment::Segment;
-use crate::voxel::{VoxelGrid, MATERIAL};
+use crate::sim::ToolMap;
+use crate::voxel::{blank, VoxelGrid, MATERIAL};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
@@ -15,7 +17,8 @@ pub struct Report {
     pub surface_differences: u64,
     /// In the original's result, see section 7.
     pub surface_voxels: u64,
-    /// Any other differing voxels. Fails.
+    /// Any other differing voxels. Fails. Neither this nor new_rapid_cuts has
+    /// a voxel whose center is within SAME_SURFACE of what the other sweeps.
     pub deep_differences: u64,
     /// Most differing voxels in the 5 x 5 x 5 block around any differing one.
     /// Fails above 12.
@@ -37,12 +40,19 @@ pub struct Simulated<'a> {
 const MAX_CLUSTER: u64 = 12;
 /// A cluster reaches this many voxels to each side of its center.
 const REACH: usize = 2;
+/// Each program's curved moves are cut to within CURVE_TOLERANCE, and their
+/// lines are split in other places: a voxel center this close to the surface of
+/// a sweep may fall on either side of it.
+const SAME_SURFACE: f64 = 2.0 * CURVE_TOLERANCE;
+/// Voxels looked at this closely, at most, as each look takes every segment.
+/// Those after them count.
+const MAX_LOOKS: u32 = 100;
 
 /// Grids of different size or position are an error.
-pub fn compare(before: &Simulated, after: &Simulated) -> Result<Report> {
+pub fn compare(before: &Simulated, after: &Simulated, tools: &ToolMap) -> Result<Report> {
     let mut comparison = Comparison::default();
     let layers = 0..before.grid.dims()[0];
-    comparison.add(before.grid, after.grid, layers, before.segments, after.segments)?;
+    comparison.add(before.grid, after.grid, layers, before.segments, after.segments, tools)?;
     Ok(comparison.report(before.segments, after.segments))
 }
 
@@ -57,6 +67,7 @@ pub struct Comparison {
     deep_differences: u64,
     largest_cluster: u64,
     rapid_lines: BTreeSet<LineId>,
+    looks: u32,
 }
 
 impl Comparison {
@@ -69,6 +80,7 @@ impl Comparison {
         layers: Range<usize>,
         before_segments: &[Segment],
         after_segments: &[Segment],
+        tools: &ToolMap,
     ) -> Result<()> {
         let (a, b) = (before, after);
         if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
@@ -106,12 +118,25 @@ impl Comparison {
                         if at_surface {
                             self.surface_differences += 1;
                         } else {
-                            self.deep_differences += 1;
+                            // By the program that left it.
+                            let other = if material { before_segments } else { after_segments };
+                            if !self.reaches(a, [x, y, z], other, tools)? {
+                                self.deep_differences += 1;
+                            }
                         }
                     }
                     if let Some(segment) = rapid(after_segments, is) {
-                        if rapid(before_segments, was).is_none() {
-                            self.rapid_lines.insert(segment.line);
+                        if rapid(before_segments, was).is_none()
+                            && !self.rapid_lines.contains(&segment.line)
+                        {
+                            // A feed move cut it in the original, and one before
+                            // this G0 all but cuts it now.
+                            let feeds = &after_segments[..is as usize - 1];
+                            let cut_before = was != MATERIAL
+                                && self.reaches(a, [x, y, z], feeds, tools)?;
+                            if !cut_before {
+                                self.rapid_lines.insert(segment.line);
+                            }
                         }
                     }
                 }
@@ -124,6 +149,29 @@ impl Comparison {
             self.largest_cluster = self.largest_cluster.max(largest_cluster(a, b, layers));
         }
         Ok(())
+    }
+
+    /// Does a sweep of these segments, G0 left out, come within SAME_SURFACE
+    /// of the center of this voxel? Not asked any more after MAX_LOOKS.
+    fn reaches(
+        &mut self,
+        grid: &VoxelGrid,
+        [x, y, z]: [usize; 3],
+        segments: &[Segment],
+        tools: &ToolMap,
+    ) -> Result<bool> {
+        if self.looks == MAX_LOOKS {
+            return Ok(false);
+        }
+        self.looks += 1;
+        let at = [grid.first_layer() + x, y, z];
+        let center = [0, 1, 2].map(|i| grid.origin()[i] + at[i] as f64 * grid.size());
+        // A grid of this voxel alone.
+        let alone = blank(grid.size(), [1; 3], center)?;
+        Ok(segments.iter().filter(|s| !s.rapid).any(|segment| {
+            let cutter = tools.get(&segment.tool);
+            cutter.is_some_and(|c| touches(&alone, segment, c, SAME_SURFACE))
+        }))
     }
 
     pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report {

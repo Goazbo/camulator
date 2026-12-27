@@ -1325,6 +1325,18 @@ fn a_move_that_an_axis_limit_slows_gets_an_f_that_slows_it_further() {
     }
 }
 
+/// One F for them all must still slow each as much as it needs: a sum of their
+/// times would leave the one that already takes longer too fast.
+#[test]
+fn an_edit_gets_the_lowest_f_that_one_of_its_segments_needs() {
+    let program = program(LINE);
+    let (mut segments, analysis) = loaded(&program, &[&[105.0; 10]], &machine());
+    // As where an axis limit slows a part of an arc to half the speed.
+    segments[3].minutes *= 2.0;
+    let plan = plan(&program, &segments, &analysis, &machine(), &stock(), &slowing()).unwrap();
+    assert_plan(plan, &[slow((0, 0.0), (0, 1.0), f(1) / 2.0)]);
+}
+
 #[test]
 fn turning_moves_are_slowed_by_the_feed_distance() {
     // At radius 100 a turn counts as 360 mm or more, so F is degrees/min when

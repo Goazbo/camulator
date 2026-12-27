@@ -814,6 +814,19 @@ fn a_missing_final_newline_stays_missing() {
     }
 }
 
+/// Without its line ending an empty line would be gone, so then the output
+/// keeps the one newline more.
+#[test]
+fn a_blank_line_before_a_deleted_last_line_stays() {
+    for end in ["\n", "\r\n"] {
+        let text = ["F600", "G0 Z20", "G1 X10", "", "G0 Z20"].join(end);
+        // The relink ends where the program does, so nothing is left to write
+        // for the last line.
+        let out = emitted(&text, &[relink(&text, (1, 0.0), (2, 1.0))]);
+        assert!(out.ends_with(&[end, end].concat()), "{out:?}");
+    }
+}
+
 #[test]
 fn non_ascii_comments_survive_and_new_lines_are_ascii() {
     let text = "(début)\nG1 X10 F600\n(tête Ø6)\nG1 X20 (ß, lost)\n(fin — 切)\n";
@@ -1182,6 +1195,84 @@ fn a_line_that_is_too_long_with_6_decimals_gets_fewer() {
 #[test]
 fn without_a_limit_long_lines_are_fine() {
     check_on(LONG, &[rapid((1, 0.5), (1, 1.0))], &limited(None));
+}
+
+/// A relink onto a point with many decimals, on a machine whose lines are too
+/// short for them. Every move kept after it must still run as in the input.
+#[track_caller]
+fn assert_kept_arc_stays(before: &str, kept: &str, turns: i32) {
+    let text = format!("F600\nG0 Z20\n{before}\n{kept}\n");
+    let machine = limited(Some(18));
+    let input = program_on(&text, &machine);
+    let mut edit = relink(&text, (1, 0.0), (1, 1.0));
+    if let Replacement::Relink { turns: skipped, .. } = &mut edit.replacement {
+        *skipped = turns;
+    }
+    let out = emitted_on(&text, &[edit], &machine);
+    let got = program_on(&out, &machine);
+    let count = input.moves.len() - 2;
+    let pairs = input.moves[2..].iter().zip(&got.moves[got.moves.len() - count..]);
+    for (want, got) in pairs {
+        let turned = |mut axes: Axes| {
+            axes[3] -= 360.0 * f64::from(turns);
+            axes
+        };
+        for (want, got) in [(want.start, got.start), (want.end, got.end)] {
+            let off = (0..4).any(|k| (turned(want)[k] - got[k]).abs() > 1e-6);
+            assert!(!off, "{got:?} for {:?} in {out}", turned(want));
+        }
+        match (want.motion, got.motion) {
+            (
+                Motion::Arc { plane, center, sweep },
+                Motion::Arc { plane: p, center: c, sweep: s },
+            ) => {
+                assert!(plane == p && (sweep - s).abs() < 0.01, "sweep {s} in {out}");
+                assert!((0..3).all(|k| (center[k] - c[k]).abs() < 1e-4), "{c:?} in {out}");
+            }
+            (want, got) => assert_eq!(want, got, "in {out}"),
+        }
+    }
+}
+
+#[test]
+fn a_full_circle_after_shortened_lines_stays_a_full_circle() {
+    let point = "X11.23456 Y12.34567 Z3.45678";
+    let planes = [
+        ("G17", "X11.23456 Y12.34567", "I-4"),
+        ("G18", "X11.23456 Z3.45678", "I-4"),
+        ("G19", "Y12.34567 Z3.45678", "J-4"),
+    ];
+    for (plane, end, offset) in planes {
+        for code in ["G2", "G3"] {
+            let before = format!("G1 {point}\n{plane}");
+            assert_kept_arc_stays(&before, &format!("{code} {end} {offset}"), 0);
+        }
+    }
+}
+
+#[test]
+fn a_full_circle_after_shortened_lines_stays_also_after_skipped_turns_and_in_g91() {
+    let turned = "G1 X11.23456 Y12.34567 A360";
+    assert_kept_arc_stays(turned, "G2 X11.23456 Y12.34567 I-4 A360", 1);
+    let relative = "G91\nG1 X11.23456 Y12.34567";
+    assert_kept_arc_stays(relative, "G2 X0 Y0 I-4\nG1 X1.5", 0);
+}
+
+#[test]
+fn what_shortened_lines_lost_is_made_up_in_g90_also_after_a_kept_g91_line() {
+    let text = "F600\nG0 Z20\nG91\nG1 X5\nG91\nG1 X6.23456 Y12.34567\nG1 X1\n";
+    let machine = limited(Some(18));
+    let out = emitted_on(text, &[relink_at((1, 0.0), (2, 1.0), 20.0, 20.0)], &machine);
+    let (want, got) = (program_on(text, &machine), program_on(&out, &machine));
+    let [want, got] = [want, got].map(|p| p.moves.last().map(|m| m.end));
+    assert!(near_axes(&want.unwrap(), &got.unwrap()), "{out}");
+    let last = program_on(&out, &machine).moves.pop().unwrap();
+    assert!((last.start[0] - 11.23456).abs() < 1e-6, "{out}");
+}
+
+#[test]
+fn an_r_arc_after_shortened_lines_keeps_its_center() {
+    assert_kept_arc_stays("G1 X11.23456 Y12.34567", "G2 X19.2345 Y12.34567 R4", 0);
 }
 
 #[test]
@@ -2239,6 +2330,33 @@ fn skipping(from: u32, to: u32, turns: i32) -> Edit {
         turns,
     };
     edit((from, 0.0), (to, 1.0), replacement)
+}
+
+/// The A of the moves that turn it, as far as each does.
+fn turns_of_a(program: &Program) -> Vec<f64> {
+    let turns = program.moves.iter().map(|m| m.end[3] - m.start[3]);
+    turns.filter(|&a| a != 0.0).collect()
+}
+
+/// The return turns by what is left of A, sign kept. With turns skipped that
+/// can be the other way round, and the writer has to go the input's way itself.
+#[test]
+fn return_a_turns_the_same_way_after_skipped_turns() {
+    let mut machine = machine();
+    machine.dialect.return_a = Some("G92.4 A0 R0".into());
+    for (a, turns) in [(10, 1), (-10, -1), (370, 1), (10, 0)] {
+        let text = format!("F600\nG1 X0 Y0 Z10 A0\nG0 A{a}\nG91\nG1\nG92.4 A0 R0\nX1\nG90\nG0 A5\n");
+        let program = program_on(&text, &machine);
+        let plan = Plan { edits: vec![skipping(1, 1, turns)] };
+        let out = emit(&program, &plan, &machine).unwrap();
+        let got = program_on(&out, &machine);
+        // What the return and the lines after it turn: the last two.
+        let last = |p: &Program| turns_of_a(p).split_off(turns_of_a(p).len() - 2);
+        assert_eq!(last(&got), last(&program), "{out}");
+        let m = got.moves.iter().rev().nth(1).unwrap();
+        assert_eq!((m.motion, m.end[0] - m.start[0]), (Motion::Linear, 1.0), "{out}");
+        assert_eq!(got.lines.last().unwrap().state_after.absolute, true, "{out}");
+    }
 }
 
 /// The first move turns once in the air, which the relink skips.

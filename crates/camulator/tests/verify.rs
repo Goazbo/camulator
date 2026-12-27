@@ -5,7 +5,9 @@ use std::ops::Range;
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::geom::{LineId, Pose, SegmentId};
 use camulator::segment::{Path, Segment};
+use camulator::sim::ToolMap;
 use camulator::stock::StockShape;
+use camulator::tool::CutterShape;
 use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
 use camulator::voxel::{blank, create_layers, VoxelGrid, MATERIAL};
 
@@ -94,7 +96,7 @@ impl Run {
 }
 
 fn report(before: &Run, after: &Run) -> Report {
-    compare(&before.simulated(), &after.simulated()).expect("a report")
+    compare(&before.simulated(), &after.simulated(), &ToolMap::new()).expect("a report")
 }
 
 /// The voxels in a box of indices.
@@ -130,6 +132,66 @@ fn surface_voxels_are_counted_on_both_sides_of_the_surface() {
     // Material: 48, of which the 2 x 2 x 1 at z = 1 are not at the surface.
     // Removed: all 16 touch material below. 44 + 16.
     assert_eq!(report(&before, &after).surface_voxels, 60);
+}
+
+// on the very surface of a sweep
+
+/// A flat cutter of 2 mm whose side passes `off` mm from the center of the
+/// voxel, or for a negative `off` that deep past it.
+fn beside(grid: &VoxelGrid, [x, y, z]: Voxel, off: f64) -> Segment {
+    let center = |i: usize, at: usize| grid.origin()[i] + at as f64 * grid.size();
+    let pose = |along: f64| Pose {
+        tip: [center(0, x) + along, center(1, y) + 1.0 + off, center(2, z) - 0.5],
+        axis: [0.0, 0.0, 1.0],
+    };
+    Segment { path: Path::Straight { start: pose(-2.0), end: pose(2.0) }, ..feed(0) }
+}
+
+/// A block of 3 voxels a side is removed by both programs, but for its center
+/// in the second: by its grid, `off` mm beside the sweep of its one move.
+fn left_in_the_middle(off: f64) -> Report {
+    let grid = cube(8);
+    let block = voxels(2..5, 2..5, 2..5);
+    let middle = [3, 3, 3];
+    let rest: Vec<Voxel> = block.iter().copied().filter(|&v| v != middle).collect();
+    let segment = beside(&grid, middle, off);
+    let before = run(cube(8), &[(segment.clone(), &block)]);
+    let after = run(grid, &[(segment, &rest)]);
+    let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 2.0 })]);
+    compare(&before.simulated(), &after.simulated(), &tools).unwrap()
+}
+
+#[test]
+fn a_voxel_within_the_curve_tolerance_of_the_other_sweep_is_no_deep_difference() {
+    for off in [0.0015, -0.0005] {
+        let r = left_in_the_middle(off);
+        assert!(r.passed, "{off}: {r:?}");
+        assert_differences(&r, 0, 0);
+    }
+    let r = left_in_the_middle(0.01);
+    assert!(!r.passed, "{r:?}");
+    assert_differences(&r, 0, 1);
+}
+
+/// Both remove the voxel, the second first with a G0, its feed move before
+/// that `off` mm beside it.
+fn first_by_a_g0(off: f64) -> Report {
+    let grid = cube(8);
+    let middle = [3, 3, 3];
+    let segment = beside(&grid, middle, off);
+    let g0 = Segment { rapid: true, ..beside(&grid, middle, -0.5) };
+    let before = run(cube(8), &[(segment.clone(), &[middle]), (g0.clone(), &[])]);
+    let after = run(grid, &[(segment, &[]), (g0, &[middle])]);
+    let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 2.0 })]);
+    compare(&before.simulated(), &after.simulated(), &tools).unwrap()
+}
+
+#[test]
+fn a_g0_may_be_first_where_a_feed_move_passes_within_the_curve_tolerance() {
+    let r = first_by_a_g0(0.0015);
+    assert!(r.passed && r.new_rapid_cuts.is_empty(), "{r:?}");
+    let r = first_by_a_g0(0.01);
+    assert!(!r.passed && r.new_rapid_cuts.len() == 1, "{r:?}");
 }
 
 // identical results
@@ -409,8 +471,8 @@ fn grids_that_do_not_match_are_an_error() {
         ("only the voxel size", blank(2.0, [4, 4, 4], [0.5, -1.5, -1.5]).unwrap()),
     ] {
         let (a, b) = (one_cut(cube(4), &[]), one_cut(other, &[]));
-        assert!(compare(&a.simulated(), &b.simulated()).is_err(), "{name}");
-        assert!(compare(&b.simulated(), &a.simulated()).is_err(), "{name}, swapped");
+        assert!(compare(&a.simulated(), &b.simulated(), &ToolMap::new()).is_err(), "{name}");
+        assert!(compare(&b.simulated(), &a.simulated(), &ToolMap::new()).is_err(), "{name}, swapped");
     }
 }
 
@@ -434,7 +496,7 @@ fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
         });
         let local = core.start - loaded.start..core.end - loaded.start;
         comparison
-            .add(&a, &b, local, &before.segments, &after.segments)
+            .add(&a, &b, local, &before.segments, &after.segments, &ToolMap::new())
             .unwrap();
     }
     comparison.report(&before.segments, &after.segments)

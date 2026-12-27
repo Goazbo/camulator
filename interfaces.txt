@@ -31,6 +31,9 @@ errors, to catch typing mistakes.
     stock frame. start: where the machine is before the program, in program
     coordinates. granularity: the longest piece of a move that is judged as
     one. tools is a copy, so later changes of the library do not reach the job.
+    air_margin: less than one voxel is used as one voxel. voxel: at most half
+    the thinnest side of the stock, and in practice at most half the thinnest
+    pass. A program may have at most 10 million segments.
     clearance is above the stock. plunge_gap: how far above the end of the way
     down G0 ends and plunge_feed begins. slow_down lowers the F of feed moves with
     a load above max_load, but not below min_feed (mm/min, or degrees/min when
@@ -64,6 +67,9 @@ errors, to catch typing mistakes.
     dialect
       drop_turns        null, or the line that drops whole turns of A without
                         moving it
+      return_a          null, or the line that drops whole turns of A and then
+                        turns A to 0 by the rest, at G0 speed, such as
+                        "G92.4 A0 R0". May be left out: null
       max_line_length   null, or the longest line the controller reads, without
                         the line ending
       rapid_has_own_feed  F on a G0 line sets the speed of G0 only, and a line

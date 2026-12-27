@@ -1,10 +1,11 @@
 //! The lower surface of the cutter, and where it reaches lowest along a slope.
 
-use super::TINY;
+use super::{ON_SURFACE, TINY};
 use crate::tool::{half_angle, tangent_point, CutterShape};
 
 /// The lower surface of the cutter: the height above the tip at each radius.
 /// Flat up to `flat`, a sphere up to `join`, a cone up to `radius`.
+/// All of it lies ON_SURFACE outside the cutter, outward and downward.
 pub(super) struct Profile {
     radius: f64,
     flat: f64,
@@ -17,6 +18,19 @@ pub(super) struct Profile {
 
 impl Profile {
     pub(super) fn new(cutter: &CutterShape) -> Profile {
+        let exact = Profile::exact(cutter);
+        let sphere = if exact.sphere > 0.0 { exact.sphere + ON_SURFACE } else { 0.0 };
+        Profile {
+            radius: exact.radius + ON_SURFACE,
+            flat: exact.flat + ON_SURFACE,
+            sphere,
+            join: exact.join + ON_SURFACE,
+            ..exact
+        }
+    }
+
+    /// The surface of the cutter as it is.
+    fn exact(cutter: &CutterShape) -> Profile {
         let radius = cutter.max_radius();
         let flat_to = |flat, slope| Profile {
             radius,
@@ -43,13 +57,14 @@ impl Profile {
     }
 
     fn height(&self, radial: f64) -> f64 {
-        if radial <= self.flat {
+        let exact = if radial <= self.flat {
             0.0
         } else if radial <= self.join {
             self.sphere - (self.sphere * self.sphere - radial * radial).max(0.0).sqrt()
         } else {
             self.join_height + (radial - self.join) * self.slope
-        }
+        };
+        exact - ON_SURFACE
     }
 
     /// A column passes the axis at distance `c`, and the tip climbs `k` mm per

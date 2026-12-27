@@ -3,16 +3,28 @@ mod common;
 use std::f64::consts::PI;
 
 use camulator::cut::{cut, touches};
+use camulator::gcode::parse;
 use camulator::geom::{Pose, SegmentId, Vec3};
-use camulator::segment::{Path, Segment};
-use camulator::stock::StockShape;
+use camulator::machine::RotaryAxis;
+use camulator::segment::{split, Path, Segment};
+use camulator::sim::{run, Progress, ToolMap};
+use camulator::stock::{Stock, StockShape};
 use camulator::tool::CutterShape;
-use camulator::voxel::{blank, VoxelGrid, MATERIAL, NEVER};
+use camulator::voxel::{blank, create, VoxelGrid, MATERIAL, NEVER};
 
 use common::{
     block, center, centerline_grid, centerline_stock, distance, every_voxel, machine, straight,
-    values, UP,
+    table, values, UP,
 };
+
+struct Silent;
+
+impl Progress for Silent {
+    fn report(&self, _done: usize, _total: usize) {}
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
 
 // A voxel is cut when its center is inside the cutter somewhere along the path.
 // Exact sweeping, curve fitting and fine sampling can disagree for centers
@@ -436,6 +448,112 @@ fn a_move_that_turns_a_matches_brute_force_on_a_coarse_grid() {
 #[ignore = "long"]
 fn a_move_that_turns_a_matches_brute_force() {
     check_turning_move(&cutters(), 0.2);
+}
+
+/// Moves that turn A fast, so that the tool tilts within a segment and what it
+/// sweeps in a column of voxels is not one run.
+fn tilting_moves() -> (Stock, Vec<Segment>) {
+    let mut machine = machine();
+    machine.rotary = Some(RotaryAxis { center: [-1.62, 0.86], ..table() });
+    let shape = StockShape::Box { x: 10.14, y: 8.9, z: 11.39 };
+    let stock = Stock { xy_zero: [5.07, 0.0], ..centerline_stock(shape) };
+    let text = "F1421\nG1 Z-6.1 A189\nY-7.7\nY10.2 A-365\n";
+    let program = parse(text, [-1.0, -1.0, 21.0, 0.0], &machine.dialect).unwrap();
+    let segments = split(&program, &machine, &stock, 0.32, &|| false).unwrap();
+    (stock, segments)
+}
+
+#[test]
+fn a_tilting_tool_cuts_the_same_in_any_order_and_nothing_it_does_not_reach() {
+    let cutter = CutterShape::Ball { diameter: 2.58 };
+    let (stock, segments) = tilting_moves();
+    let forward = create(&stock, 0.29).unwrap();
+    let backward = create(&stock, 0.29).unwrap();
+    for segment in &segments {
+        cut(&forward, segment, &cutter);
+    }
+    for segment in segments.iter().rev() {
+        cut(&backward, segment, &cutter);
+    }
+    assert!(values(&forward) == values(&backward), "another grid in reverse order");
+    let tools = ToolMap::from([(0, cutter.clone())]);
+    for workers in [2, 8] {
+        let grid = create(&stock, 0.29).unwrap();
+        run(&grid, &segments, &tools, workers, &Silent).unwrap();
+        assert!(values(&forward) == values(&grid), "another grid with {workers} workers");
+    }
+    let poses: Vec<Pose> = segments
+        .iter()
+        .filter(|segment| segment.path != Path::Unknown)
+        .flat_map(|segment| samples(|t| segment.path.at(t), segment.length))
+        .collect();
+    let reached = |p: Vec3| {
+        poses.iter().any(|pose| {
+            let (radial, height) = relative(pose, p);
+            cutter.contains(radial, height, HAIR)
+        })
+    };
+    for ([x, y, z], p) in voxels(&forward) {
+        assert!(!is_cut(forward.get(x, y, z)) || reached(p), "cut but not reached: {p:?}");
+    }
+}
+
+// centers exactly on the surface
+
+/// The grid after one move, with every number of it off by `off`.
+fn cut_off_by(cutter: &CutterShape, [from, to]: [Vec3; 2], axis: Vec3, off: f64) -> Vec<u32> {
+    let grid = centerline_grid(StockShape::Box { x: 4.0, y: 4.0, z: 4.0 }, 0.1);
+    let pose = |p: Vec3| Pose { tip: p.map(|v| v + off), axis };
+    let path = Path::Straight { start: pose(from), end: pose(to) };
+    cut(&grid, &segment(1, path, distance(from, to)), cutter);
+    values(&grid)
+}
+
+/// Walls, floors and ends of round numbers go right through voxel centers. A
+/// line that is split, and written with 6 decimals, is off by less than a
+/// millionth, and that must not decide what is cut.
+#[test]
+fn round_numbers_do_not_decide_which_voxel_centers_are_on_the_surface() {
+    let shapes = [
+        flat(1.0),
+        CutterShape::Ball { diameter: 1.0 },
+        CutterShape::V { angle: 90.0, tip_diameter: 0.2, diameter: 1.0 },
+        CutterShape::TaperedBall { angle: 60.0, tip_radius: 0.2, diameter: 1.0 },
+    ];
+    let moves = [
+        ("plunge", [[0.05, 0.05, 2.0], [0.05, 0.05, -0.45]]),
+        ("slot", [[-1.05, 0.05, -0.45], [0.95, 0.05, -0.45]]),
+        ("ramp", [[-1.05, 0.05, 0.55], [0.95, 0.05, -0.45]]),
+    ];
+    // Upright, and tilted by 90 degrees of A.
+    for axis in [UP, [0.0, -1.0, 0.0]] {
+        for cutter in &shapes {
+            for (name, ends) in &moves {
+                let exact = cut_off_by(cutter, *ends, axis, 0.0);
+                for off in [-9e-7, 9e-7] {
+                    let other = cut_off_by(cutter, *ends, axis, off);
+                    let differing = exact.iter().zip(&other).filter(|(a, b)| a != b).count();
+                    assert_eq!(differing, 0, "{cutter:?} {name} along {axis:?} off by {off}");
+                }
+            }
+        }
+    }
+}
+
+/// Only rounding is forgiven: a center a fiftieth of a micrometer outside
+/// stays.
+#[test]
+fn a_voxel_center_just_outside_the_cutter_stays() {
+    // Walls at y = -0.45 + 0.00002 and 0.55 - 0.00002, floor just above -0.45.
+    let grid = centerline_grid(StockShape::Box { x: 4.0, y: 4.0, z: 4.0 }, 0.1);
+    let path = Path::Straight {
+        start: upright([-1.0, 0.05, -0.45 + 0.00002]),
+        end: upright([1.0, 0.05, -0.45 + 0.00002]),
+    };
+    cut(&grid, &segment(1, path, 2.0), &flat(1.0 - 0.00004));
+    assert!(!is_cut(value_at(&grid, [0.05, 0.55, 0.05])), "beside the wall");
+    assert!(!is_cut(value_at(&grid, [0.05, 0.05, -0.45])), "below the floor");
+    assert!(is_cut(value_at(&grid, [0.05, 0.45, -0.35])), "inside");
 }
 
 // rotation

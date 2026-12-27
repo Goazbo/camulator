@@ -1,6 +1,6 @@
 {
   "name": "Makera Z1 Pro",
-  "notes": "Speed limits, A direction, feed rule, drop_turns and max_line_length are those of a Makera Z1 on firmware 1.1.2 and 1.1.3, as published by the OpenChuckCAM project (machines/makera-z1.toml, decision 0007); its owner measured most of them. That was a Z1, not a Z1 Pro. The firmware is a modified Smoothieware. Its source (Robot.cpp and GcodeDispatch.cpp of MakeraInc/CarveraFirmware) confirms the feed rule, that G0 is straight, and that F on a G0 line is the speed of G0 only. Assumed: the rotary center.",
+  "notes": "Speed limits, A direction, feed rule, drop_turns, return_a and max_line_length are those of a Makera Z1 on firmware 1.1.2 and 1.1.3, as published by the OpenChuckCAM project (machines/makera-z1.toml, decision 0007); its owner measured most of them. That was a Z1, not a Z1 Pro. The firmware is a modified Smoothieware. Its source (Robot.cpp and GcodeDispatch.cpp of MakeraInc/CarveraFirmware) confirms the feed rule, that G0 is straight, and that F on a G0 line is the speed of G0 only. Assumed: the rotary center.",
   "rotary": {
     "center": [0.0, 0.0],
     "reversed": true,
@@ -11,6 +11,7 @@
   "decimals": 3,
   "dialect": {
     "drop_turns": "G92.4 A0 S0",
+    "return_a": "G92.4 A0 R0",
     "max_line_length": 63,
     "rapid_has_own_feed": true
   }

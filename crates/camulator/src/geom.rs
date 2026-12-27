@@ -54,18 +54,31 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// No setting is larger than this. Far above any real one, and small enough to
+/// calculate with.
+const LARGEST: f64 = 1e9;
+
+/// A number that a place or a size can have, of either sign.
+pub(crate) fn sane(value: f64) -> bool {
+    value.abs() <= LARGEST
+}
+
 pub(crate) fn positive(what: &str, value: f64) -> Result<()> {
-    if value > 0.0 && value.is_finite() {
-        Ok(())
-    } else {
+    if !(value > 0.0) || !value.is_finite() {
         Err(Error::new(format!("{what} must be more than zero, not {value}")))
+    } else if !sane(value) || !sane(1.0 / value) {
+        Err(Error::new(format!("{what} cannot be {value:?}")))
+    } else {
+        Ok(())
     }
 }
 
 pub(crate) fn zero_or_more(what: &str, value: f64) -> Result<()> {
-    if value >= 0.0 && value.is_finite() {
-        Ok(())
-    } else {
+    if !(value >= 0.0) || !value.is_finite() {
         Err(Error::new(format!("{what} must be zero or more, not {value}")))
+    } else if !sane(value) {
+        Err(Error::new(format!("{what} cannot be {value:?}")))
+    } else {
+        Ok(())
     }
 }

@@ -132,7 +132,8 @@ impl Words {
     }
 }
 
-/// The machine's command for dropping whole turns.
+/// The machine's command for dropping whole turns, the drop_turns or the
+/// return_a one.
 pub(super) struct DropTurns {
     words: Words,
 }
@@ -145,6 +146,15 @@ impl DropTurns {
             return Err(format!("{setting:?} does not name the A axis"));
         }
         Ok(drop_turns)
+    }
+
+    /// The setting of a command that also returns A to zero.
+    pub(super) fn read_return(setting: &str) -> LineResult<DropTurns> {
+        let command = DropTurns::read(setting)?;
+        if !command.words.0.contains(&(b'A', 0.0)) {
+            return Err(format!("{setting:?} does not turn A to 0"));
+        }
+        Ok(command)
     }
 
     /// Whether the line is this command, and then whether it has an unclosed

@@ -128,6 +128,21 @@ real_4axis_chain.nc
   Exercises: a pocket, facets with X, Z and A moving at once, holes at an
   angle and turning at both ends, box stock on a rotary axis, G28 at the end.
 
+real_4axis_mixed.nc
+  Source: made for these tests with DeskProto and its Makera Z1 postprocessor,
+  as chained operations.              License: same as this repository.
+  Stock: cylinder diameter 11, X 0 to 40.   Zero: X0 at the left end.
+  T3: flat, diameter 3.  T2: ball nose, diameter 2.
+  Exercises: three sides roughed, then turning all the way, then two more sides,
+  in one file.
+
+real_4axis_kiri.nc
+  Source: made for these tests with Kiri:Moto 4.7.4.
+  License: same as this repository.
+  Stock: box 26 x 16 x 16.                  Zero: the center.
+  T1: flat, diameter 3.  T2: ball nose, diameter 2.
+  Exercises: indexed sides one after the other, G0 with several axes.
+
 pub_4axis_cone_indexed.nc, pub_4axis_cone_helical.nc, pub_4axis_groove.nc
   Source: github.com/OpenChuckCAM/OpenChuckCAM, commit 5a5d7b7,
   testdata/golden/reference/ cone_indexed_linuxcnc.ngc, cone_linuxcnc.ngc and

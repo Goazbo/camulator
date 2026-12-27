@@ -152,6 +152,7 @@ pub fn words(line: &str) -> Vec<(char, f64)> {
 pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
     let own_feed = job.machine.dialect.rapid_has_own_feed;
     let drop_turns = job.machine.dialect.drop_turns.as_deref().map(words);
+    let return_a = job.machine.dialect.return_a.as_deref().map(words);
     let mentions_a = text.lines().any(|l| words(l).iter().any(|w| w.0 == 'A'));
     let mut s = After {
         at: job.start,
@@ -170,10 +171,11 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         let mut all = words(raw);
         all.retain(|w| w.0 != 'N');
         let mut read = LineRead { text: raw, step: None, barrier: ended, after: s };
-        let dropped = !ended
-            && drop_turns
-                .as_ref()
-                .is_some_and(|d| d.len() == all.len() && d.iter().all(|w| all.contains(w)));
+        let is = |command: &Option<Vec<(char, f64)>>| {
+            let same = |d: &Vec<_>| d.len() == all.len() && d.iter().all(|w| all.contains(w));
+            !ended && command.as_ref().is_some_and(same)
+        };
+        let (dropped, returned) = (is(&drop_turns), is(&return_a));
         if ended {
             all.clear();
         }
@@ -182,6 +184,33 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
             if s.known[3] && seen.abs() > 360.0 {
                 s.shift[3] = s.at[3] - ((seen * 1e6).round() / 1e6) % 360.0;
             }
+            read.barrier = true;
+            all.clear();
+        }
+        if returned {
+            // Whole turns dropped, then a G0 to A0 by the rest, the sign kept.
+            let from = s.at;
+            if s.known[3] {
+                let seen = s.at[3] - s.shift[3];
+                s.shift[3] = s.at[3] - ((seen * 1e6).round() / 1e6) % 360.0;
+            }
+            s.at[3] = s.shift[3];
+            if s.known.iter().all(|&k| k) {
+                read.step = Some(Step {
+                    line,
+                    rapid: true,
+                    from,
+                    to: s.at,
+                    arc: None,
+                    feed: s.feed,
+                    tool: loaded,
+                    known_way: certain[3] || from[3] == s.at[3],
+                    certain: true,
+                    other: true,
+                });
+            }
+            s.known[3] = true;
+            certain[3] = true;
             read.barrier = true;
             all.clear();
         }

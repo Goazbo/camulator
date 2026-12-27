@@ -3,7 +3,7 @@
 use super::arc;
 use super::block::{without_bom, Block, DropTurns, LineResult, G92};
 use super::{
-    after_drop_turns, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
+    after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
     Warning, SAME,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
@@ -13,10 +13,12 @@ pub(super) fn run(
     text: &str,
     start: Axes,
     drop_turns: Option<DropTurns>,
+    return_a: Option<DropTurns>,
     rapid_has_own_feed: bool,
 ) -> Result<Program> {
-    let mentioned = mentioned_axes(text, drop_turns.as_ref());
+    let mentioned = mentioned_axes(text, drop_turns.as_ref(), return_a.as_ref());
     let mut interpreter = Interpreter::new(start, mentioned, drop_turns, rapid_has_own_feed);
+    interpreter.return_a = return_a;
     for (index, line) in text.split_inclusive('\n').enumerate() {
         interpreter.run_line(index as LineId, line)?;
     }
@@ -29,6 +31,7 @@ struct Interpreter {
     /// Axes stated in G90 since the machine last may have moved by itself.
     certain: [bool; 4],
     drop_turns: Option<DropTurns>,
+    return_a: Option<DropTurns>,
     /// See Dialect.
     rapid_has_own_feed: bool,
     ended: bool,
@@ -60,6 +63,7 @@ impl Interpreter {
             mentioned,
             certain: [false; 4],
             drop_turns,
+            return_a: None,
             rapid_has_own_feed,
             ended: false,
             renamed_a: false,
@@ -96,6 +100,13 @@ impl Interpreter {
             }
             self.drop_whole_turns();
             return Ok(LineContent::Barrier);
+        }
+        let returned = self.return_a.as_ref().and_then(|c| c.matches(code));
+        if let Some(unclosed_comment) = returned {
+            if unclosed_comment {
+                self.warn(id, "unclosed comment".into());
+            }
+            return Ok(self.return_a_to_zero(id));
         }
         let block = Block::read(code)?;
         self.check_unknown_codes(id, &block)?;
@@ -247,6 +258,42 @@ impl Interpreter {
         }
     }
 
+    /// Whole turns are dropped by the shift alone, then A goes to the
+    /// program's zero as a G0 would, which no edit may touch.
+    fn return_a_to_zero(&mut self, line: LineId) -> LineContent {
+        match self.state.position[3] {
+            Some(position) => {
+                self.state.shift[3] = position - after_return_a(position - self.state.shift[3]);
+            }
+            // As for drop_turns: output and input may be turns apart, and then
+            // what is left of an unknown A is unknown.
+            None => self.program.keeps_turns |= self.renamed_a,
+        }
+        let mut target = self.state.position;
+        target[3] = Some(self.state.shift[3]);
+        let ends = (known(self.state.position), known(target));
+        self.state.position = target;
+        let certain = self.certain;
+        self.certain[3] = true;
+        let (Some(start), Some(end)) = ends else {
+            return LineContent::Barrier;
+        };
+        let id = self.program.moves.len() as MoveId;
+        self.program.moves.push(Move {
+            id,
+            line,
+            motion: Motion::Rapid,
+            start,
+            end,
+            feed: None,
+            tool: self.state.loaded_tool,
+            stated: [false, false, false, true],
+            certain,
+            states_motion: false,
+        });
+        LineContent::Move { id, has_other_commands: true }
+    }
+
     /// A written axis word in mm or degrees. Rotary words are degrees in
     /// either unit.
     fn value(&self, axis: usize, written: f64) -> f64 {
@@ -328,12 +375,20 @@ impl Interpreter {
 }
 
 /// The axes that some G0-G3 line names. Only these can become unknown.
-fn mentioned_axes(text: &str, drop_turns: Option<&DropTurns>) -> [bool; 4] {
+fn mentioned_axes(
+    text: &str,
+    drop_turns: Option<&DropTurns>,
+    return_a: Option<&DropTurns>,
+) -> [bool; 4] {
     let mut mentioned = [false; 4];
     for line in text.split_inclusive('\n') {
         // A line that cannot be read is reported by the main pass.
         let line = without_bom(line);
         if drop_turns.is_some_and(|d| d.matches(line).is_some()) {
+            continue;
+        }
+        if return_a.is_some_and(|c| c.matches(line).is_some()) {
+            mentioned[3] = true;
             continue;
         }
         let Ok(block) = Block::read(line) else {

@@ -119,9 +119,15 @@ fn edit(planner: &Planner, part: &[Segment], steps: u32, min_feed: f64) -> Resul
     if distance == 0.0 {
         return Ok(None);
     }
+    // The lowest F that one of the segments needs: an axis limit may have some
+    // take longer than others. Each gets its share of the new line's time.
+    let slowed = STEP.powi(steps as i32);
+    let needs = part.iter().map(|s| {
+        let share = (s.t1 - s.t0) / (last.t1 - first.t0);
+        distance * share / (s.minutes / slowed)
+    });
+    let feed = needs.fold(f64::INFINITY, f64::min).max(min_feed);
     let minutes: f64 = part.iter().map(|s| s.minutes).sum();
-    let wanted = minutes / STEP.powi(steps as i32);
-    let feed = (distance / wanted).max(min_feed);
     // An axis limit or the lowest feed may leave nothing to gain.
     let takes = planner.machine.duration(&start, &end, path, Some(feed));
     let slower = takes > minutes * (1.0 + 1e-9);

@@ -96,6 +96,7 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
     ];
     let dialect = Dialect {
         drop_turns: (rotary.is_some() && r.chance(3)).then(|| "G92.4 A0 S0".to_string()),
+        return_a: (rotary.is_some() && r.chance(3)).then(|| "G92.4 A0 R0".to_string()),
         max_line_length: r.chance(2).then(|| {
             // Short limits make emit write fewer decimals.
             if r.chance(2) {
@@ -143,6 +144,7 @@ struct Writer<'a> {
     text: Vec<String>,
     rotary: bool,
     drop_turns: bool,
+    return_a: bool,
     own_feed: bool,
     /// The stock in program coordinates.
     low: [f64; 3],
@@ -187,6 +189,7 @@ impl<'a> Writer<'a> {
             text: Vec::new(),
             rotary: machine.rotary.is_some(),
             drop_turns: machine.dialect.drop_turns.is_some(),
+            return_a: machine.dialect.return_a.is_some(),
             own_feed: machine.dialect.rapid_has_own_feed,
             low,
             high,
@@ -382,6 +385,12 @@ impl<'a> Writer<'a> {
             self.absolute = true;
         }
         self.lift();
+        if self.return_a && self.r.chance(2) {
+            self.go_home_a();
+            // Lines after it rely on the modes before it.
+            let z = self.safe;
+            self.go(0, only(2, z + 1.0));
+        }
         if self.r.chance(3) {
             self.raw("M30");
             if self.r.chance(3) && self.rotary {
@@ -533,6 +542,9 @@ impl<'a> Writer<'a> {
             let code = if self.r.chance(3) { 0 } else { 1 };
             self.go(code, only(3, a));
         }
+        if self.return_a && self.r.chance(2) {
+            self.go_home_a();
+        }
         if self.drop_turns && self.r.chance(2) {
             self.raw("G92.4 A0 S0");
             // What the program sees now.
@@ -541,6 +553,15 @@ impl<'a> Writer<'a> {
                 self.shift[3] = self.at[3] - seen % 360.0;
             }
         }
+    }
+
+    /// Whole turns dropped and A back to zero, as Makera's programs end.
+    fn go_home_a(&mut self) {
+        self.raw("G92.4 A0 R0");
+        // What the program sees now, and turns back from.
+        let seen = self.at[3] - self.shift[3];
+        self.shift[3] = self.at[3] - seen % 360.0;
+        self.at[3] = self.shift[3];
     }
 
     /// Arcs and helices in all planes, with IJK or R, some of them full.
@@ -712,6 +733,11 @@ impl<'a> Writer<'a> {
         self.go(0, only(2, z));
         let [x, y, _] = self.point();
         self.go(0, [Some(x), Some(y), None, None]);
+        if self.return_a && self.r.chance(2) {
+            // A is unknown here.
+            self.raw("G92.4 A0 R0");
+            self.at[3] = self.shift[3];
+        }
         if self.rotary {
             self.go(0, only(3, 0.0));
         }

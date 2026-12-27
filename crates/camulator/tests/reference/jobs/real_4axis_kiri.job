@@ -1,0 +1,5 @@
+stock box -13.0 -8.0 -8.0 13.0 8.0 8.0
+sense stock
+tool 1 flat 3
+tool 2 ball 2
+start_tool 1

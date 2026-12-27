@@ -1,0 +1,1137 @@
+#!/usr/bin/env python3
+"""Does "camulator optimize" leave the same stock? Random programs, judged by
+rs274 and refsim alone. Standard library only.
+
+    fuzz.py PREFIX OUTDIR --camulator BINARY --seconds N [--seed S] [--jobs DIR]
+
+PREFIX is the directory given to setup.sh. A seed is one case: program, stock,
+tools, machine and settings. "--seed S --seconds 0" runs that case alone.
+With --jobs DIR the camulator job files (*.json) of DIR are checked first, as
+they are. A failure is made smaller and written to OUTDIR/fail/. Exit status 1
+when there is a failure outside the classes that the resolution explains.
+
+The generator does not use camulator's. See README.txt.
+"""
+import argparse
+import glob
+import json
+import math
+import multiprocessing
+import os
+import random
+import re
+import resource
+import shutil
+import struct
+import subprocess
+import sys
+import time
+import traceback
+from collections import Counter
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
+import e2e  # noqa: E402
+import run  # noqa: E402
+
+MEMORY = 1 << 30  # per process, for everything it starts too
+WORKERS = 4
+# refsim, mm. compare forgives a difference where both results have a surface
+# within one cell, so it sees a pass that is deeper than cell + TOLERANCE.
+# Turning work needs dexels in three directions and many more poses.
+CELL_FLAT, CELL_TURN = 0.03, 0.045
+# Between refsim's poses. A pointed cutter leaves ridges between them of up to
+# STEP / 2 / tan(half angle), 0.06 mm at 30 degrees, at places that move when a
+# line is split: a difference only counts when it stays with FINE_STEP.
+STEP, FINE_STEP = 0.03, 0.003
+# Rounding of the output is at most 0.0005 mm a coordinate, rs274 prints 4
+# decimals. 0.008 is far above that and far below a missing pass.
+TOLERANCE = 0.008
+RAPID_SLACK = 0.01   # mm3
+SHRINK_SECONDS = 120
+
+
+# ------------------------------------------------------------------ generator
+
+def num(rng, value, decimals=None):
+    """A number as a CAM program writes it."""
+    d = rng.choice((3, 3, 3, 4, 2, 5)) if decimals is None else decimals
+    text = f"{value:.{d}f}"
+    if "." in text and rng.random() < 0.5:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "-0.0", "-0.000") else text
+
+
+class Program:
+    """Lines of gcode, and where the machine is after them, as the program
+    states it: without the G92 shift."""
+
+    def __init__(self, rng, box, safe, rotary):
+        self.rng, self.safe, self.rotary = rng, safe, rotary
+        self.x0, self.x1, self.y0, self.y1, self.z0, self.z1 = box
+        self.lines = []
+        self.pos = {"X": 0.0, "Y": 0.0, "Z": self.z1 + 30, "A": 0.0}
+        self.feed = 0
+        self.motion = None  # of the last line, when it was a move
+
+    def add(self, line):
+        self.lines.append(line)
+        self.motion = None
+
+    def move(self, g, feed=None, **axes):
+        """A G0 or G1 to absolute places. A move of the same kind as the line
+        before often has no G word."""
+        rng = self.rng
+        words = [] if self.motion == g and rng.random() < 0.4 else [f"G{g}" if rng.random() < 0.9 else f"G0{g}"]
+        for axis, value in axes.items():
+            text = num(rng, value)
+            words.append(axis + text)
+            self.pos[axis] = float(text)
+        if feed is not None and g == 1:
+            words.append(f"F{feed}")
+            self.feed = feed
+        if g == 0 and rng.random() < 0.05:
+            # for G1 too, unless this machine's G0 has a speed of its own
+            words.append(f"F{self.new_feed()}")
+        line = " ".join(words)
+        if rng.random() < 0.05:
+            line = line.lower()
+        if rng.random() < 0.05:
+            line = line.replace(" ", "")
+        if rng.random() < 0.04:
+            line = f"N{rng.randrange(1, 9999)} {line}"
+        if rng.random() < 0.04:
+            line += " (cut)" if rng.random() < 0.5 else " ; cut"
+        self.add(line)
+        self.motion = g
+
+    def new_feed(self):
+        return self.rng.choice((100, 200, 300, 450, 600, 900, 1500))
+
+    def approach(self, x, y, z):
+        """Retract, travel, and go down to z with a feed move."""
+        self.move(0, Z=self.safe)
+        self.move(0, X=x, Y=y)
+        above = min(self.safe, self.z1 + self.rng.choice((0.5, 1, 2)))
+        if z < above:
+            self.move(0, Z=above)
+        self.move(1, feed=self.new_feed(), Z=z)
+
+    def depth(self, thin):
+        """A height in or on the stock. thin: the thinnest pass of this case."""
+        r = self.rng
+        return self.z1 - r.choice((thin, 2 * thin, 0.5, 1.0, r.uniform(thin, 2.0)))
+
+    def beyond(self):
+        return self.rng.choice((0.0, 0.3, 1.0, 3.0, self.rng.uniform(2, 12)))
+
+    def sometimes_between(self):
+        """Lines that are not moves, between moves."""
+        r = self.rng
+        if r.random() < 0.06:
+            self.add(r.choice(("M8", "M9", "G4 P0.1", "M3 S9000", "", "(layer)", "G40",
+                               f"F{self.new_feed()}", "S8000")))
+        if self.lines and self.lines[-1].startswith("F"):
+            self.feed = int(self.lines[-1][1:])
+
+
+def block_raster(p, thin):
+    r = p.rng
+    z = p.depth(thin)
+    along, across = ("X", "Y") if r.random() < 0.7 else ("Y", "X")
+    lo = (p.x0, p.x1) if along == "X" else (p.y0, p.y1)
+    side = (p.y0, p.y1) if along == "X" else (p.x0, p.x1)
+    start, end = lo[0] - p.beyond() - 1, lo[1] + p.beyond() + 1
+    at = r.uniform(side[0] - 2, (side[0] + side[1]) / 2)
+    step = r.uniform(0.3, 3.0)
+    zigzag = r.random() < 0.6
+    p.approach(**{"x" if along == "X" else "y": start, "y" if along == "X" else "x": at, "z": z})
+    feed = p.new_feed()
+    for i in range(r.randrange(2, 6)):
+        to = end if (i % 2 == 0 or not zigzag) else start
+        p.move(1, feed=feed, **{along: to})
+        p.sometimes_between()
+        at += step
+        if zigzag:
+            p.move(1, **{across: at})
+        else:
+            p.move(0, Z=r.choice((p.safe, p.z1 + 0.3)))
+            p.move(0, **{along: start, across: at})
+            p.move(1, feed=feed, Z=z)
+    if r.random() < 0.4:
+        # the same ground again, a hair deeper or not at all
+        z2 = z - r.choice((0.0, thin, -thin, 0.5))
+        p.approach(start, at - step, z2) if along == "X" else p.approach(at - step, start, z2)
+        p.move(1, feed=p.new_feed(), **{along: end})
+        p.move(1, **{across: at - 2 * step})
+        p.move(1, **{along: start})
+
+
+def block_air(p, thin):
+    """Feed moves that may or may not touch anything."""
+    r = p.rng
+    p.move(0, Z=p.safe)
+    p.move(0, X=r.uniform(p.x0 - 8, p.x1 + 8), Y=r.uniform(p.y0 - 8, p.y1 + 8))
+    feed = p.new_feed()
+    for _ in range(r.randrange(2, 10)):
+        axes = {}
+        for axis in r.choice((("X",), ("Y",), ("X", "Y"), ("X", "Y", "Z"), ("Z",))):
+            if axis == "X":
+                axes[axis] = r.uniform(p.x0 - 8, p.x1 + 8)
+            elif axis == "Y":
+                axes[axis] = r.uniform(p.y0 - 8, p.y1 + 8)
+            else:
+                axes[axis] = r.choice((p.safe, p.z1 + 0.1, p.z1 + 1, p.z1,
+                                       p.z1 - thin, p.z1 - 1))
+        p.move(1, feed=feed, **axes)
+        p.sometimes_between()
+
+
+def arc(p, plane, cu, cv, radius, start, sweep, third=None, use_r=False, feed=None):
+    """An arc about (cu, cv) in the plane, from angle start by sweep, which is
+    positive for counterclockwise. The machine must be at its start."""
+    r = p.rng
+    u, v, cu_word, cv_word = {17: ("X", "Y", "I", "J"), 18: ("Z", "X", "K", "I"),
+                              19: ("Y", "Z", "J", "K")}[plane]
+    w = {17: "Z", 18: "Y", 19: "X"}[plane]
+    end = start + sweep
+    eu, ev = cu + radius * math.cos(end), cv + radius * math.sin(end)
+    words = [f"G{3 if sweep > 0 else 2}"]
+    full = abs(abs(sweep) - 2 * math.pi) < 1e-9
+    values = {}
+    if not full:
+        values[u], values[v] = eu, ev
+    if third is not None:
+        values[w] = third
+    for axis in "XYZ":
+        if axis in values:
+            text = f"{values[axis]:.4f}"
+            words.append(axis + text)
+            p.pos[axis] = float(text)
+    if use_r and not full and abs(sweep) < 2.8:
+        words.append(f"R{radius:.4f}")
+    else:
+        offsets = {cu_word: cu - p.arc_from[0], cv_word: cv - p.arc_from[1]}
+        words += [f"{k}{offsets[k]:.4f}" for k in "IJK" if k in offsets]
+    if feed or r.random() < 0.2:
+        p.feed = feed or p.new_feed()
+        words.append(f"F{p.feed}")
+    p.add(" ".join(words))
+
+
+def block_arcs(p, thin):
+    """Circles and half circles and helices in any plane, chained."""
+    r = p.rng
+    plane = r.choice((17, 17, 17, 18, 19))
+    radius = r.uniform(0.6, 6.0)
+    cx, cy = r.uniform(p.x0 - 2, p.x1 + 2), r.uniform(p.y0 - 2, p.y1 + 2)
+    z = p.depth(thin)
+    u, v = {17: ("X", "Y"), 18: ("Z", "X"), 19: ("Y", "Z")}[plane]
+    if plane == 17:
+        center = {"X": cx, "Y": cy}
+        angle = r.uniform(0, 2 * math.pi)
+    else:
+        # an upright arc that dips into the top
+        zc = p.z1 + r.uniform(0.0, radius - thin)
+        center = {"X": cx, "Y": cy, "Z": zc}
+        angle = -math.pi / 2 - r.uniform(0.3, 1.5) if plane == 19 else math.pi + r.uniform(0.3, 1.5)
+    cu, cv = center[u], center[v]
+    su, sv = cu + radius * math.cos(angle), cv + radius * math.sin(angle)
+    # the start, as written
+    su, sv = round(su, 4), round(sv, 4)
+    radius = math.hypot(su - cu, sv - cv)
+    angle = math.atan2(sv - cv, su - cu)
+    at = {"X": cx, "Y": cy, "Z": z}
+    at[u], at[v] = su, sv
+    p.move(0, Z=p.safe)
+    p.add(f"G0 X{at['X']:.4f} Y{at['Y']:.4f}")
+    p.add(f"G1 Z{at['Z']:.4f} F{p.new_feed()}")
+    p.pos.update({k: round(at[k], 4) for k in "XYZ"})
+    p.add(f"G{plane}")
+    helix = r.random() < 0.4
+    turn = p.rotary and r.random() < 0.2
+    relative = r.random() < 0.15
+    if relative:
+        p.add("G91")
+    for i in range(r.randrange(1, 5)):
+        if plane == 17:
+            sweep = r.choice((2 * math.pi, math.pi, r.uniform(0.2, 6.0))) * r.choice((1, -1))
+        else:
+            # to the mirror side under the center, and back
+            down = -math.pi / 2 if plane == 19 else math.pi
+            sweep = 2 * ((down - angle + math.pi) % (2 * math.pi) - math.pi)
+            if abs(sweep) < 0.1:
+                sweep = 0.5
+        p.arc_from = (p.pos[u], p.pos[v])
+        third = None
+        if helix:
+            w = {17: "Z", 18: "Y", 19: "X"}[plane]
+            third = p.pos[w] + (r.uniform(-0.6, 0.3) if plane == 17 else r.uniform(-2, 2))
+        before = dict(p.pos)
+        arc(p, plane, cu, cv, radius, angle, sweep, third, use_r=r.random() < 0.2)
+        if relative:
+            # the same arc, its end written from where it starts
+            words = p.lines[-1].split()
+            for j, word in enumerate(words):
+                if word[0] in "XYZ":
+                    words[j] = f"{word[0]}{float(word[1:]) - before[word[0]]:.4f}"
+            p.lines[-1] = " ".join(words)
+        if turn:
+            a = p.pos["A"] + r.choice((30, -90, 360))
+            p.lines[-1] += f" A{num(r, a - p.pos['A'] if relative else a, 3)}"
+            p.pos["A"] = a
+        angle += sweep
+        p.sometimes_between()
+        if r.random() < 0.15 and not relative:
+            # a line without a G word stays an arc of the same kind
+            p.arc_from = (p.pos[u], p.pos[v])
+            half = math.pi if sweep > 0 else -math.pi
+            end = angle + half
+            eu, ev = cu + radius * math.cos(end), cv + radius * math.sin(end)
+            names = {"X": "I", "Y": "J", "Z": "K"}
+            line = (f"{u}{eu:.4f} {v}{ev:.4f} {names[u]}{cu - p.pos[u]:.4f} "
+                    f"{names[v]}{cv - p.pos[v]:.4f}")
+            if plane == 17 and p.lines[-1].startswith(("G2", "G3")):
+                p.add(line)
+                p.pos.update({u: round(eu, 4), v: round(ev, 4)})
+                angle = end
+    if relative:
+        p.add("G90")
+    p.add("G17")
+
+
+def block_g91(p, thin):
+    r = p.rng
+    # half the time it starts in the air, dips into the stock and comes out
+    # again: an edit then begins or ends in the middle of the stretch
+    air = r.random() < 0.5
+    z = p.z1 + r.choice((0.3, 1.0)) if air else p.depth(thin)
+    p.approach(r.uniform(p.x0 - 6, p.x0), r.uniform(p.y0, p.y1), z)
+    p.add("G91")
+    feed = p.new_feed()
+    count = r.randrange(4, 14)
+    dip = r.randrange(2, count) if air else -1
+    for i in range(count):
+        if i == dip:
+            down = p.depth(thin) - p.pos["Z"]
+            p.add(f"G1 Z{down:.3f} F{feed}")
+            p.pos["Z"] += round(down, 3)
+            p.feed = feed
+        axes = {"X": r.uniform(1, 10) * r.choice((1, 1, -1))}
+        if r.random() < 0.4:
+            axes["Y"] = r.uniform(-3, 3)
+        if r.random() < 0.15:
+            axes["Z"] = r.choice((thin, -thin, 1.5, -1.5))
+        words = ["G1"]
+        for k, value in axes.items():
+            text = num(r, value)
+            words.append(k + text)
+            p.pos[k] += float(text)
+        if r.random() < 0.3:
+            words.append(f"F{feed}")
+        if not p.feed:
+            words.append(f"F{feed}")
+        p.feed = feed
+        p.add(" ".join(words))
+        p.sometimes_between()
+    p.add("G90")
+
+
+def block_turn(p, thin):
+    """Turning work: along X and about A, at any mix."""
+    r = p.rng
+    top = r.choice((p.z1 - thin, p.z1 - 0.5, p.z1 - 1, p.z1 + 0.5, p.safe, p.z1 - 2 * thin))
+    p.approach(r.uniform(p.x0 - 4, p.x1), r.choice((0.0, r.uniform(-3, 3))), top)
+    feed = p.new_feed()
+    a = p.pos["A"]
+    for _ in range(r.randrange(2, 7)):
+        kind = r.randrange(5)
+        a += r.choice((90, 180, 360, 720, r.uniform(-400, 400)))
+        if kind == 0:
+            p.move(1, feed=feed, A=a)
+        elif kind == 1:
+            p.move(1, feed=feed, X=r.uniform(p.x0 - 4, p.x1 + 4), A=a)
+        elif kind == 2:
+            p.move(1, feed=feed, X=r.uniform(p.x0 - 4, p.x1 + 4), Y=r.uniform(-4, 4),
+                   Z=r.choice((p.safe, p.z1 - thin, p.z1 - 1, p.z1 + 1)), A=a)
+        elif kind == 3:
+            # out into the air, turn there, and back
+            p.move(1, feed=feed, Z=p.safe)
+            p.move(1, A=a + r.choice((720, 1800, -1080)))
+            p.move(1, X=r.uniform(p.x0, p.x1))
+            p.move(1, Z=top)
+        else:
+            p.move(1, feed=feed, X=r.uniform(p.x0 - 4, p.x1 + 4))
+        a = p.pos["A"]
+        p.sometimes_between()
+    if r.random() < 0.3:
+        p.move(0, Z=p.safe)
+        p.move(0, A=r.choice((0.0, a % 360, a - 3600)))
+
+
+def block_index(p, thin):
+    """Turn the stock in the clear, then flat work."""
+    r = p.rng
+    p.move(0, Z=p.safe)
+    p.move(0, A=r.choice((0, 90, 180, 270, 360, 450, -90, 45, 1080, r.uniform(-720, 720))))
+    r.choice((block_raster, block_raster, block_arcs, block_g91))(p, thin)
+
+
+def block_toolchange(p, thin):
+    r = p.rng
+    p.move(0, Z=p.safe)
+    p.add(r.choice(("T2 M6", "M6 T2", "T1 M6")))
+    # where the machine is after it is not known to camulator: state it
+    p.add(f"G0 Z{num(r, p.safe, 3)}")
+    p.pos["Z"] = float(p.lines[-1].split("Z")[1])
+    p.move(0, X=r.uniform(p.x0, p.x1), Y=r.uniform(p.y0, p.y1))
+    if p.rotary:
+        p.move(0, A=p.pos["A"])
+
+
+def block_g92(p, thin):
+    r = p.rng
+    axes = r.choice((("X",), ("X", "Y"), ("Y",), ("A",) if p.rotary else ("X",), ("Z",)))
+    words = ["G92"]
+    for axis in axes:
+        value = round(r.choice((0.0, r.uniform(-5, 5))), 3)
+        words.append(f"{axis}{value}")
+        shift = p.pos[axis] - value
+        p.pos[axis] = value
+        if axis == "X":
+            p.x0, p.x1 = p.x0 - shift, p.x1 - shift
+        elif axis == "Y":
+            p.y0, p.y1 = p.y0 - shift, p.y1 - shift
+        elif axis == "Z":
+            p.z0, p.z1, p.safe = p.z0 - shift, p.z1 - shift, p.safe - shift
+    p.add(" ".join(words))
+
+
+def block_home(p, thin):
+    r = p.rng
+    p.move(0, Z=p.safe)
+    if r.random() < 0.6:
+        p.add("G28")
+        p.pos.update({"X": 0.0, "Y": 0.0, "Z": 200.0, "A": 0.0})
+    else:
+        p.add("G53 G0 Z150")
+        p.pos["Z"] = 150.0
+    p.add(f"G0 Z{p.safe:.3f}" if r.random() < 0.5 else f"G90 G0 Z{p.safe:.3f}")
+    p.pos["Z"] = round(p.safe, 3)
+    p.move(0, X=r.uniform(p.x0, p.x1), Y=r.uniform(p.y0, p.y1))
+    if p.rotary:
+        p.move(0, A=p.pos["A"])
+
+
+def tool(rng):
+    kind = rng.choice(("flat", "flat", "flat", "ball", "ball", "v", "taper"))
+    if kind in ("flat", "ball"):
+        return kind, [rng.choice((0.4, 0.8, 1.0, 2.0, 3.0, 3.175, round(rng.uniform(0.5, 4), 3)))]
+    if kind == "v":
+        v = [rng.choice((2.0, 3.0, 4.0)), rng.choice((30.0, 60.0, 90.0))]
+        if rng.random() < 0.5:
+            v.append(rng.choice((0.1, 0.5)))
+        return kind, v
+    return kind, [rng.choice((0.3, 0.5, 1.0)), rng.choice((3.0, 10.0, 20.0)), 3.0]
+
+
+def generate(seed, base_machine):
+    """(camulator job, refsim job text, notes) of a seed."""
+    r = random.Random(seed)
+    turning = r.random() < 0.4
+    length = r.uniform(8, 14 if turning else 22)
+    width = r.uniform(6, 10 if turning else 18)
+    height = r.uniform(3, 7)
+    thin = r.choice((0.1, 0.1, 0.15, 0.3, 0.5))
+    if length * width * height < 700 and r.random() < 0.3:
+        thin = 0.05
+    zx = r.choice((0.0, round(r.uniform(-3, 3), 3)))
+    zy = r.choice((0.0, 0.0, round(r.uniform(-2, 2), 3), round(width / 2, 3)))
+    cylinder = turning and r.random() < 0.35
+    surface = r.random() < (0.3 if turning else 0.8)
+    x0, x1 = round(-zx, 4), round(-zx + length, 4)
+    if cylinder:
+        radius = width / 2
+        axis_y = -zy
+        axis_z = -radius if surface else 0.0
+        stock = ("cylinder", [x0, x1, radius, axis_y, axis_z])
+        box = (x0, x1, axis_y - radius, axis_y + radius, axis_z - radius, axis_z + radius)
+        reach = radius + max(0.0, axis_z)
+    else:
+        zero_z = height if surface else height / 2
+        y0, y1 = round(-width / 2 - zy, 4), round(width / 2 - zy, 4)
+        z0, z1 = (round(-zero_z, 4), round(height - zero_z, 4))
+        stock = ("box", [x0, y0, z0, x1, y1, z1])
+        box = (x0, x1, y0, y1, z0, z1)
+        reach = max(math.hypot(y, z) for y in (y0, y1) for z in (z0, z1))
+    safe = round((reach if turning else box[5]) + r.choice((1.0, 2.0, 5.0)), 2)
+    tools = {1: tool(r), 2: tool(r)}
+    refjob = {"stock": stock, "sense": r.choice(("stock", "tool")), "tools": tools,
+              "start_tool": None}
+
+    machine = json.loads(json.dumps(base_machine))
+    drop = turning and r.random() < 0.2
+    machine["rotary"]["feed_rule"] = {"extra": r.choice((0.0, 30.0)),
+                                      "min_radius": r.choice((0.5, 1.0, 5.0)),
+                                      "rotary_only_max": r.choice((60.0, 360.0, 3600.0))}
+    machine["max_rate"] = [r.choice((800.0, 1200.0, 5000.0)), r.choice((800.0, 1200.0, 5000.0)),
+                           r.choice((300.0, 600.0, 2000.0)), r.choice((360.0, 1800.0, 36000.0))]
+    machine["rapid_is_straight"] = r.random() < 0.75
+    machine["decimals"] = r.choice((2, 3, 3, 4))
+    machine["dialect"] = {"drop_turns": "G92.4 A0 S0" if drop else None,
+                          "max_line_length": r.choice((None, None, 63, 48)),
+                          "rapid_has_own_feed": r.random() < 0.5}
+
+    p = Program(r, box, safe, turning)
+    p.add("G21 G90 G17 G94")
+    p.add("T1 M6")
+    p.add(f"G0 Z{safe}")
+    p.add(f"G0 X{num(r, box[0] - 3, 3)} Y{num(r, box[2], 3)}" + (" A0" if turning else ""))
+    p.pos.update({"Z": safe, "X": round(box[0] - 3, 3), "Y": round(box[2], 3)})
+    p.add(f"F{p.new_feed()}")
+    p.feed = int(p.lines[-1][1:])
+    header = len(p.lines)
+    blocks = [block_raster] * 4 + [block_air] * 2 + [block_arcs] * 3 + [block_g91] * 2
+    if turning:
+        blocks += [block_turn] * 6 + [block_index] * 3
+    g92 = r.random() < 0.12
+    for _ in range(r.randrange(2, 6)):
+        if r.random() < 0.1:
+            block_toolchange(p, thin)
+        if not g92 and r.random() < 0.05:
+            block_home(p, thin)
+        if g92 and r.random() < 0.4:
+            block_g92(p, thin)
+        r.choice(blocks)(p, thin)
+        if drop and r.random() < 0.3:
+            p.move(0, Z=p.safe)
+            p.add("G92.4 A0 S0")
+            if abs(p.pos["A"]) > 360:
+                p.pos["A"] = math.fmod(p.pos["A"], 360)
+    p.move(0, Z=p.safe)
+    if r.random() < 0.5:
+        p.add("M2" if r.random() < 0.5 else "M30")
+    ending = "\r\n" if r.random() < 0.15 else "\n"
+    gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
+
+    thin_pass = thin
+    voxel = round(min(thin_pass / 2, r.uniform(0.05, 0.2)), 3)
+    notes = []
+    if r.random() < 0.08:
+        voxel = r.choice((0.25, 0.4))
+        notes.append("coarse voxel")
+    job = make_job(r, refjob, gcode, machine, voxel)
+    job["_header"] = header
+    return job, job_text(refjob), notes
+
+
+def make_job(r, refjob, gcode, machine, voxel):
+    """With random optimize settings."""
+    job = e2e.camulator_job(refjob, gcode, machine, voxel)
+    job["analysis"] = {"air_margin": r.choice((1, 1, 1.5, 2, 3, 1, 1, 1, 1.5, 1, 1.2, 1, 2, 1, 1, 1, 0.5, 0)) * voxel
+                       if r.random() < 0.85 else r.choice((0.5, 1.0)), "workers": 2}
+    job["granularity"] = r.choice((0.1, 0.3, 1.0, 1.0, 1.0, 3.0, 20.0))
+    job["optimize"] = {
+        "min_air_run": r.choice((0.0, 0.1, 1.0, 1.0, 5.0, 20.0)),
+        "lead_in": r.choice((0.0, 0.0, 0.3, 1.0, 5.0)),
+        "clearance": r.choice((0.0, 0.2, 2.0, 5.0)),
+        "plunge_gap": r.choice((0.0, 0.2, 1.0, 3.0)),
+        "plunge_feed": r.choice((50.0, 150.0, 600.0)),
+        "slow_down": {"max_load": r.choice((3.0, 30.0, 200.0, 1000.0)),
+                      "min_feed": r.choice((10.0, 60.0, 200.0))} if r.random() < 0.34 else None}
+    return job
+
+
+def job_text(refjob):
+    kind, v = refjob["stock"]
+    lines = [f"stock {kind} " + " ".join(f"{x:.6f}" for x in v), f"sense {refjob['sense']}"]
+    for n, (shape, size) in refjob["tools"].items():
+        lines.append(f"tool {n} {shape} " + " ".join(str(x) for x in size))
+    if refjob.get("start_tool") is not None:
+        lines.append(f"start_tool {refjob['start_tool']}")
+    return "\n".join(lines) + "\n"
+
+
+def refjob_of(job):
+    """refsim's job of a camulator job file."""
+    stock, zero = job["stock"], job["stock"]["xy_zero"]
+    surface = stock["z_zero"] == "Surface"
+    turns = re.search(r"(?i)A\s*[-+]?[\d.]", job["gcode"]) is not None
+    center = (job["machine"]["rotary"] or {}).get("center", [0.0, 0.0])
+    if "Box" in stock["shape"]:
+        b = stock["shape"]["Box"]
+        zero_z = b["z"] if surface else b["z"] / 2
+        ref = ("box", [-zero[0], -b["y"] / 2 - zero[1], -zero_z,
+                       b["x"] - zero[0], b["y"] / 2 - zero[1], b["z"] - zero_z])
+        axis = [zero[1], zero_z - b["z"] / 2]
+    else:
+        c = stock["shape"]["Cylinder"]
+        half = c["diameter"] / 2
+        ref = ("cylinder", [-zero[0], c["length"] - zero[0], half, -zero[1],
+                            -half if surface else 0.0])
+        axis = [0.0, 0.0]
+    if turns and max(abs(a - b) for a, b in zip(center, axis)) > 1e-6:
+        raise e2e.Failure(f"refsim cannot turn about {center} here")
+    tools = {}
+    for n, t in job["tools"].items():
+        (shape, v), = t["shape"].items()
+        if shape in ("Flat", "Ball"):
+            tools[int(n)] = (shape.lower(), [v["diameter"]])
+        elif shape == "V":
+            tools[int(n)] = ("v", [v["diameter"], v["angle"], v["tip_diameter"]])
+        else:
+            tools[int(n)] = ("taper", [2 * v["tip_radius"], v["angle"] / 2, v["diameter"]])
+    reversed_ = (job["machine"]["rotary"] or {}).get("reversed", False)
+    return {"stock": ref, "sense": "stock" if reversed_ else "tool", "tools": tools,
+            "start_tool": 0 if 0 in tools else None}
+
+
+# ----------------------------------------------- what rs274 refuses, worked out
+
+WORD = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
+
+
+def without_g92(text, start):
+    """The same moves without G92 and G92.4 lines, which refsim cannot read:
+    the shift they make is added to the absolute words after them."""
+    pos = dict(zip("XYZA", start))  # as the program states it
+    shift = dict.fromkeys("XYZA", 0.0)
+    absolute, out = True, []
+    for line in text.split("\n"):
+        end = "\r" if line.endswith("\r") else ""
+        code = re.sub(r"\([^)]*\)?|;.*", "", line).strip()
+        words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
+        gs = [v for k, v in words if k == "G"]
+        axes = {k: v for k, v in words if k in "XYZA"}
+        if 90 in gs:
+            absolute = True
+        if 91 in gs:
+            absolute = False
+        if 92 in gs:
+            for k, v in axes.items():
+                shift[k] += pos[k] - v
+                pos[k] = v
+        elif 92.4 in gs:
+            if abs(pos["A"]) > 360:
+                rest = math.fmod(pos["A"], 360)
+                shift["A"] += pos["A"] - rest
+                pos["A"] = rest
+        elif 28 in gs or 53 in gs:
+            # places of the machine: not shifted
+            if 28 in gs:
+                axes = {"X": 0.0, "Y": 0.0, "Z": run.HOME_Z, "A": 0.0}
+            for k, v in axes.items():
+                pos[k] = v - shift[k]
+            out.append(line)
+            continue
+        elif 92.1 in gs or 92.2 in gs:
+            for k in "XYZA":
+                pos[k] += shift[k]
+                shift[k] = 0.0
+        else:
+            for k, v in axes.items():
+                pos[k] = v if absolute else pos[k] + v
+            if absolute and any(shift[k] for k in axes):
+                def moved(m):
+                    k = m[1].upper()
+                    if k not in "XYZA" or not shift[k]:
+                        return m[0]
+                    return m[1] + f"{float(m[2]) + shift[k]:.6f}"
+                # not inside comments
+                parts = re.split(r"(\([^)]*\)?|;.*)", line.rstrip("\r"))
+                line = "".join(s if s.startswith(("(", ";")) else WORD.sub(moved, s)
+                               for s in parts) + end
+            out.append(line)
+            continue
+        out.append(end)
+    return "\n".join(out)
+
+
+def own_rapid_feed(text):
+    """For a machine whose G0 has a speed of its own, which rs274 does not know:
+    an F on a G0 line is left out, and a line with only an F says its G1."""
+    motion, out = None, []
+    for line in text.split("\n"):
+        parts = re.split(r"(\([^)]*\)?|;.*)", line.rstrip("\r"))
+        code = "".join(s for s in parts if not s.startswith(("(", ";")))
+        words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
+        for k, v in words:
+            if k == "G" and v in (0, 1, 2, 3):
+                motion = v
+        letters = {k for k, _ in words} - {"N"}
+        if letters == {"F"}:
+            motion = 1
+            line = "G1 " + re.sub(r"^\s*[Nn]\d+", "", line)
+        elif motion == 0 and "F" in letters:
+            line = "".join(s if s.startswith(("(", ";")) else re.sub(r"(?i)F\s*[\d.]+", "", s)
+                           for s in parts)
+        out.append(line)
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- the checks
+
+class Tools(run.Tools):
+    """run.Tools with refsim compiled once, and a step of its own."""
+
+    def __init__(self, prefix, out, refsim):
+        self.prefix, self.out, self.refsim = os.path.abspath(prefix), out, refsim
+        self.step = STEP
+        os.makedirs(out, exist_ok=True)
+
+    def ref(self, *args, check=True):
+        if args[0] == "sim":
+            args = (*args, "--step", str(self.step))
+        p = subprocess.run([self.refsim, *args], capture_output=True, text=True, timeout=1800)
+        if check and p.returncode != 0:
+            raise RuntimeError(p.stderr)
+        return p.stdout.strip()
+
+
+def moves_of(canon):
+    """(start, end, feed or None, [points]) of every move rs274 reports."""
+    pos, feed, plane, out = [0.0] * 4, 0.0, (0, 1), []
+    with open(canon) as f:
+        for line in f:
+            m = re.match(r".*?\b([A-Z0-9_]+)\((.*)\)\s*$", line)
+            if not m:
+                continue
+            name, args = m[1], m[2]
+            if name == "SELECT_PLANE":
+                plane = (2, 0) if "XZ" in args else (1, 2) if "YZ" in args else (0, 1)
+            elif name == "SET_FEED_RATE":
+                feed = float(args)
+            elif name in ("STRAIGHT_TRAVERSE", "STRAIGHT_FEED", "ARC_FEED"):
+                n = [float(x) for x in args.split(",")]
+                if name == "ARC_FEED":
+                    a, b = plane
+                    c = 3 - a - b
+                    end = [0.0] * 4
+                    end[a], end[b], end[c], end[3] = n[0], n[1], n[5], n[6]
+                    t0 = math.atan2(pos[b] - n[3], pos[a] - n[2])
+                    sweep = math.atan2(end[b] - n[3], end[a] - n[2]) - t0
+                    if n[4] > 0:
+                        sweep = sweep % (2 * math.pi) or 2 * math.pi
+                    else:
+                        sweep = sweep % (-2 * math.pi) or -2 * math.pi
+                    if math.hypot(end[a] - pos[a], end[b] - pos[b]) < 1e-7:
+                        sweep = math.copysign(2 * math.pi, n[4])
+                    r0 = math.hypot(pos[a] - n[2], pos[b] - n[3])
+                    r1 = math.hypot(end[a] - n[2], end[b] - n[3])
+                    points = []
+                    count = max(2, int(abs(sweep) * 40))
+                    for i in range(count + 1):
+                        s = i / count
+                        p = [pos[k] + (end[k] - pos[k]) * s for k in range(4)]
+                        radius = r0 + (r1 - r0) * s
+                        p[a] = n[2] + radius * math.cos(t0 + sweep * s)
+                        p[b] = n[3] + radius * math.sin(t0 + sweep * s)
+                        points.append(p)
+                else:
+                    end = n[:4]
+                    points = [pos, end]
+                out.append((pos, end, None if name == "STRAIGHT_TRAVERSE" else feed, points))
+                pos = end
+    return out
+
+
+def near(p, a, b):
+    d = [b[i] - a[i] for i in range(3)]
+    length = sum(x * x for x in d)
+    t = 0.0 if length == 0 else max(0.0, min(1.0, sum((p[i] - a[i]) * d[i] for i in range(3)) / length))
+    return math.dist(p[:3], [a[i] + d[i] * t for i in range(3)])
+
+
+def wrong_feeds(before, after, job):
+    """A feed move of the output, that does not turn, is a piece of one of the
+    input at its feed, or a plunge. Slow-down may only lower it. This is what a
+    wrong F, G0 or plane after an edit would break."""
+    slow = job["optimize"]["slow_down"] is not None
+    plunge = job["optimize"]["plunge_feed"]
+    old = [(a, b, feed) for _, _, feed, points in before if feed is not None
+           for a, b in zip(points, points[1:])]
+    for start, end, feed, points in after[1:]:
+        if feed is None or abs(end[3] - start[3]) > 1e-6:
+            continue
+        if math.dist(start[:3], end[:3]) < 1e-3:
+            continue
+        down = math.dist(start[:2], end[:2]) < 1e-6 and end[2] <= start[2]
+        if down and abs(feed - plunge) < 1e-3:
+            continue
+        step = max(1, len(points) // 4)
+        samples = points[::step] if len(points) > 2 else [
+            [start[i] + (end[i] - start[i]) * s for i in range(4)] for s in (0.1, 0.5, 0.9)]
+        for p in samples:
+            feeds = [f for a, b, f in old if near(p, a, b) < 0.02]
+            if not feeds:
+                return f"a feed move where the input has none, at {[round(x, 3) for x in p]}"
+            if slow:
+                if feed > max(feeds) * 1.015 + 0.01:
+                    return f"F{feed} is above the input's {max(feeds)} at {p[:3]}"
+            elif not any(abs(f - feed) <= 0.015 * f + 0.01 for f in feeds):
+                return f"F{feed} where the input has {sorted(set(feeds))} at {p[:3]}"
+    return None
+
+
+class Outcome:
+    def __init__(self):
+        self.problems = {}  # kind -> detail
+        self.seen = Counter()
+        self.output = None
+
+
+def clean(job):
+    return {k: v for k, v in job.items() if not k.startswith("_")}
+
+
+def camulator(args, jobpath, out, *extra):
+    if os.path.exists(out):
+        os.remove(out)
+    return subprocess.run([args.camulator, "optimize", jobpath, "-o", out, *extra],
+                          capture_output=True, text=True, errors="replace", timeout=300)
+
+
+def check(tools, args, job, jobtext, name="case"):
+    """Runs camulator on the job and judges what it wrote."""
+    result = Outcome()
+    out = tools.out
+    base = os.path.join(out, name)
+    with open(base + ".job.json", "w") as f:
+        json.dump(clean(job), f)
+    with open(base + ".nc", "w", newline="") as f:
+        f.write(job["gcode"])
+    with open(base + ".ref.job", "w") as f:
+        f.write(jobtext)
+    optimized = base + ".opt.nc"
+    p = camulator(args, base + ".job.json", optimized)
+    refused = False
+    if p.returncode == 1 and re.search(r"(?m)^error: ", p.stderr):
+        if "failed verification" in p.stderr:
+            result.problems["camulator's own verification failed"] = p.stderr.strip()[-600:]
+            refused = True
+            p = camulator(args, base + ".job.json", optimized, "--override")
+            if p.returncode != 0:
+                return result
+        else:
+            reason = re.sub(r"\d+(\.\d+)?", "N", p.stderr.strip().split("\n")[-1])[:90]
+            result.seen["refused: " + reason] += 1
+            return result
+    elif p.returncode != 0:
+        result.problems[f"exit {p.returncode}"] = p.stderr.strip()[-600:]
+        return result
+    if not os.path.exists(optimized):
+        result.problems["exit 0 without output"] = p.stdout
+        return result
+    with open(optimized, newline="") as f:
+        output = result.output = f.read()
+
+    for what in ("rapid", "relink", "slow"):
+        m = re.search(what + r" edits: (\d+)", p.stdout)
+        if m and int(m[1]):
+            result.seen[what + " edits"] += 1
+    if output == job["gcode"]:
+        result.seen["output is the input"] += 1
+        return result
+    had = set(job["gcode"].splitlines())
+    new = [line for line in output.splitlines() if line not in had]
+    if any(re.match(r"G0?[23] ", line) for line in new):
+        result.seen["an arc split or rewritten"] += 1
+    if any(line in had and re.search(r"(?i)A[-\d.]", line) for line in job["gcode"].splitlines()
+           if line not in set(output.splitlines())):
+        result.seen["a line with an A word changed"] += 1
+    for word in ("G91", "G92 ", "G92.4", "G28", "G53", "G18", "G19"):
+        if word in job["gcode"]:
+            result.seen["compared or refused with " + word.strip()] += 1
+    for word in ("before", "after"):
+        if not re.search(rf"(?m)^.*{word}.*\d\.\d\d min", p.stdout):
+            result.problems["message"] = f"no '{word} ... min' line: {p.stdout!r}"
+    limit = job["machine"]["dialect"]["max_line_length"]
+    if limit:
+        # a line that was too long before may have its A word rewritten
+        bare = lambda line: re.sub(r"(?i)A[-+]?[\d.]+", "A", line)
+        long = {bare(line): len(line) for line in had}
+        for line in output.splitlines():
+            if len(line) > max(limit, long.get(bare(line), 0)):
+                result.problems["line too long"] = line
+
+    machine, start = job["machine"], job["start"]
+    jobfile = base + ".ref.job"
+    sims = []
+    # refsim keeps one grid or three by whether A is ever not 0, which may differ
+    # between the two: a turn high above the stock makes it three for both.
+    turns = re.search(r"(?i)A\s*[-+]?[\d.]", job["gcode"]) is not None
+    for tag, text in (("orig", job["gcode"]), ("opt", output)):
+        flat = base + f".{tag}.flat.nc"
+        if job["machine"]["dialect"]["rapid_has_own_feed"]:
+            text = own_rapid_feed(text)
+        with open(flat, "w", newline="") as f:
+            f.write(("G0 A360\nG0 A0\n" if turns else "") + without_g92(text, start))
+        try:
+            sims.append(tools.checker.simulate(flat, jobfile, machine, start, f"{name}.{tag}"))
+        except (RuntimeError, e2e.Failure, subprocess.TimeoutExpired) as e:
+            message = str(e).strip().split("\n")[-1][:200]
+            if tag == "orig":
+                result.seen["rs274 or refsim cannot run the input"] += 1
+                result.seen["input: " + re.sub(r"\d+(\.\d+)?", "N", message)[:80]] += 1
+            else:
+                result.problems["rs274 refuses the output"] = str(e).strip()[-600:]
+            return result
+    before, after = sims
+    if tools.checker.compare(before, after)[0]:
+        e2e.remove(before, after)
+        tools.step = FINE_STEP
+        try:
+            before, after = [tools.checker.simulate(base + f".{tag}.flat.nc", jobfile, machine,
+                                                    start, f"{name}.{tag}")
+                             for tag in ("orig", "opt")]
+        finally:
+            tools.step = STEP
+        if not tools.checker.compare(before, after)[0]:
+            result.seen["difference gone with finer poses in refsim"] += 1
+    result.seen["compared"] += 1
+    if max(before.rapid) > RAPID_SLACK:
+        result.seen["input rapids cut"] += 1
+    problems, difference = tools.checker.compare(before, after)
+    for problem in problems:
+        kind = "rapids cut more" if problem.startswith("rapids") else problem
+        result.problems[kind] = f"{problem}; {difference}"
+    if job["optimize"]["slow_down"] is None:
+        # The F of a split turning move is scaled when 1% off.
+        if after.time > before.time * 1.011 + 0.05:
+            result.problems["slower"] = f"{before.time:.2f} -> {after.time:.2f} s"
+    wrong = wrong_feeds(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"), job)
+    if wrong:
+        result.problems["feed"] = wrong
+    result.before_rapid = max(before.rapid)
+    if "stock differs" in result.problems:
+        depth, place = where(before.dex, after.dex)
+        result.problems["stock differs"] += "; " + place
+        result.depth = depth
+    e2e.remove(before, after)
+    if refused and len(result.problems) == 1:
+        result.seen["verification failed, but refsim finds no difference"] += 1
+    return result
+
+
+def read_dex(path):
+    with open(path, "rb") as f:
+        count = int(f.readline().split()[1])
+        for _ in range(count):
+            w = f.readline().split()
+            d, nu, nv = int(w[0]), int(w[1]), int(w[2])
+            u0, v0, c = float(w[3]), float(w[4]), float(w[5])
+            columns = []
+            for _ in range(nu * nv):
+                n, = struct.unpack("<I", f.read(4))
+                columns.append(f.read(8 * n))
+            yield d, nu, u0, v0, c, columns
+
+
+def where(a, b):
+    """(thickness, the column whose material differs by most). The thickness is
+    the longest differing column of the grid where that is shortest: of a film
+    that the output leaves, it is how thick it is."""
+    worst, longest = (0.0, ""), []
+    for (d, nu, u0, v0, c, one), (_, _, _, _, _, two) in zip(read_dex(a), read_dex(b)):
+        longest.append(0.0)
+        for i, (x, y) in enumerate(zip(one, two)):
+            if x == y:
+                continue
+            sx = [struct.unpack_from("<ff", x, k) for k in range(0, len(x), 8)]
+            sy = [struct.unpack_from("<ff", y, k) for k in range(0, len(y), 8)]
+            length = abs(sum(h - l for l, h in sx) - sum(h - l for l, h in sy))
+            longest[-1] = max(longest[-1], length)
+            if length > worst[0]:
+                u, v = [("y", "z"), ("x", "z"), ("x", "y")][d]
+                at = (f"{u}={u0 + (i % nu + 0.637) * c:.3f} {v}={v0 + (i // nu + 0.637) * c:.3f}: "
+                      f"input {[(round(l, 3), round(h, 3)) for l, h in sx]} "
+                      f"output {[(round(l, 3), round(h, 3)) for l, h in sy]}")
+                worst = (length, at)
+    return min(longest), "largest column difference " + worst[1]
+
+
+# ---------------------------------------------------------------- shrinking
+
+def shrink(tools, args, job, jobtext, kind, rapid_before):
+    """Drops lines, halves first, then words, while it fails the same way."""
+    end = time.time() + SHRINK_SECONDS
+    newline = "\r\n" if "\r\n" in job["gcode"] else "\n"
+    header = job.get("_header", 3)
+
+    def fails(lines):
+        if time.time() > end:
+            return False
+        trial = dict(job, gcode=newline.join(lines) + newline)
+        r = check(tools, args, trial, jobtext, "shrink")
+        # not by making the input's own rapids cut, which voxels may not see
+        return kind in r.problems and getattr(r, "before_rapid", 0) <= rapid_before + 0.01
+
+    lines = job["gcode"].splitlines()
+    size = max(1, (len(lines) - header) // 2)
+    while time.time() < end:
+        i, smaller = header, False
+        while i < len(lines):
+            trial = lines[:i] + lines[i + size:]
+            if fails(trial):
+                lines, smaller = trial, True
+            else:
+                i += size
+        if size > 1:
+            size //= 2
+        elif not smaller:
+            break
+    for i in range(len(lines)):
+        words = lines[i].split()
+        j = 0
+        while j < len(words) and len(words) > 1:
+            trial = lines[:i] + [" ".join(words[:j] + words[j + 1:])] + lines[i + 1:]
+            if fails(trial):
+                lines, words = trial, trial[i].split()
+            else:
+                j += 1
+    return dict(job, gcode=newline.join(lines) + newline)
+
+
+# ---------------------------------------------------------------- one case
+
+def one_case(tools, args, seed, job, jobtext, notes, label):
+    started = time.time()
+    tools.cell = tools.checker.cell = CELL_TURN if re.search(r"(?i)A[-\d.]", job["gcode"]) else CELL_FLAT
+    result = check(tools, args, job, jobtext)
+    if not result.problems:
+        for n in notes:
+            result.seen["cases with " + n] += 1
+        return result.seen, None
+    # A film thinner than a voxel can lie between the voxel centers, where no
+    # margin finds it: apart, as below.
+    if getattr(result, "depth", 9) < job["voxel"] and set(result.problems) == {"stock differs"}:
+        notes = notes + ["difference thinner than a voxel"]
+    kind = sorted(result.problems, key=lambda k: k != "stock differs")[0]
+    fails = os.path.join(args.out, "fail")
+    os.makedirs(fails, exist_ok=True)
+    stem = os.path.join(fails, label)
+    with open(stem + ".full.job.json", "w") as f:
+        json.dump(clean(job), f, indent=1)
+    with open(stem + ".ref.job", "w") as f:
+        f.write(jobtext)
+    # What the resolution explains: a finer voxel, and a margin of two of them.
+    resolution = []
+    for what, change in (("finer voxel", {"voxel": job["voxel"] / 2}),
+                         ("wider margin", {"analysis": {"air_margin": max(2 * job["voxel"], 0.3),
+                                                        "workers": 2}})):
+        again = check(tools, args, dict(job, **change), jobtext, "again")
+        if kind not in again.problems:
+            resolution.append(what)
+    small = shrink(tools, args, job, jobtext, kind, getattr(result, "before_rapid", 0))
+    final = check(tools, args, small, jobtext, "final")
+    if kind not in final.problems:
+        small, final = job, result
+    with open(stem + ".job.json", "w") as f:
+        json.dump(clean(small), f, indent=1)
+    with open(stem + ".nc", "w", newline="") as f:
+        f.write(small["gcode"])
+    with open(stem + ".opt.nc", "w", newline="") as f:
+        f.write(final.output or "")
+    report = {"seed": seed, "label": label, "kind": kind, "notes": notes,
+              "passes with": resolution, "problems": final.problems,
+              "first problems": result.problems, "seconds": round(time.time() - started, 1)}
+    with open(stem + ".txt", "w") as f:
+        json.dump(report, f, indent=1)
+    return result.seen, report
+
+
+def worker(number, args, refsim, machine, todo, counter, deadline, queue):
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY, resource.getrlimit(resource.RLIMIT_AS)[1]))
+    os.environ["MALLOC_ARENA_MAX"] = "2"
+    tools = Tools(args.prefix, os.path.join(args.out, f"w{number}"), refsim)
+    tools.checker = e2e.Checker(tools, CELL_FLAT)
+    e2e.TOLERANCE = TOLERANCE
+    while True:
+        with counter.get_lock():
+            i = counter.value
+            counter.value += 1
+        if i >= len(todo) and i > len(todo) and time.time() >= deadline:
+            break
+        seed = None
+        try:
+            if i < len(todo):
+                label, job, jobtext = todo[i]
+                notes = []
+            else:
+                seed = args.seed + i - len(todo)
+                label = f"seed{seed}"
+                job, jobtext, notes = generate(seed, machine)
+            queue.put(one_case(tools, args, seed, job, jobtext, notes, label))
+        except Exception:
+            queue.put((Counter({"errors of this script": 1}),
+                       {"seed": seed, "kind": "script", "notes": [], "passes with": [],
+                        "problems": {"script": traceback.format_exc()[-1500:]}}))
+    queue.put(None)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("prefix")
+    ap.add_argument("out")
+    ap.add_argument("--camulator", required=True)
+    ap.add_argument("--seconds", type=float, required=True)
+    ap.add_argument("--seed", type=int, default=int(time.time()) % 1000000000)
+    ap.add_argument("--jobs")
+    args = ap.parse_args()
+    args.camulator, args.out = os.path.abspath(args.camulator), os.path.abspath(args.out)
+    os.makedirs(args.out, exist_ok=True)
+    refsim = run.Tools(args.prefix, args.out).refsim
+    with open(os.path.join(e2e.ROOT, "machines", "makera-z1-pro.json")) as f:
+        machine = json.load(f)
+    todo = []
+    if args.jobs:
+        for path in sorted(glob.glob(os.path.join(args.jobs, "*.json"))):
+            with open(path) as f:
+                job = json.load(f)
+            try:
+                label = os.path.basename(path)[:-5]
+                todo.append((label, job, job_text(refjob_of(job))))
+            except (e2e.Failure, KeyError, TypeError) as e:
+                print(f"left out {path}: {e}")
+    print(f"first seed {args.seed}", flush=True)
+    counter = multiprocessing.Value("l", 0)
+    queue = multiprocessing.Queue()
+    count = min(WORKERS, os.cpu_count() or 1)
+    deadline = time.time() + args.seconds
+    workers = [multiprocessing.Process(
+        target=worker, args=(n, args, refsim, machine, todo, counter, deadline, queue))
+        for n in range(count)]
+    for w in workers:
+        w.start()
+    totals, failures, cases, left = Counter(), [], 0, count
+    while left:
+        item = queue.get()
+        if item is None:
+            left -= 1
+            continue
+        seen, report = item
+        cases += 1
+        totals.update(seen)
+        if report:
+            failures.append(report)
+            print(f"FAIL {report.get('label', report['seed'])} [{report['kind']}] "
+                  f"{report['notes']} passes with {report['passes with']}\n  "
+                  + "\n  ".join(f"{k}: {v}" for k, v in report["problems"].items()), flush=True)
+    for w in workers:
+        w.join()
+    print(f"\n{cases} cases, {len(failures)} failures")
+    for key, value in sorted(totals.items()):
+        print(f"  {value:6} {key}")
+    def may_be_resolution(f):
+        return bool(f["notes"]) and f["kind"] in ("stock differs", "rapids cut more")
+
+    explained = [f for f in failures if may_be_resolution(f)]
+    by_kind = Counter((f["kind"], may_be_resolution(f)) for f in failures)
+    for (kind, resolution), n in sorted(by_kind.items()):
+        print(f"  {n:6} failures: {kind}{' (may be the resolution)' if resolution else ''}")
+    return 1 if len(failures) > len(explained) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

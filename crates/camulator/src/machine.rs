@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::files::{file_error, read_json, write_json};
-use crate::geom::{positive, zero_or_more, Axes, Error, Pose, Result};
+use crate::geom::{positive, sane, zero_or_more, Axes, Error, Pose, Result};
 use crate::stock::Stock;
 
 /// Where a controller's gcode differs from the usual.
@@ -15,6 +15,10 @@ use crate::stock::Stock;
 pub struct Dialect {
     /// The line that drops whole turns of A without moving it.
     pub drop_turns: Option<String>,
+    /// The line that drops whole turns of A, then turns A at G0 speed to zero
+    /// by what is left, sign kept.
+    #[serde(default)]
+    pub return_a: Option<String>,
     /// Longest line the controller reads, without the line ending.
     pub max_line_length: Option<usize>,
     /// F on a G0 line sets the speed of G0 only, and a line with only an F
@@ -76,7 +80,7 @@ impl Machine {
 
     pub fn validate(&self) -> Result<()> {
         if let Some(a) = &self.rotary {
-            if !a.center.iter().all(|c| c.is_finite()) {
+            if !a.center.iter().all(|&c| sane(c)) {
                 return Err(Error::new(format!("center of axis A is not a point: {:?}", a.center)));
             }
             a.feed_rule.validate()?;

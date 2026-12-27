@@ -1595,3 +1595,40 @@ fn drop_turns_takes_a_value_a_hair_off_a_whole_turn_as_that_turn() {
     let p = run_with_drop_turns("G92.4 A0 S0", "G0 A0.1\nG92 A0\nG0 A360\nG92.4 A0 S0\n");
     assert_eq!(state(&p).shift[3], 0.1);
 }
+
+/// Makera's "G92.4 A0 R0": whole turns are dropped, then A goes to 0 as a G0,
+/// by what is left, the sign kept.
+fn returning(text: &str) -> Program {
+    let dialect = Dialect { return_a: Some("G92.4 A0 R0".to_string()), ..Dialect::default() };
+    parse_with(text, ZERO, &dialect)
+}
+
+#[test]
+fn the_return_a_line_drops_whole_turns_and_goes_to_a_zero_by_the_rest() {
+    // (A before, where it is on the machine after, and so how far it turns)
+    for (before, end) in [(725.0, 720.0), (-10.0, 0.0), (-370.0, -360.0), (360.0, 360.0)] {
+        let p = returning(&format!("G0 X1 Y2 Z3 A{before}\ng92.4 r0 a0 (home A)\nG0 X2 A0\n"));
+        let m = &p.moves[1];
+        assert_eq!((m.motion, m.start[3], m.end[3]), (Motion::Rapid, before, end), "{before}");
+        assert_eq!((m.start[0], m.end), (1.0, [1.0, 2.0, 3.0, end]), "{before}");
+        let content = LineContent::Move { id: 1, has_other_commands: true };
+        assert_eq!(p.lines[1].content, content, "never edited or removed");
+        assert_eq!((state(&p).shift[3], p.moves[2].end[3]), (end, end), "{before}");
+    }
+}
+
+#[test]
+fn the_return_a_line_from_an_unknown_a_leaves_the_program_at_a_zero() {
+    let p = returning("G0 X1 A725\nG28\nG92.4 A0 R0\nG0 X2 Y0 Z0\nG1 A5 F10\n");
+    assert_eq!(p.lines[2].content, LineContent::Barrier);
+    let m = p.moves.last().unwrap();
+    assert_eq!((m.start[3], m.end[3], m.certain[3]), (0.0, 5.0, true));
+}
+
+#[test]
+fn a_return_a_setting_must_name_a_zero() {
+    for setting in ["G92.4 R0", "G92.4 A90 R0"] {
+        let dialect = Dialect { return_a: Some(setting.to_string()), ..Dialect::default() };
+        assert!(parse("G0 X1\n", ZERO, &dialect).is_err(), "{setting}");
+    }
+}

@@ -10,7 +10,7 @@ use crate::analysis::{Analysis, Settings};
 use crate::emit::emit;
 use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::Program;
-use crate::geom::{zero_or_more, Axes, Error, Result};
+use crate::geom::{sane, zero_or_more, Axes, Error, Result};
 use crate::machine::Machine;
 use crate::optimize::{plan, OptimizeSettings, Plan};
 use crate::segment::Segment;
@@ -113,18 +113,44 @@ impl Job {
         Ok(Optimized { gcode, plan, simulation, report })
     }
 
+    /// The analysis settings as used: the air margin is at least one voxel,
+    /// whatever the job states. Voxel centers stand for material up to most of
+    /// a voxel away, so less would call thin cuts air, which the check on the
+    /// same grid cannot see.
+    fn used_analysis(&self) -> Settings {
+        let air_margin = self.analysis.air_margin.max(self.voxel);
+        Settings { air_margin, ..self.analysis.clone() }
+    }
+
+    /// A stock thinner than 2 voxels has few or no voxel centers in it: all
+    /// would be air, and nothing verified.
+    fn check_voxel_fits(&self) -> Result<()> {
+        let bounds = self.stock.bounds();
+        let sides = (0..3).map(|i| bounds.max[i] - bounds.min[i]);
+        let thinnest = sides.fold(f64::INFINITY, f64::min);
+        // Rounding error must not refuse a voxel of exactly half.
+        if 2.0 * self.voxel > thinnest * (1.0 + 1e-9) {
+            return Err(Error::new(format!(
+                "the stock is only {thinnest} mm thick, less than 2 voxels; use a voxel size of at most {} mm",
+                thinnest / 2.0
+            )));
+        }
+        Ok(())
+    }
+
     /// Checks every setting that no later stage would, or only too late, also
     /// those of tools that no move uses.
     fn checked_tools(&self) -> Result<ToolMap> {
         self.stock.validate()?;
+        self.check_voxel_fits()?;
         self.machine.validate()?;
         for (number, tool) in &self.tools {
             tool.shape
                 .validate()
                 .map_err(|e| Error::new(format!("tool T{number}: {}", e.message)))?;
         }
-        if !self.start.iter().all(|v| v.is_finite()) {
-            return Err(Error::new(format!("start position must be numbers, not {:?}", self.start)));
+        if !self.start.iter().all(|&v| sane(v)) {
+            return Err(Error::new(format!("start position cannot be {:?}", self.start)));
         }
         zero_or_more("air margin", self.analysis.air_margin)?;
         Ok(self.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect())

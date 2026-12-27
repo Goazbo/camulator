@@ -145,11 +145,12 @@ pub struct Program {
 }
 
 pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
+    let failed = |name| move |message| Error::new(format!("{name} setting: {message}"));
     let drop_turns = dialect.drop_turns.as_deref().map(DropTurns::read);
-    let drop_turns = drop_turns
-        .transpose()
-        .map_err(|message| Error::new(format!("drop_turns setting: {message}")))?;
-    interpreter::run(text, start, drop_turns, dialect.rapid_has_own_feed)
+    let drop_turns = drop_turns.transpose().map_err(failed("drop_turns"))?;
+    let return_a = dialect.return_a.as_deref().map(DropTurns::read_return);
+    let return_a = return_a.transpose().map_err(failed("return_a"))?;
+    interpreter::run(text, start, drop_turns, return_a, dialect.rapid_has_own_feed)
 }
 
 impl Move {
@@ -231,6 +232,8 @@ impl Program {
 pub(crate) struct ALine {
     /// It is the machine's drop_turns line.
     pub(crate) drops_turns: bool,
+    /// It is the machine's return_a line.
+    pub(crate) returns: bool,
     /// G92 with A.
     pub(crate) renames: bool,
     /// G28, G30 or G53 that moves A.
@@ -245,9 +248,13 @@ pub(crate) struct ALine {
 /// with.
 pub(crate) fn a_line(text: &str, dialect: &Dialect) -> ALine {
     let code = without_bom(text);
-    let drop_turns = dialect.drop_turns.as_deref().and_then(|s| DropTurns::read(s).ok());
-    if drop_turns.is_some_and(|d| d.matches(code).is_some()) {
-        return ALine { drops_turns: true, ..ALine::default() };
+    let is = |setting: &Option<String>| {
+        let command = setting.as_deref().and_then(|s| DropTurns::read(s).ok());
+        command.is_some_and(|c| c.matches(code).is_some())
+    };
+    let (drops_turns, returns) = (is(&dialect.drop_turns), is(&dialect.return_a));
+    if drops_turns || returns {
+        return ALine { drops_turns, returns, ..ALine::default() };
     }
     // Only after the program's end can there be a line that it cannot read.
     let Ok(block) = Block::read(code) else {
@@ -257,6 +264,7 @@ pub(crate) fn a_line(text: &str, dialect: &Dialect) -> ALine {
     let bom = text.len() - code.len();
     ALine {
         drops_turns: false,
+        returns: false,
         renames: a && matches!(block.g92, Some(G92::Set)),
         // G53 without axis words moves nothing, G28 and G30 then move all.
         homes: block.home && (a || (!block.machine_coords && !block.has_axes())),
@@ -277,6 +285,12 @@ pub(crate) fn after_drop_turns(seen: f64) -> f64 {
     } else {
         seen
     }
+}
+
+/// What the return_a line leaves of an A that the program sees as `seen`, and
+/// turns back from to zero.
+pub(crate) fn after_return_a(seen: f64) -> f64 {
+    ((seen * 1e6).round() / 1e6) % 360.0
 }
 
 const MM_PER_INCH: f64 = 25.4;

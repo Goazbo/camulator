@@ -83,11 +83,21 @@ Data flow:
 
 Segment ids are given in program order, so comparing ids compares time.
 
+A program may have at most 10 million segments (a real one of a million lines
+needs a few million, and ten million take gigabytes). They are counted, and a
+program with more is refused, before any memory is taken. Segmenting can be
+cancelled.
+
+A stock thinner than 2 voxels in any direction is refused: it would have few or
+no voxel centers, so all would be air and nothing verified.
+
 Segment length is the larger of the tool tip's travel relative to the stock
 and the travel of a point at the stock's maximum radius. A move is split into
 equal sections, so there is no tiny leftover at its end. Without the second
 part, turning A with the tip on the centerline would have zero length. That
-point's travel counts only the rotation.
+point's travel counts only the rotation. No segment turns more than 30 degrees,
+A and arc together, however long segments may be: the 5 poses of 3.2 would be too
+far apart to describe its path.
 
 The machine's position before the program, and after M6, G28, G30 or G53, is not
 known. The start position the user sets only gives those moves a time, and G91
@@ -124,7 +134,10 @@ The grid covers the stock's bounding box, rounded up to whole voxels, starting
 at its minimum corner. A size that is a whole number of voxels apart from
 floating point error is not rounded up. Voxels whose center is outside the stock start as 0.
 
-A voxel is cut when its center is inside the cutter. Voxel size is the user's
+A voxel is cut when its center is inside the cutter. In a column along Z, the
+voxels that a piece of a path sweeps are one run only while the tool's tilt
+stays the same; where it changes, every voxel that is still open is tested by
+itself. Voxel size is the user's
 choice and has no limit in the code. The UI shows the estimated memory, and
 running out must give an error message, not a crash. Linux may grant memory it
 does not have, so the estimate is also compared with the available memory
@@ -137,6 +150,11 @@ and dropped before the next: a finer voxel costs time, not memory. A slab
 computes a voxel's center from its index in the whole grid, so it has exactly
 the centers of that. For viewing, a grid of at most 100 million voxels is kept, coarser
 than the simulation if need be. The results are those of one grid.
+
+A voxel is inside the cutter if its center is, or is at most 0.00001 mm outside.
+Programs and stocks are round numbers, so centers often lie exactly on a swept
+surface, and the rounding of a 6th decimal, as when a line is split, would
+decide. 0.01 micrometer is far below any real size.
 
 3.4 The cutter extends upward
 
@@ -161,13 +179,23 @@ of:
 A G0 is Cutting if it was the first to cut a voxel, otherwise Air. It has a
 volume but no load, and the margin does not apply to it.
 
-Only Air is ever removed. The margin protects finishing passes that remove
-less than one voxel. [ASSUMED] default: 1 voxel.
+Only Air is ever removed. The margin protects finishing passes. [ASSUMED]
+default: 1 voxel.
+
+A job never uses less than one voxel as margin, whatever it states. A voxel
+center stands for material up to half a voxel's diagonal (0.87 voxel) away, so
+a smaller margin would call cuts air, and the verification, on the same grid,
+could not see it.
+
+One voxel of margin finds material that has a voxel center. A layer thinner
+than a voxel may lie between the centers and have none: no margin sees it, and
+neither does the verification. This is the known limit of a voxel grid: the
+voxel must be at most half the thinnest pass. That holds in every direction: also
+a narrow strip that an earlier pass left at the side is such a layer.
 
 The cost: a pass that retraces an earlier cut next to a wall or floor is
-Contact, so it is kept. With margin 0 those passes are removed too, along with
-any finishing pass too fine for the voxel size to see. The UI shows how much
-time is in Contact so the user can judge.
+Contact, so it is kept. The UI shows how much time is in Contact so the user
+can judge.
 
 3.6 Load
 
@@ -220,7 +248,8 @@ are right for both: F is never written with G0. The time of a G0 is always that
 of the speed limits; an F that slows it down is not counted.
 
 The time of a segment is its share of the whole move's time, but not less than
-the axis limits allow for that segment.
+the axis limits allow for that segment. For an arc, which moves the axes unevenly,
+the limits count only segment by segment, not in the whole move's time.
 
 Conventions [ASSUMED]:
   - At rotary zero, stock frame position = program position + program zero.
@@ -280,6 +309,14 @@ Details [ASSUMED]:
     360 stays. The line is recognized by its words, whatever their case, order,
     spacing or number format; a comment or line number may be added. Without
     this setting, or in any other form, G92.4 is refused.
+  - The machine's return_a line, such as "G92.4 A0 R0", is recognized the same
+    way, and must name A0. As Makera's firmware does (Robot.cpp), it drops
+    whole turns of A and turns A at G0 speed to zero by what is left, the sign
+    kept: A as the program sees it becomes its remainder of / 360, and a G0 to
+    A0 follows. That G0 moves A in place: it can cut like any G0 and takes time,
+    and it is a move with another command, so it is never edited or removed.
+    Where A is unknown it is as with drop_turns, but the program knows A as 0
+    afterwards.
   - Also refused: G55-G59 (one zero only), G10, G95, G90.1, subprogram calls
     (M97 M98), variables and expressions (# and [ ]), and any unknown G code
     that has axis words. An unknown G code without axis words is a barrier with
@@ -440,9 +477,14 @@ nothing special of a controller, unlike renaming the position with G92.
     the machine. Their A words are then 0 turns apart, unless a G92 has given
     one name to two places that were some turns apart: then they differ by those
     turns, the other way round.
+  - The return_a line turns by what is left of A, sign kept. After skipped
+    turns what is left can have the other sign, and the machine would turn the
+    other way round, up to almost a whole turn. Then a new G0 line before it
+    turns A the input's way, after which the line finds only whole turns, and
+    the modes are restored. After it input and output are 0 turns apart.
   - No turns are skipped in a program with a G92.1 or G92.2, with a G92 with A
-    on a line before which A is not certain, or with a drop_turns line where A
-    is unknown after a G92 with A.
+    on a line before which A is not certain, or with a drop_turns or return_a
+    line where A is unknown after a G92 with A.
 
 The program can end with A some whole turns away from where the input ended. The
 part and the table are at the same angle.
@@ -465,9 +507,10 @@ nothing faster, and it changes no path, so the finished part is the same.
     limit, at most 10% of the speed is lost by it, and noise in the load does not
     give every segment its own F.
   - Neighboring segments of one move with the same speed become one edit. Its F is
-    what makes it take the sum of its segments' times divided by the speed, by
-    the feed distance of section 4. So a move that an axis limit already slows
-    gets an F that really slows it further. Where turning A comes closer to
+    the lowest that any of them needs alone: what makes its share of the new
+    line's feed distance (section 4) take its time divided by the speed. So a
+    move that an axis limit already slows gets an F that really slows it further,
+    also the parts of it that the limit slows most. Where turning A comes closer to
     the axis, that F can be above the one of the line and still be slower.
   - F is not lowered below the lowest feed. An edit that would not make its part
     slower is left out.
@@ -483,7 +526,8 @@ Settings that are not finite, or not more than zero, are errors.
 6.4 Writing it
 
   - Lines outside every edit are written exactly as they were, but for the A
-    words after skipped turns (6.2.1).
+    words after skipped turns (6.2.1). A file
+    without a last newline stays so, unless that would lose an empty line.
   - Inside an edit, move lines are replaced. Passive and mode-only lines stay,
     after the new lines. Comments that share a line with a replaced move are
     lost.
@@ -504,6 +548,12 @@ Settings that are not finite, or not more than zero, are errors.
     correction. A line that would be too long gets fewer, down to the machine's
     decimals. F has the machine's decimals. It is assumed that a controller
     accepts more decimals than it resolves. [ASSUMED]
+  - Where shortened lines have left an axis elsewhere than the program is (by
+    more than 6 decimals round off), the new lines end with lines that state
+    only those axes, with 6 decimals: else a kept full circle would not close,
+    and a kept arc would get another center. They have the G code of the last
+    new line, G1 after an arc, and go one axis a line if need be. If even that
+    does not fit, it is an error.
   - Only axes that change are written, without trailing zeros and never -0,
     and also every axis that a replaced line states in G90, even if unchanged:
     it may be the only line that brings the real machine there. In a relink, X,
@@ -554,6 +604,16 @@ Before saving, simulate the output and compare:
                       block); a missing pass leaves a patch (25). A missing
                       pass of a cutter under 3 voxels wide can still escape.
   - No new G0 move cuts material. Original G0 moves that cut are a warning.
+
+Each program's curved moves are cut to within 0.001 mm and their lines are split
+in other places, so a voxel center right at the surface of a sweep can fall on
+either side. Such a voxel is neither a deep difference nor a new G0 cut if a
+feed move of the other side comes within 0.002 mm of its center: for a deep
+difference, of the program that left it; for a G0, a feed move of the output
+before that G0, the voxel having been cut by a feed move in the original. No
+real difference hides behind this: a sample that close to the surface cannot
+tell the two apart, and whatever a G0 cuts deeper has voxels of its own. At most
+100 voxels are looked at this way, the rest count.
 
 Both programs are compared slab by slab (3.3). A slab carries 2 more layers on
 each side, which the neighborhood and the cluster look at but which are counted

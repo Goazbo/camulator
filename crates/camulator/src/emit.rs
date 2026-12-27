@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::gcode::{
-    a_line, after_drop_turns, ControllerState, Line, LineContent, Modes, Motion, Move, Plane,
-    Program,
+    a_line, after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane,
+    Program, AXIS_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
@@ -18,7 +18,9 @@ mod check;
 mod line;
 
 use check::check_plan;
-use line::{ending, fitted, number, plane_code, with_code, MotionLine};
+use line::{
+    ending, fitted, number, plane_code, with_code, MotionLine, COORDINATE_DECIMALS,
+};
 
 /// An empty plan returns the input byte for byte. Otherwise the program must be
 /// in mm. Coordinates are written with the G92 shift that applies at that line.
@@ -62,6 +64,10 @@ pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String>
 
 const NONE: [bool; 4] = [false; 4];
 
+/// A position off by no more than this on each axis is the same to the parser,
+/// whose limit is 1e-6 over two axes. 6 decimals always keep within it.
+const SAME_PLACE: f64 = 6e-7;
+
 /// The text with the number at `span`, an A word's, less whole turns. It keeps
 /// its number of decimals.
 fn with_turns(text: &str, span: Range<usize>, turns: i64) -> String {
@@ -97,6 +103,11 @@ struct Writer<'a> {
     turns: Turns,
     /// M2 or M30 has been kept while A words were rewritten.
     ended: bool,
+    /// Where new lines that lost decimals have left the machine, less where the
+    /// program is.
+    drift: Axes,
+    /// The last new move, with the turns taken off.
+    last: MotionLine,
 }
 
 /// The whole turns of A by which the output is behind the input, after relinks
@@ -128,6 +139,8 @@ impl<'a> Writer<'a> {
             stated_written: None,
             turns: Turns::default(),
             ended: false,
+            drift: [0.0; 4],
+            last: MotionLine::rapid([0.0; 4], [0.0; 4], NONE),
         }
     }
 
@@ -137,10 +150,11 @@ impl<'a> Writer<'a> {
             .lines
             .last()
             .is_some_and(|line| ending(&line.text).is_empty());
-        if input_ends_open && self.out.ends_with('\n') {
-            self.out.pop();
-            if self.out.ends_with('\r') {
-                self.out.pop();
+        if input_ends_open {
+            // But not from an empty line, which would be gone without it.
+            let last = self.out.len() - ending(&self.out).len();
+            if !self.out[..last].ends_with('\n') {
+                self.out.truncate(last);
             }
         }
         self.out
@@ -159,8 +173,12 @@ impl<'a> Writer<'a> {
         }
         if let Some(m) = m {
             let mode = line.state_after.motion;
-            // The line relies on a G2 or G3 that was not restored.
-            if let Some(code) = mode.filter(|_| !m.states_motion && self.modes.motion != mode) {
+            // The line relies on a G2 or G3 that was not restored. The return_a
+            // line is a move that relies on no motion code.
+            let relies = !m.states_motion && self.modes.motion != mode;
+            if let Some(code) =
+                mode.filter(|_| relies && !a_line(&text, &self.machine.dialect).returns)
+            {
                 let Some(restored) = with_code(&text, code, self.machine) else {
                     return self.too_long(line.id);
                 };
@@ -179,7 +197,9 @@ impl<'a> Writer<'a> {
         let text = line.text.as_str();
         let a = a_line(text, &self.machine.dialect);
         self.ended = a.ends;
-        if a.drops_turns {
+        if a.returns {
+            self.return_a(line)?;
+        } else if a.drops_turns {
             self.drop_turns(line.id);
         } else if a.renames {
             self.turns.program = 0;
@@ -199,6 +219,35 @@ impl<'a> Writer<'a> {
             return self.too_long(line.id);
         }
         Ok(Cow::Owned(turned))
+    }
+
+    /// The return_a line turns A by what is left of it, sign kept. With turns
+    /// skipped, what is left here can have the other sign, and the machine
+    /// would turn the other way round. Then a G0 goes the input's way first,
+    /// and the line finds nothing left to turn. Input and output are 0 turns
+    /// apart after it.
+    fn return_a(&mut self, line: &Line) -> Result<()> {
+        let skipped = std::mem::take(&mut self.turns);
+        let Some(before) = (line.id as usize).checked_sub(1) else {
+            return Ok(());
+        };
+        let before = &self.program.lines[before].state_after;
+        // Where A is unknown it has been homed, see Program::keeps_turns.
+        let Some(seen) = before.position[3].map(|a| a - before.shift[3]) else {
+            return Ok(());
+        };
+        let ours = seen - 360.0 * skipped.program as f64;
+        let way = after_return_a(seen);
+        if (after_return_a(ours) - way).abs() < 1.0 {
+            return Ok(());
+        }
+        self.set_source(line.id);
+        self.begin_wrap()?;
+        let to = number(ours - way, COORDINATE_DECIMALS);
+        self.push_words(&["G0".to_string(), format!("A{to}")])?;
+        self.modes.motion = Some(0);
+        self.end_wrap()?;
+        self.restore(before, false)
     }
 
     /// The drop_turns line leaves less of each A, so they are fewer turns apart.
@@ -245,6 +294,7 @@ impl<'a> Writer<'a> {
         if let Some(end) = done.filter(|c| c.t < 1.0) {
             self.piece(&program.moves[end.move_id as usize], end.t, 1.0)?;
         }
+        self.arrive()?;
         self.end_wrap()
     }
 
@@ -370,6 +420,7 @@ impl<'a> Writer<'a> {
         line.from[3] -= behind;
         line.to[3] -= behind;
         let (code, words) = line.words(self.machine, self.shift(), self.modes.plane);
+        self.follow_drift(&line, &words);
         if words.is_empty() {
             return Ok(false);
         }
@@ -383,6 +434,62 @@ impl<'a> Writer<'a> {
         self.modes.motion = Some(code);
         self.push_with_feed(words, feed)?;
         Ok(true)
+    }
+
+    /// An axis with a word is as far off as the word is rounded. One without
+    /// stays where it was, although the program may go a hair further.
+    fn follow_drift(&mut self, line: &MotionLine, words: &[String]) {
+        let shift = self.shift();
+        for (k, &letter) in AXIS_LETTERS.iter().enumerate() {
+            let written = words.iter().find_map(|w| w.strip_prefix(char::from(letter)));
+            // Our own numbers always read back.
+            self.drift[k] = match written.and_then(|text| text.parse::<f64>().ok()) {
+                Some(value) => value - (line.to[k] - shift[k]),
+                None => self.drift[k] + line.from[k] - line.to[k],
+            };
+        }
+        self.last = *line;
+    }
+
+    /// Lines kept after new ones start where the program is: a circle would not
+    /// close, or an arc would have another center. So what new lines lost by
+    /// getting fewer decimals is made up with lines of their own.
+    fn arrive(&mut self) -> Result<()> {
+        let off: Vec<usize> = (0..4).filter(|&k| self.drift[k].abs() > SAME_PLACE).collect();
+        if off.is_empty() {
+            return Ok(());
+        }
+        // No arc: for so short a way a straight line serves.
+        let code = u8::from(self.last.motion != Motion::Rapid);
+        let shift = self.shift();
+        let to = self.last.to;
+        let words: Vec<String> = off
+            .iter()
+            .map(|&k| {
+                let value = number(to[k] - shift[k], COORDINATE_DECIMALS);
+                format!("{}{value}", char::from(AXIS_LETTERS[k]))
+            })
+            .collect();
+        let with_code = |words: &[String]| {
+            let mut line = vec![format!("G{code}")];
+            line.extend_from_slice(words);
+            line
+        };
+        let together = with_code(&words);
+        let lines = if fitted(&together, self.machine).is_some() {
+            vec![together]
+        } else {
+            words.chunks(1).map(with_code).collect()
+        };
+        // Also after a kept line that went back to G91.
+        for line in lines {
+            self.begin_wrap()?;
+            let feed = self.feed_word(self.last.feed)?;
+            self.modes.motion = Some(code);
+            self.push_with_feed(line, feed)?;
+        }
+        self.drift = [0.0; 4];
+        Ok(())
     }
 
     /// The feed as written, if the controller does not have it already.

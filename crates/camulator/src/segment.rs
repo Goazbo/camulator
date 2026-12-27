@@ -31,23 +31,44 @@ pub struct Segment {
     pub minutes: f64,
 }
 
-/// Each move is split into equal sections no longer than `granularity`.
-pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f64) -> Result<Vec<Segment>> {
+/// The most segments of one program. A real program of a million lines needs a
+/// few million; ten million already take gigabytes of memory.
+pub const MAX_SEGMENTS: u32 = 10_000_000;
+
+/// How many segments are made between two looks at `cancelled`.
+const CANCEL_EVERY: u32 = 4096;
+
+/// The most degrees that A and an arc turn in one segment. Its path is a curve
+/// through 5 poses, which leaves the real one when they are far apart.
+const MAX_TURN: f64 = 30.0;
+
+/// Each move is split into equal sections no longer than `granularity`, and
+/// that turn no more than MAX_TURN.
+/// `cancelled` is asked now and then; an error once it says yes.
+pub fn split(
+    program: &Program,
+    machine: &Machine,
+    stock: &Stock,
+    granularity: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Segment>> {
     positive("segment length", granularity)?;
     if machine.rotary.is_none() {
         if let Some(line) = program.first_a_word() {
             return Err(Error::at(line, "the machine has no A axis"));
         }
     }
-    let splitter = Splitter { machine, stock, granularity, radius: stock.max_radius() };
+    let radius = stock.max_radius();
+    let splitter = Splitter { machine, stock, granularity, radius, cancelled };
 
     // Count first, so that too many are refused before any memory is taken.
     let mut counts = Vec::with_capacity(program.moves.len());
     let mut total: u64 = 0;
     for mv in &program.moves {
+        splitter.keep_on(mv.id % CANCEL_EVERY)?;
         let count = splitter.count(mv)?;
         total += u64::from(count);
-        if total >= u64::from(SegmentId::MAX) {
+        if total > u64::from(MAX_SEGMENTS) {
             return Err(too_many(mv));
         }
         counts.push(count);
@@ -58,7 +79,7 @@ pub fn split(program: &Program, machine: &Machine, stock: &Stock, granularity: f
     })?;
     for (mv, count) in program.moves.iter().zip(counts) {
         if count > 0 {
-            splitter.split_move(mv, count, &mut segments);
+            splitter.split_move(mv, count, &mut segments)?;
         }
     }
     Ok(segments)
@@ -101,6 +122,7 @@ struct Splitter<'a> {
     granularity: f64,
     /// Of the stock.
     radius: f64,
+    cancelled: &'a dyn Fn() -> bool,
 }
 
 impl Splitter<'_> {
@@ -114,14 +136,23 @@ impl Splitter<'_> {
         // made more until the longest one fits.
         let angle = turned(mv);
         let turn = angle + swept(mv);
+        // Measuring takes a step for every few degrees, so refuse first.
+        if turn / DEGREES_PER_PIECE > f64::from(MAX_SEGMENTS) {
+            return Err(too_many(mv));
+        }
         let surface = self.radius * angle.to_radians();
+        // Refused before the tip is measured.
+        self.sections(mv, surface)?;
         let tip = travel(self, mv, 0.0, 1.0, pieces(turn));
         let mut count = self.sections(mv, tip.max(surface))?;
         while count > 0 {
             let n = f64::from(count);
-            let longest = (0..count)
-                .map(|k| travel(self, mv, f64::from(k) / n, f64::from(k + 1) / n, pieces(turn / n)))
-                .fold(0.0, f64::max);
+            let mut longest: f64 = 0.0;
+            for k in 0..count {
+                self.keep_on(k % CANCEL_EVERY)?;
+                let [t0, t1] = [f64::from(k) / n, f64::from(k + 1) / n];
+                longest = longest.max(travel(self, mv, t0, t1, pieces(turn / n)));
+            }
             if longest <= self.granularity * (1.0 + 1e-9) {
                 break;
             }
@@ -135,8 +166,9 @@ impl Splitter<'_> {
             return Ok(0);
         }
         // Rounding error must not add a section.
-        let count = (length / self.granularity - 1e-9).ceil().max(1.0);
-        if count < f64::from(SegmentId::MAX) {
+        let turns = (turned(mv) + swept(mv)) / MAX_TURN;
+        let count = ((length / self.granularity).max(turns) - 1e-9).ceil().max(1.0);
+        if count <= f64::from(MAX_SEGMENTS) {
             Ok(count as u32)
         } else {
             Err(too_many(mv))
@@ -147,11 +179,19 @@ impl Splitter<'_> {
         self.machine.pose(self.stock, at)
     }
 
-    fn split_move(&self, mv: &Move, count: u32, segments: &mut Vec<Segment>) {
+    /// An error if cancelled. `step` 0 asks, any other does nothing.
+    fn keep_on(&self, step: u32) -> Result<()> {
+        if step == 0 && (self.cancelled)() {
+            return Err(Error::new("cancelled"));
+        }
+        Ok(())
+    }
+
+    fn split_move(&self, mv: &Move, count: u32, segments: &mut Vec<Segment>) -> Result<()> {
         if is_straight(mv) {
-            self.push(mv, count, self.straight(mv, count), segments);
+            self.push(mv, count, self.straight(mv, count), segments)
         } else {
-            self.push(mv, count, self.curved(mv, count), segments);
+            self.push(mv, count, self.curved(mv, count), segments)
         }
     }
 
@@ -185,7 +225,15 @@ impl Splitter<'_> {
         let n = f64::from(count);
         let angle = turned(mv);
         let arc = matches!(mv.motion, Motion::Arc { .. });
-        let share = self.machine.duration(&mv.start, &mv.end, mv.path_mm(), mv.feed) / n;
+        // An arc's axis limits are looked at section by section, as only there
+        // can an axis move unevenly.
+        let whole = match mv.feed {
+            Some(feed) if arc => {
+                self.machine.feed_distance(&mv.start, &mv.end, mv.path_mm()) / feed
+            }
+            _ => self.machine.duration(&mv.start, &mv.end, mv.path_mm(), mv.feed),
+        };
+        let share = whole / n;
         let surface = self.radius * angle.to_radians() / n;
         let pieces = pieces((angle + swept(mv)) / n);
         let mut from = self.pose(&mv.start);
@@ -213,8 +261,6 @@ impl Splitter<'_> {
                 travel(self, mv, t0, t1, pieces)
             };
             let mut minutes = share;
-            // Only an arc moves an axis unevenly, so only there can a section
-            // need longer than its share.
             if arc {
                 let mut moved = [0.0; 4];
                 for pair in axes.windows(2) {
@@ -237,7 +283,7 @@ impl Splitter<'_> {
         count: u32,
         sections: impl Iterator<Item = (Path, f64, f64)>,
         segments: &mut Vec<Segment>,
-    ) {
+    ) -> Result<()> {
         let n = f64::from(count);
         let known = comes_from_known_place(mv);
         for (k, (path, length, minutes)) in (0..count).zip(sections) {
@@ -262,7 +308,9 @@ impl Splitter<'_> {
                 length,
                 minutes,
             });
+            self.keep_on((k + 1) % CANCEL_EVERY)?;
         }
+        Ok(())
     }
 }
 
@@ -347,5 +395,8 @@ fn blend<const N: usize>(points: [Vec3; N], weights: [f64; N]) -> Vec3 {
 }
 
 fn too_many(mv: &Move) -> Error {
-    Error::at(mv.line, "too many segments; use a longer segment length")
+    let message = format!(
+        "too many segments, more than {MAX_SEGMENTS}; use a longer segment length or a shorter program"
+    );
+    Error::at(mv.line, message)
 }

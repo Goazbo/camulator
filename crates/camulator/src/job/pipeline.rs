@@ -60,7 +60,7 @@ impl Job {
         progress: &dyn Progress,
     ) -> Result<(Simulation, Comparison)> {
         let program = parse(gcode, self.start, &self.machine.dialect)?;
-        let segments = split(&program, &self.machine, &self.stock, self.granularity)?;
+        let segments = split(&program, &self.machine, &self.stock, self.granularity, &|| progress.cancelled())?;
         // Before a grid is allocated.
         check_tools(&segments, tools)?;
         let slabs = slabs(&self.stock, self.voxel, limits.slab_bytes)?;
@@ -79,6 +79,7 @@ impl Job {
             Ok::<_, Error>(grid)
         };
 
+        let settings = self.used_analysis();
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
         let mut view = None;
@@ -90,9 +91,9 @@ impl Job {
                 None => None,
             };
             let grid = simulate(loaded.clone(), &segments, stage())?;
-            tally.add(&grid, counted.clone(), &segments, tools, &self.analysis, &stage())?;
+            tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
             if let Some((original, beside)) = beside {
-                comparison.add(&beside, &grid, counted, original, &segments)?;
+                comparison.add(&beside, &grid, counted, original, &segments, tools)?;
             }
             // The first slab starts where the whole grid does.
             let view = match &mut view {

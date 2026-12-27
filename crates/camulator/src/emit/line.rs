@@ -7,7 +7,7 @@ use crate::machine::Machine;
 /// Decimals of new coordinates, unless the line gets too long. Enough to write
 /// what the input says, so that the lines kept after new ones start where they
 /// did, to within what the parser takes for the same place.
-const COORDINATE_DECIMALS: usize = 6;
+pub(super) const COORDINATE_DECIMALS: usize = 6;
 
 /// A new motion line.
 #[derive(Clone, Copy)]

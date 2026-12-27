@@ -3,8 +3,10 @@
 //! The tool only leans in the YZ plane, so in a slice of the grid with fixed X
 //! it has one angle. The path is turned into pieces during which every point
 //! moves linearly as seen from the tool. The cutter is convex, so with such a
-//! motion the best moment has a closed form, and the voxels one piece sweeps in
-//! a column along Z are a single run.
+//! motion the best moment of a point has a closed form. Where the tilt is the
+//! same at both ends of a piece, the voxels it sweeps in a column along Z are
+//! also a single run. Where the tilt changes, a point moves the farther the
+//! higher it is, and they need not be: each is then tested by itself.
 
 mod profile;
 
@@ -23,10 +25,22 @@ pub fn cut(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape) {
     }
     let sweep = Sweep::new(grid, cutter, 0.0);
     sweep.parts(&segment.path, |pieces, upright| {
+        // Pieces that are not upright come one at a time.
+        let tilting = !upright && !same_tilt(&pieces[0]);
         sweep.columns(pieces, |x, y, mut run| {
+            // Only what no earlier segment has cut is of interest.
+            let open = segment.id + 1;
+            if tilting {
+                grid.find(x, y, run, open, false, &mut |z| {
+                    if sweep.hit(pieces, x, y, z) {
+                        grid.cut(x, y, z, segment.id);
+                    }
+                    false
+                });
+                return false;
+            }
             if !upright {
                 // One run, so only the ends of what is left of it are sought.
-                let open = segment.id + 1;
                 let mut inside = |z| sweep.hit(pieces, x, y, z);
                 let first = grid.find(x, y, run.clone(), open, false, &mut inside);
                 let Some(first) = first else { return false };
@@ -63,7 +77,12 @@ pub fn touches(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape, margin
 }
 
 /// How far, in mm, a point may stray from linear motion within one piece.
-const CURVE_TOLERANCE: f64 = 0.001;
+pub(crate) const CURVE_TOLERANCE: f64 = 0.001;
+/// A voxel center counts as inside up to this far outside the cutter, in mm.
+/// Programs and stocks are round numbers, so centers often lie right on a swept
+/// surface, and the rounding of a 6th decimal must not decide. Far below any
+/// real size.
+const ON_SURFACE: f64 = 1e-5;
 /// Accuracy of the search for a point within the margin, in mm.
 const MARGIN_TOLERANCE: f64 = 1e-4;
 /// Below this a direction counts as +Z and a motion as none.
@@ -75,6 +94,10 @@ type Piece = [Pose; 2];
 
 fn upright(piece: &Piece) -> bool {
     piece.iter().all(|pose| pose.axis[1].abs() <= TINY && pose.axis[2] > 0.0)
+}
+
+fn same_tilt([from, to]: &Piece) -> bool {
+    (1..3).all(|i| (from.axis[i] - to.axis[i]).abs() <= TINY)
 }
 
 /// A point as seen from the tool: across it in X, across it in the YZ plane,
@@ -241,7 +264,7 @@ impl<'a> Sweep<'a> {
         let ends = piece.map(|pose| {
             let v = seen(&pose, [px, py, 0.0]);
             let [_, sin, cos] = pose.axis;
-            [(across - v[1], sin), (across + v[1], -sin), (v[2] + self.margin + TINY, cos)]
+            [(across - v[1], sin), (across + v[1], -sin), (v[2] + self.margin + ON_SURFACE, cos)]
         });
         let mut z = [f64::NEG_INFINITY, f64::INFINITY];
         for i in 0..3 {

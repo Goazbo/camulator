@@ -272,7 +272,7 @@ fn a_machine_file_survives_a_round_trip() {
     let dir = TempDir::new();
     let mut m = machine(Some(table()));
     m.rotary = Some(RotaryAxis { feed_rule: TURN_LENGTH, ..table() });
-    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), max_line_length: Some(63), rapid_has_own_feed: true };
+    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), return_a: Some("G92.4 A0 R0".to_string()), max_line_length: Some(63), rapid_has_own_feed: true };
     m.save(&dir.file("m.json")).unwrap();
     assert_eq!(Machine::load(&dir.file("m.json")).unwrap(), m);
 }

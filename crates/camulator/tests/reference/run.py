@@ -102,8 +102,9 @@ class Tools:
             f.write(f"5163\t{HOME_Z}\n5183\t{HOME_Z}\n")
         if os.path.exists(base + ".canon"):
             os.remove(base + ".canon")
-        p = subprocess.run([f"{lc}/bin/rs274", "-g", "-t", base + ".tbl", "-v", base + ".var",
-                            base + ".ngc", base + ".canon"],
+        # From inside the directory, as rs274 cuts long paths short.
+        p = subprocess.run([f"{lc}/bin/rs274", "-g", "-t", name + ".tbl", "-v", name + ".var",
+                            name + ".ngc", name + ".canon"], cwd=self.out,
                            env=env, capture_output=True, text=True, timeout=300)
         if p.returncode != 0:
             raise RuntimeError(f"rs274 exit {p.returncode} on {program}:\n{p.stdout}{p.stderr}")
