@@ -34,7 +34,8 @@ impl Default for Limits {
 /// is unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
     let limits = Limits::default();
-    let (Ok(grid_dims), Ok(cut_into)) = (dims(stock, voxel), slabs(stock, voxel, limits.slab_bytes)) else {
+    let cut = slabs(stock, voxel, limits.slab_bytes);
+    let (Ok(grid_dims), Ok(cut_into)) = (dims(stock, voxel), cut) else {
         return u64::MAX;
     };
     let [nx, ny, nz] = grid_dims;
