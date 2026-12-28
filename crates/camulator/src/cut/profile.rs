@@ -49,9 +49,14 @@ impl Profile {
                 flat_to(tip_diameter / 2.0, 1.0 / half_angle(angle).tan())
             }
             CutterShape::TaperedBall { angle, tip_radius, .. } => {
-                let (join, join_height) = tangent_point(angle, tip_radius);
+                let tangent = tangent_point(angle, tip_radius);
                 let cone = flat_to(0.0, 1.0 / half_angle(angle).tan());
-                Profile { sphere: tip_radius, join, join_height, ..cone }
+                Profile {
+                    sphere: tip_radius,
+                    join: tangent.radial,
+                    join_height: tangent.height,
+                    ..cone
+                }
             }
         }
     }
