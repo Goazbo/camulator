@@ -102,7 +102,7 @@ pub struct SlowDown {
     pub min_feed: f64,
 }
 
-/// A position inside the program: move and t in 0..1.
+/// A position inside the program: a move and a t of Move::at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cursor {
     pub move_id: MoveId,

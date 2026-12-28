@@ -20,7 +20,7 @@ pub struct Segment {
     pub id: SegmentId,
     pub move_id: MoveId,
     pub line: LineId,
-    /// The part of the move it covers, 0..1.
+    /// The part of the move it covers: two t of Move::at.
     pub t0: f64,
     pub t1: f64,
     pub path: Path,
@@ -86,8 +86,9 @@ pub fn split(
 }
 
 impl Path {
-    /// The fitted curve at t in 0..1. The direction is normalized. Panics if
-    /// the path is unknown.
+    /// The pose partway along the fitted curve: t is how far along it, not time,
+    /// from 0 at its start to 1 at its end. The direction is normalized. Panics
+    /// if the path is unknown.
     pub fn at(&self, t: f64) -> Pose {
         let (tip, axis) = match self {
             Path::Straight { start, end } => {

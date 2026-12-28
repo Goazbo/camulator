@@ -162,7 +162,9 @@ pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
 }
 
 impl Move {
-    /// Axis values at t in 0..1, along the line or arc.
+    /// Where the axes are partway through the move. t is how far along its path,
+    /// not time: 0 at the start, 0.5 halfway, 1 at the end. An arc is followed
+    /// along its circle; the other axes change evenly.
     pub fn at(&self, t: f64) -> Axes {
         let mut at: Axes = std::array::from_fn(|i| lerp(self.start[i], self.end[i], t));
         if let Motion::Arc {
