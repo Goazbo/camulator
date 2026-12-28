@@ -1,4 +1,9 @@
 <!doctype html>
+<!--
+  The one page. The scripts find its elements by id and fill the empty ones;
+  app.js is the start. data-tip is the explanation of a label (tips.js),
+  data-path the value of the job that an input holds (setup.js).
+-->
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,6 +12,7 @@
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 
+<!-- The runs, and what they say. -->
 <header>
   <h1>camulator</h1>
   <button id="simulate" disabled>Simulate</button>
@@ -23,11 +29,13 @@
 </div>
 
 <main>
+<!-- The job: setup.js. -->
 <section id="setup" aria-label="Setup">
   <fieldset id="lock">
     <section class="group">
       <h2>Program</h2>
-      <input id="file" type="file" accept=".nc,.gcode,.ngc,.tap,.txt,.cnc" aria-label="Gcode file (or drop it on the page)">
+      <input id="file" type="file" accept=".nc,.gcode,.ngc,.tap,.txt,.cnc"
+        aria-label="Gcode file (or drop it on the page)">
       <span class="note">or drop a file</span>
       <div id="jobButtons">
         <button id="saveJob" type="button">Save job</button>
@@ -40,20 +48,66 @@
 
     <section class="group">
       <h2>Stock</h2>
-      <div class="field"><label for="shape">Shape</label><select id="shape"><option value="Box">Box</option><option value="Cylinder">Cylinder along X</option></select></div>
+      <div class="field">
+        <label for="shape">Shape</label>
+        <select id="shape">
+          <option value="Box">Box</option>
+          <option value="Cylinder">Cylinder along X</option>
+        </select>
+      </div>
       <div id="Box">
-        <div class="field"><label for="boxX">Length X</label><input id="boxX" type="number" step="any" data-path="stock.shape.Box.x"><i>mm</i></div>
-        <div class="field"><label for="boxY">Width Y</label><input id="boxY" type="number" step="any" data-path="stock.shape.Box.y"><i>mm</i></div>
-        <div class="field"><label for="boxZ">Height Z</label><input id="boxZ" type="number" step="any" data-path="stock.shape.Box.z"><i>mm</i></div>
+        <div class="field">
+          <label for="boxX">Length X</label>
+          <input id="boxX" type="number" step="any" data-path="stock.shape.Box.x">
+          <i>mm</i>
+        </div>
+        <div class="field">
+          <label for="boxY">Width Y</label>
+          <input id="boxY" type="number" step="any" data-path="stock.shape.Box.y">
+          <i>mm</i>
+        </div>
+        <div class="field">
+          <label for="boxZ">Height Z</label>
+          <input id="boxZ" type="number" step="any" data-path="stock.shape.Box.z">
+          <i>mm</i>
+        </div>
       </div>
       <div id="Cylinder">
-        <div class="field"><label for="cylinderLength">Length X</label><input id="cylinderLength" type="number" step="any" data-path="stock.shape.Cylinder.length"><i>mm</i></div>
-        <div class="field"><label for="diameter">Diameter</label><input id="diameter" type="number" step="any" data-path="stock.shape.Cylinder.diameter"><i>mm</i></div>
+        <div class="field">
+          <label for="cylinderLength">Length X</label>
+          <input id="cylinderLength" type="number" step="any" data-path="stock.shape.Cylinder.length">
+          <i>mm</i>
+        </div>
+        <div class="field">
+          <label for="diameter">Diameter</label>
+          <input id="diameter" type="number" step="any" data-path="stock.shape.Cylinder.diameter">
+          <i>mm</i>
+        </div>
       </div>
-      <div class="field"><label for="zzero" data-tip="Where Z0 of the program is: on the top surface of the stock, or on its centerline, which is the rotary axis.">Z zero at</label><select id="zzero"><option value="Surface">Top surface</option><option value="Centerline">Centerline</option></select></div>
-      <div class="field"><label for="zeroX" data-tip="Where X0 of the program is, measured from the left end of the stock.">X zero</label><input id="zeroX" type="number" step="any" data-path="stock.xy_zero.0"><i>mm</i></div>
-      <div class="field"><label for="zeroY" data-tip="" data-tip-id="zeroHint">Y zero</label><input id="zeroY" type="number" step="any" data-path="stock.xy_zero.1"><i>mm</i></div>
-      <div class="field"><label for="voxel" data-tip="The stock is simulated as cubes of this size. Use half the depth of cut or less, or passes just above the material look like contact.">Voxel size</label><input id="voxel" type="number" step="any" data-path="voxel"><i>mm</i></div>
+      <div class="field">
+        <label for="zzero"
+          data-tip="Where Z0 of the program is: on the top surface of the stock, or on its centerline, which is the rotary axis.">Z zero at</label>
+        <select id="zzero">
+          <option value="Surface">Top surface</option>
+          <option value="Centerline">Centerline</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="zeroX" data-tip="Where X0 of the program is, measured from the left end of the stock.">X zero</label>
+        <input id="zeroX" type="number" step="any" data-path="stock.xy_zero.0">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="zeroY" data-tip="" data-tip-id="zeroHint">Y zero</label>
+        <input id="zeroY" type="number" step="any" data-path="stock.xy_zero.1">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="voxel"
+          data-tip="The stock is simulated as cubes of this size. Use half the depth of cut or less, or passes just above the material look like contact.">Voxel size</label>
+        <input id="voxel" type="number" step="any" data-path="voxel">
+        <i>mm</i>
+      </div>
       <p id="coarse" class="warn" hidden></p>
       <p id="memory" class="note"></p>
       <div id="ranges" hidden>
@@ -68,13 +122,30 @@
 
     <section class="group">
       <h2>Machine</h2>
-      <div class="field wide"><label for="machine" data-tip="" data-tip-id="notes">Profile</label><select id="machine"></select></div>
+      <div class="field wide">
+        <label for="machine" data-tip="" data-tip-id="notes">Profile</label>
+        <select id="machine"></select>
+      </div>
       <button id="editMachines" type="button">Edit machines…</button>
       <p id="machineMark" class="warn" hidden></p>
       <div id="rotary">
-        <div class="field"><label for="rotaryY" data-tip="The rotary axis: Y of its center, measured from the centerline of the stock.">Center Y</label><input id="rotaryY" type="number" step="any" data-path="machine.rotary.center.0"><i>mm</i></div>
-        <div class="field"><label for="rotaryZ" data-tip="The rotary axis: Z of its center, measured from the centerline of the stock.">Center Z</label><input id="rotaryZ" type="number" step="any" data-path="machine.rotary.center.1"><i>mm</i></div>
-        <div class="field"><label for="endless" data-tip="A may turn any number of times: no cable or hose winds up. Then whole turns through air can be skipped. If not, A stays within the range of the original program.">Endless A</label><input id="endless" type="checkbox"></div>
+        <div class="field">
+          <label for="rotaryY"
+            data-tip="The rotary axis: Y of its center, measured from the centerline of the stock.">Center Y</label>
+          <input id="rotaryY" type="number" step="any" data-path="machine.rotary.center.0">
+          <i>mm</i>
+        </div>
+        <div class="field">
+          <label for="rotaryZ"
+            data-tip="The rotary axis: Z of its center, measured from the centerline of the stock.">Center Z</label>
+          <input id="rotaryZ" type="number" step="any" data-path="machine.rotary.center.1">
+          <i>mm</i>
+        </div>
+        <div class="field">
+          <label for="endless"
+            data-tip="A may turn any number of times: no cable or hose winds up. Then whole turns through air can be skipped. If not, A stays within the range of the original program.">Endless A</label>
+          <input id="endless" type="checkbox">
+        </div>
       </div>
     </section>
 
@@ -87,28 +158,82 @@
 
     <section class="group">
       <h2>Optimize</h2>
-      <div class="field"><label for="minAirRun" data-tip="The shortest run through air that is removed.">Min. air run</label><input id="minAirRun" type="number" step="any" data-path="optimize.min_air_run"><i>mm</i></div>
-      <div class="field"><label for="leadIn" data-tip="Distance kept before the material is reached. At least 0.5 mm.">Lead-in</label><input id="leadIn" type="number" step="any" data-path="optimize.lead_in"><i>mm</i></div>
-      <div class="field"><label for="retract" data-tip="Z in program coordinates to which new moves go up, to travel over the stock. Empty: the height shown in grey, which is the highest Z of the original, or the lowest that is safe. Too low is refused.">Retract Z</label><input id="retract" type="number" step="any"><i>mm</i></div>
+      <div class="field">
+        <label for="minAirRun" data-tip="The shortest run through air that is removed.">Min. air run</label>
+        <input id="minAirRun" type="number" step="any" data-path="optimize.min_air_run">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="leadIn" data-tip="Distance kept before the material is reached. At least 0.5 mm.">Lead-in</label>
+        <input id="leadIn" type="number" step="any" data-path="optimize.lead_in">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="retract"
+          data-tip="Z in program coordinates to which new moves go up, to travel over the stock. Empty: the height shown in grey, which is the highest Z of the original, or the lowest that is safe. Too low is refused.">Retract Z</label>
+        <input id="retract" type="number" step="any">
+        <i>mm</i>
+      </div>
       <p id="retractNote" class="warn" hidden></p>
-      <div class="field"><label for="plungeGap" data-tip="Gap above the material down to which a plunge may be fast. At least 0.5 mm.">Plunge gap</label><input id="plungeGap" type="number" step="any" data-path="optimize.plunge_gap"><i>mm</i></div>
-      <div class="field"><label for="plungeFeed">Plunge feed</label><input id="plungeFeed" type="number" step="any" data-path="optimize.plunge_feed"><i>mm/min</i></div>
+      <div class="field">
+        <label for="plungeGap"
+          data-tip="Gap above the material down to which a plunge may be fast. At least 0.5 mm.">Plunge gap</label>
+        <input id="plungeGap" type="number" step="any" data-path="optimize.plunge_gap">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="plungeFeed">Plunge feed</label>
+        <input id="plungeFeed" type="number" step="any" data-path="optimize.plunge_feed">
+        <i>mm/min</i>
+      </div>
     </section>
 
     <section class="group">
       <h2>Advanced</h2>
-      <div class="field"><label for="granularity" data-tip="Moves are cut into pieces of this length. Load and links to the gcode are per piece.">Segment length</label><input id="granularity" type="number" step="any" data-path="granularity"><i>mm</i></div>
-      <div class="field"><label for="airMargin" data-tip="A tool closer to the material than this counts as contact, not air. At least one voxel.">Air margin</label><input id="airMargin" type="number" step="any" data-path="analysis.air_margin"><i>mm</i></div>
-      <div class="field"><label for="workers" data-tip="Number of threads of a run.">Workers</label><input id="workers" type="number" step="1" min="0" data-path="analysis.workers"></div>
-      <h3><span data-tip="Only matters for a program that starts with G91, or before it says where the tool goes." data-tip-for="startX startY startZ startAngle">Start position</span></h3>
-      <div class="field"><label for="startX">Start X</label><input id="startX" type="number" step="any" data-path="start.0"><i>mm</i></div>
-      <div class="field"><label for="startY">Start Y</label><input id="startY" type="number" step="any" data-path="start.1"><i>mm</i></div>
-      <div class="field"><label for="startZ">Start Z</label><input id="startZ" type="number" step="any" data-path="start.2"><i>mm</i></div>
-      <div class="field" id="startA"><label for="startAngle">Start A</label><input id="startAngle" type="number" step="any" data-path="start.3"><i>deg</i></div>
+      <div class="field">
+        <label for="granularity"
+          data-tip="Moves are cut into pieces of this length. Load and links to the gcode are per piece.">Segment length</label>
+        <input id="granularity" type="number" step="any" data-path="granularity">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="airMargin"
+          data-tip="A tool closer to the material than this counts as contact, not air. At least one voxel.">Air margin</label>
+        <input id="airMargin" type="number" step="any" data-path="analysis.air_margin">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="workers" data-tip="Number of threads of a run.">Workers</label>
+        <input id="workers" type="number" step="1" min="0" data-path="analysis.workers">
+      </div>
+      <h3><span
+        data-tip="Only matters for a program that starts with G91, or before it says where the tool goes."
+        data-tip-for="startX startY startZ startAngle">Start position</span></h3>
+      <div class="field">
+        <label for="startX">Start X</label>
+        <input id="startX" type="number" step="any" data-path="start.0">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="startY">Start Y</label>
+        <input id="startY" type="number" step="any" data-path="start.1">
+        <i>mm</i>
+      </div>
+      <div class="field">
+        <label for="startZ">Start Z</label>
+        <input id="startZ" type="number" step="any" data-path="start.2">
+        <i>mm</i>
+      </div>
+      <div class="field" id="startA">
+        <label for="startAngle">Start A</label>
+        <input id="startAngle" type="number" step="any" data-path="start.3">
+        <i>deg</i>
+      </div>
     </section>
   </fieldset>
 </section>
 
+<!-- The stock: view.js draws it, results.js runs the controls. -->
 <section id="center" aria-label="3D view">
   <div class="bar">
     <span id="which" class="segmented" role="group" aria-label="Which stock">
@@ -119,11 +244,15 @@
     <button id="fit">Fit view</button>
     <!-- Together, so that no row holds only the percentiles, which may not show. -->
     <span id="toolPaths">
-      <label class="check" data-tip="Draws every move that cuts, as a line of the tool tip. With a number, only the heaviest: 99 shows the heaviest 1% of each tool's cutting time."><input id="paths" type="checkbox"> Tool paths</label>
-      <span id="percentiles" class="segmented off" role="group" aria-label="Load percentile from which tool paths are shown"></span>
+      <label class="check"
+        data-tip="Draws every move that cuts, as a line of the tool tip. With a number, only the heaviest: 99 shows the heaviest 1% of each tool's cutting time."><input id="paths"
+        type="checkbox"> Tool paths</label>
+      <span id="percentiles" class="segmented off" role="group"
+        aria-label="Load percentile from which tool paths are shown"></span>
     </span>
   </div>
-  <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p id="viewNote">Simulate to see the stock.</p>
+  <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p
+    id="viewNote">Simulate to see the stock.</p>
     <div id="legend" hidden>
       <div id="loadScale">
         <b>Load when it was cut</b>
@@ -136,12 +265,14 @@
     </div>
   </div>
   <div class="bar">
-    <input id="slider" type="range" min="1" max="1" value="1" aria-label="Segment: stock before this move" disabled>
+    <input id="slider" type="range" min="1" max="1" value="1" aria-label="Segment: stock before this move"
+      disabled>
     <span id="sliderText"></span>
   </div>
   <p id="pickInfo" class="note"></p>
 </section>
 
+<!-- The program (gcode.js) and the results (results.js, slow.js). -->
 <section id="side" aria-label="Gcode and results">
   <div id="gcode" role="listbox" tabindex="0" aria-label="Gcode lines"><div></div></div>
   <div id="results">
@@ -150,9 +281,12 @@
       <div id="serious" role="status"></div>
     </div>
     <div id="tabs" role="tablist" aria-label="Results">
-      <button type="button" role="tab" id="tab-simulation" aria-controls="panel-simulation" aria-selected="true">Simulation<b aria-hidden="true"></b></button>
-      <button type="button" role="tab" id="tab-load" aria-controls="panel-load" aria-selected="false" tabindex="-1">Load<b aria-hidden="true"></b></button>
-      <button type="button" role="tab" id="tab-optimization" aria-controls="panel-optimization" aria-selected="false" tabindex="-1">Optimization<b aria-hidden="true"></b></button>
+      <button type="button" role="tab" id="tab-simulation" aria-controls="panel-simulation"
+        aria-selected="true">Simulation<b aria-hidden="true"></b></button>
+      <button type="button" role="tab" id="tab-load" aria-controls="panel-load" aria-selected="false"
+        tabindex="-1">Load<b aria-hidden="true"></b></button>
+      <button type="button" role="tab" id="tab-optimization" aria-controls="panel-optimization"
+        aria-selected="false" tabindex="-1">Optimization<b aria-hidden="true"></b></button>
     </div>
     <div role="tabpanel" id="panel-simulation" aria-labelledby="tab-simulation" tabindex="0">
       <div id="summary"></div>
@@ -165,11 +299,14 @@
         <p id="toolName" class="note"></p>
         <div id="plot"><div id="histogram"></div><i id="limitLine" hidden></i></div>
         <fieldset id="slow">
-          <input id="slowRange" type="range" min="0" aria-label="Load limit on the histogram (mm³/min)" hidden>
+          <input id="slowRange" type="range" min="0" aria-label="Load limit on the histogram (mm³/min)"
+            hidden>
           <div class="axis"><span>0</span><span id="highest"></span></div>
           <label class="check"><input id="slowOn" type="checkbox"> Slow down cuts with a load above</label>
-          <label class="setting">Load limit (mm³/min) <input id="slowLimit" type="number" step="any" disabled></label>
-          <label class="setting">Lowest feed (mm/min) <input id="slowFeed" type="number" step="any" disabled></label>
+          <label class="setting">Load limit (mm³/min) <input
+            id="slowLimit" type="number" step="any" disabled></label>
+          <label class="setting">Lowest feed (mm/min) <input
+            id="slowFeed" type="number" step="any" disabled></label>
           <p id="slowExpect" class="note" hidden></p>
         </fieldset>
         <div id="histLines"></div>
@@ -184,6 +321,7 @@
 </section>
 </main>
 
+<!-- tools.js -->
 <dialog id="library" aria-labelledby="libraryTitle">
   <h2 id="libraryTitle">Tool library</h2>
   <div class="columns">
@@ -199,7 +337,8 @@
         <option value="Flat">Flat</option><option value="Ball">Ball nose</option>
         <option value="V">V</option><option value="TaperedBall">Tapered ball nose</option>
       </select></label>
-      <label data-for="V TaperedBall">Included angle (degrees) <input type="number" step="any" name="angle"></label>
+      <label data-for="V TaperedBall">Included angle (degrees) <input type="number" step="any"
+        name="angle"></label>
       <label data-for="V">Tip diameter (mm) <input type="number" step="any" name="tip_diameter"></label>
       <label data-for="TaperedBall">Tip radius (mm) <input type="number" step="any" name="tip_radius"></label>
       <label>Diameter (mm) <input type="number" step="any" name="diameter"></label>
