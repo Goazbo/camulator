@@ -264,7 +264,9 @@ fn stock(
                 (0..6).all(|i| {
                     let mut q = p;
                     q[i / 2] += if i % 2 == 0 { r } else { -r };
-                    job.stock.contains(q) && truth(job, input, q, tol) == was && truth(job, output, q, tol) == is
+                    job.stock.contains(q)
+                        && truth(job, input, q, tol) == was
+                        && truth(job, output, q, tol) == is
                 })
             };
             match thick {
@@ -347,16 +349,27 @@ enum Speed {
     New { known: bool, fastest: f64 },
 }
 
-fn part(job: &Job, step: &Step, a: f64, b: f64, rapid: bool, slow: bool) -> Wanted {
+/// What the plan does to a part of a step.
+#[derive(Clone, Copy, PartialEq)]
+enum Change {
+    Kept,
+    Rapid,
+    /// At a lower feed, so it may take longer.
+    Slowed,
+}
+
+/// The move that the output should have for the part from t = a to b of a step.
+fn part(job: &Job, step: &Step, a: f64, b: f64, change: Change) -> Wanted {
     let (from, to) = (step.at(a), step.at(b));
+    let rapid = change == Change::Rapid || step.rapid;
     Wanted {
         line: step.line,
-        rapid: rapid || step.rapid,
+        rapid,
         from,
         delta: std::array::from_fn(|k| to[k] - from[k]),
         arc: step.arc.map(|arc| (arc.center, arc.sweep * (b - a), arc.radii[0])),
         // Not a share of the whole: along an arc the axis limits bite unevenly.
-        minutes: (!rapid && !step.rapid).then(|| (step.minutes(&job.machine, a, b), slow)),
+        minutes: (!rapid).then(|| (step.minutes(&job.machine, a, b), change == Change::Slowed)),
         inverse: step.inverse,
         wobble: step.wobble(&job.machine),
         plunge: None,
@@ -373,9 +386,18 @@ fn paths(
     input: &[LineRead],
     output: &[LineRead],
 ) -> Result<(), String> {
-    let tol = tolerance(job);
+    let wanted = wanted_moves(job, before, done, input)?;
+    same_moves(job, &wanted, output)
+}
+
+/// The moves of the input with the planned edits applied to them.
+fn wanted_moves(
+    job: &Job,
+    before: &Simulation,
+    done: &Optimized,
+    input: &[LineRead],
+) -> Result<Vec<Wanted>, String> {
     let line_of = |id: u32| before.program.moves[id as usize].line as usize;
-    // What becomes of the input: the pieces of every step, and the relinks.
     let mut wanted = Vec::new();
     let mut edits = done.plan.edits.iter().peekable();
     // Where a relink that is under way started, and whether G0 had a speed.
@@ -385,6 +407,7 @@ fn paths(
     let recommended = heights(&before.program, &job.machine, &job.stock).recommended;
     let clear = job.optimize.retract_z.unwrap_or(recommended);
     for step in input.iter().filter_map(|line| line.step) {
+        // The step is done up to t. Take the edits that reach into it.
         let mut t = 0.0;
         while let Some(edit) = edits.peek() {
             let (first, last) = (line_of(edit.from.move_id), line_of(edit.to.move_id));
@@ -396,11 +419,11 @@ fn paths(
             let a = if starts { edit.from.t } else { 0.0 };
             let b = if ends { edit.to.t } else { 1.0 };
             if starts && a > t {
-                wanted.push(part(job, &step, t, a, false, false));
+                wanted.push(part(job, &step, t, a, Change::Kept));
             }
             match edit.replacement {
                 Replacement::Rapid => {
-                    let new = part(job, &step, a, b, true, false);
+                    let new = part(job, &step, a, b, Change::Rapid);
                     let changed = new.delta.iter().filter(|d| d.abs() > 1e-9).count();
                     if !job.machine.rapid_is_straight && changed > 1 {
                         return Err(format!("crooked G0: input line {}", step.line + 1));
@@ -408,7 +431,9 @@ fn paths(
                     let speed = Speed::New { known: known(&step), fastest };
                     wanted.push(Wanted { new: true, speed, ..new });
                 }
-                Replacement::Slow { .. } => wanted.push(part(job, &step, a, b, false, true)),
+                Replacement::Slow { .. } => {
+                    wanted.push(part(job, &step, a, b, Change::Slowed));
+                }
                 Replacement::Relink { clear_z, plunge_from_z, plunge_feed, turns } => {
                     if starts {
                         relinking = Some((step.at(a), known(&step)));
@@ -417,36 +442,17 @@ fn paths(
                         let (start, known) = relinking.take().unwrap_or((step.from, false));
                         let mut end = step.at(b);
                         end[3] -= 360.0 * f64::from(turns);
+                        let heights = Relink { clear_z, plunge_from_z, plunge_feed };
+                        // It travels above where it starts and ends.
                         let safe = clear.max(start[2]).max(step.at(b)[2]);
-                        let gap_ok = plunge_from_z >= end[2] - tol
-                            && plunge_from_z <= end[2] + job.optimize.plunge_gap + tol;
-                        if (clear_z - safe).abs() > tol || !gap_ok || plunge_feed != job.optimize.plunge_feed
-                        {
+                        if !heights.are_right(job, safe, end[2]) {
                             return Err(format!(
                                 "bad relink heights: ends at input line {}, {edit:?}, needs {safe}",
                                 step.line + 1
                             ));
                         }
-                        let up = [start[0], start[1], clear_z, start[3]];
-                        let over = [end[0], end[1], clear_z, end[3]];
-                        let down = [end[0], end[1], plunge_from_z, end[3]];
-                        for (i, pair) in [start, up, over, down, end].windows(2).enumerate() {
-                            let delta: [f64; 4] = std::array::from_fn(|k| pair[1][k] - pair[0][k]);
-                            let rapid = i < 3;
-                            wanted.push(Wanted {
-                                line: step.line,
-                                rapid,
-                                from: pair[0],
-                                delta,
-                                arc: None,
-                                minutes: None,
-                                inverse: false,
-                                wobble: 0.0,
-                                plunge: (!rapid).then_some(plunge_feed),
-                                new: true,
-                                speed: Speed::New { known, fastest },
-                            });
-                        }
+                        let speed = Speed::New { known, fastest };
+                        wanted.extend(heights.moves(step.line, start, end, speed));
                     }
                 }
             }
@@ -458,14 +464,66 @@ fn paths(
             }
             edits.next();
         }
+
+        // What no edit took of the step stays.
         let inside = edits.peek().is_some_and(|e| {
             line_of(e.from.move_id) <= step.line && line_of(e.to.move_id) > step.line
         });
         if !inside && t < 1.0 {
-            wanted.push(part(job, &step, t, 1.0, false, false));
+            wanted.push(part(job, &step, t, 1.0, Change::Kept));
         }
     }
+    Ok(wanted)
+}
 
+/// The heights and the feed of a planned relink: up, over, down and plunge.
+struct Relink {
+    clear_z: f64,
+    plunge_from_z: f64,
+    plunge_feed: f64,
+}
+
+impl Relink {
+    fn are_right(&self, job: &Job, safe: f64, end_z: f64) -> bool {
+        let tol = tolerance(job);
+        let gap_ok = self.plunge_from_z >= end_z - tol
+            && self.plunge_from_z <= end_z + job.optimize.plunge_gap + tol;
+        (self.clear_z - safe).abs() <= tol
+            && gap_ok
+            && self.plunge_feed == job.optimize.plunge_feed
+    }
+
+    /// Its five moves: up, over, down by G0 and the plunge to the end.
+    fn moves(&self, line: usize, start: [f64; 4], end: [f64; 4], speed: Speed) -> Vec<Wanted> {
+        let up = [start[0], start[1], self.clear_z, start[3]];
+        let over = [end[0], end[1], self.clear_z, end[3]];
+        let down = [end[0], end[1], self.plunge_from_z, end[3]];
+        let places = [start, up, over, down, end];
+        let pairs = places.windows(2).enumerate();
+        pairs
+            .map(|(i, pair)| {
+                let rapid = i < 3;
+                Wanted {
+                    line,
+                    rapid,
+                    from: pair[0],
+                    delta: std::array::from_fn(|k| pair[1][k] - pair[0][k]),
+                    arc: None,
+                    minutes: None,
+                    inverse: false,
+                    wobble: 0.0,
+                    plunge: (!rapid).then_some(self.plunge_feed),
+                    new: true,
+                    speed,
+                }
+            })
+            .collect()
+    }
+}
+
+/// The output's moves are the wanted ones, in order.
+fn same_moves(job: &Job, wanted: &[Wanted], output: &[LineRead]) -> Result<(), String> {
+    let tol = tolerance(job);
     // Moves of no length may be left out on either side.
     let small = |d: &[f64; 4], arc: Option<f64>| {
         d.iter().all(|d| d.abs() <= 4.0 * tol) && arc.map_or(true, |s| s.abs() < 3.0)
@@ -511,6 +569,7 @@ fn paths(
     Ok(())
 }
 
+/// What is wrong with step `s` of the output where `w` is wanted, if anything.
 fn compare(job: &Job, w: &Wanted, s: &Step, tol: f64) -> Option<String> {
     if w.rapid != s.rapid {
         return Some("G0 and feed mixed up".into());
@@ -612,9 +671,17 @@ fn without_g1(line: &str) -> String {
     }
 }
 
-/// The other lines are all there in order, the machine is where it was when one
-/// that must stay runs, and no new line is too long.
+/// What must hold for the text, besides the moves.
 fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), String> {
+    other_lines_stay(input, output)?;
+    a_is_left_alike(job, input, output)?;
+    same_modes_at_the_end(job, input, output)?;
+    new_lines_fit(job, input, output)
+}
+
+/// The lines that are not plain moves are all there in order, and the machine is
+/// where it was when one that must stay runs.
+fn other_lines_stay(input: &[LineRead], output: &[LineRead]) -> Result<(), String> {
     let mut next = 0;
     // A bare G1 cannot be restored in G93, so a later line may get it.
     let inverse = input.iter().any(|line| line.after.inverse);
@@ -654,8 +721,12 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
             }
         }
     }
-    // A, as the program names it, is the very same where it is lost and at the
-    // end: skipped turns are not left for what follows.
+    Ok(())
+}
+
+/// A, as the program names it, is the very same where it is lost and at the
+/// end: skipped turns are not left for what follows.
+fn a_is_left_alike(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), String> {
     let lost = |lines: &[LineRead]| -> Vec<Option<f64>> {
         let last = lines.len().saturating_sub(1);
         let loses = |line: &LineRead| {
@@ -685,7 +756,17 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
     if a.len() != b.len() || !a.iter().zip(&b).all(same) {
         return Err(format!("turns are left: A where lost and at the end {a:?} became {b:?}"));
     }
-    // What the controller remembers at the end.
+    Ok(())
+}
+
+/// What the controller remembers at the end.
+fn same_modes_at_the_end(
+    job: &Job,
+    input: &[LineRead],
+    output: &[LineRead],
+) -> Result<(), String> {
+    // A bare G1 cannot be restored in G93.
+    let inverse = input.iter().any(|line| line.after.inverse);
     if let (Some(a), Some(b)) = (input.last(), output.last()) {
         let (a, b) = (a.after, b.after);
         let step = 10f64.powi(-i32::from(job.machine.decimals));
@@ -698,6 +779,11 @@ fn lines(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), Strin
             return Err(format!("modes at the end: input {a:?}, output {b:?}"));
         }
     }
+    Ok(())
+}
+
+/// No new line is longer than the controller reads.
+fn new_lines_fit(job: &Job, input: &[LineRead], output: &[LineRead]) -> Result<(), String> {
     let length = |text: &str| text.trim_end_matches(['\r', '\n']).len();
     if let Some(limit) = job.machine.dialect.max_line_length {
         for line in output {
@@ -728,6 +814,8 @@ fn bounds(
     let retract = done.retract_z;
     let endless = job.machine.rotary.endless;
     let steps: Vec<Step> = input.iter().filter_map(|l| l.step).collect();
+
+    // The lowest and highest of each axis that the input goes to.
     let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 4];
     let samples = |step: &Step| {
         let count = if step.arc.is_some() { 64 } else { 4 };
@@ -746,6 +834,9 @@ fn bounds(
         }
     }
     range[2][1] = range[2][1].max(retract);
+
+    // Every place of the output is in those, and below the retract height at or
+    // above a place of the input.
     for step in output.iter().filter_map(|l| l.step).filter(|s| s.known_way) {
         for at in samples(&step) {
             // Arcs are sampled, and may reach a hair farther than the samples.
@@ -883,6 +974,8 @@ fn load(
             return Err(format!("slowed a tool without a limit: {edit:?}"));
         }
     }
+
+    // Every segment that cut with too high a load.
     let input = read(&job.gcode, job)?;
     for (segment, result) in before.segments.iter().zip(&before.analysis.results) {
         let Some(&max_load) = slow.max_load.get(&segment.tool) else { continue };
@@ -895,36 +988,7 @@ fn load(
             events.add("loads over the limit on lines that stay".into());
             continue;
         }
-        // The share of the segment's time that it has after.
-        let (mut factor, mut lowest) = (0.0, false);
-        let mut covered = 0.0;
-        for edit in &done.plan.edits {
-            let Replacement::Slow { feed } = edit.replacement else { continue };
-            let inside = (segment.t1.min(edit.to.t) - segment.t0.max(edit.from.t)).max(0.0);
-            if edit.from.move_id != segment.move_id || inside <= 0.0 {
-                continue;
-            }
-            // The new line by itself, with its own F, against the same part of
-            // the old one.
-            let (a, b) = (edit.from.t, edit.to.t);
-            // As emit writes it: a speed, or one over the minutes.
-            let (speed, written) = match feed {
-                Feed::Speed(speed) | Feed::Rapid(speed) => (speed, speed),
-                Feed::Minutes(minutes) => {
-                    let path = step.path() * (b - a);
-                    let distance = job.machine.feed_distance(&step.at(a), &step.at(b), path);
-                    (distance / minutes, 1.0 / minutes)
-                }
-            };
-            let line = step.piece(a, b, written);
-            let [from, to] = [segment.t0.max(a), segment.t1.min(b)];
-            let takes = line.minutes(&job.machine, (from - a) / (b - a), (to - a) / (b - a));
-            factor += inside * takes / step.minutes(&job.machine, from, to);
-            covered += inside;
-            lowest |= speed <= slow.min_feed * 1.001;
-        }
-        factor += segment.t1 - segment.t0 - covered;
-        factor /= segment.t1 - segment.t0;
+        let (factor, lowest) = slowed_time(job, done, segment, &step);
         // The new time as worked out here, finer than the product's segments:
         // where an axis limits part of an arc, the two differ a little.
         let after = result.load * segment.minutes
@@ -961,6 +1025,8 @@ fn load(
             }
         }
     }
+
+    // Splitting lines anew must not make the highest load much higher.
     let now = highest_loads(&done.simulation.analysis, &done.simulation.segments);
     let was = highest_loads(&before.analysis, &before.segments);
     let grew = |(tool, &limit): (&u32, &f64)| {
@@ -973,6 +1039,43 @@ fn load(
     Ok(())
 }
 
+/// How long the segment takes with the planned feeds, as a share of its time
+/// before, and whether one of them is at the lowest feed.
+fn slowed_time(job: &Job, done: &Optimized, segment: &Segment, step: &Step) -> (f64, bool) {
+    let Some(slow) = &job.optimize.slow_down else { return (1.0, false) };
+    let (mut factor, mut lowest) = (0.0, false);
+    let mut covered = 0.0;
+    for edit in &done.plan.edits {
+        let Replacement::Slow { feed } = edit.replacement else { continue };
+        let inside = (segment.t1.min(edit.to.t) - segment.t0.max(edit.from.t)).max(0.0);
+        if edit.from.move_id != segment.move_id || inside <= 0.0 {
+            continue;
+        }
+        // The new line by itself, with its own F, against the same part of the
+        // old one.
+        let (a, b) = (edit.from.t, edit.to.t);
+        // As emit writes it: a speed, or one over the minutes.
+        let (speed, written) = match feed {
+            Feed::Speed(speed) | Feed::Rapid(speed) => (speed, speed),
+            Feed::Minutes(minutes) => {
+                let path = step.path() * (b - a);
+                let distance = job.machine.feed_distance(&step.at(a), &step.at(b), path);
+                (distance / minutes, 1.0 / minutes)
+            }
+        };
+        let line = step.piece(a, b, written);
+        let [from, to] = [segment.t0.max(a), segment.t1.min(b)];
+        let takes = line.minutes(&job.machine, (from - a) / (b - a), (to - a) / (b - a));
+        factor += inside * takes / step.minutes(&job.machine, from, to);
+        covered += inside;
+        lowest |= speed <= slow.min_feed * 1.001;
+    }
+    factor += segment.t1 - segment.t0 - covered;
+    factor /= segment.t1 - segment.t0;
+    (factor, lowest)
+}
+
+/// The same job run with other worker counts and slab sizes gives the same.
 fn same_when_split(
     job: &Job,
     workers: usize,
@@ -983,6 +1086,7 @@ fn same_when_split(
     let mut other = job.clone();
     other.analysis.workers = workers;
     let limits = Limits { slab_bytes, view_voxels: 100_000_000 };
+
     let a = other.simulate_within(&limits, &Quiet).map_err(|e| format!("split run: {e}"))?;
     let b = other.optimize_within(&limits, &a, &Quiet).map_err(|e| format!("split run: {e}"))?;
     let same = |x: &VoxelGrid, y: &VoxelGrid| {
@@ -995,8 +1099,8 @@ fn same_when_split(
     if a.analysis != before.analysis || !same(&a.grid, &before.grid) {
         return Err(format!("split run: {workers} workers, slabs of {slab_bytes}: other simulation"));
     }
-    if b.gcode != done.gcode || b.report != done.report || !same(&b.simulation.grid, &done.simulation.grid)
-    {
+    let same_grid = same(&b.simulation.grid, &done.simulation.grid);
+    if b.gcode != done.gcode || b.report != done.report || !same_grid {
         return Err(format!("split run: {workers} workers, slabs of {slab_bytes}: other result"));
     }
     Ok(())

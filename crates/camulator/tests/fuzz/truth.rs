@@ -105,6 +105,8 @@ impl Query<'_> {
     }
 }
 
+/// Is the point, in the stock frame, left or removed after the program, judged by
+/// the exact shapes? Edge where it is within `tol` of a surface.
 pub fn truth(job: &Job, lines: &[LineRead], p: [f64; 3], tol: f64) -> Truth {
     let query = Query { job, p, tol };
     let mut found = Truth::Left;

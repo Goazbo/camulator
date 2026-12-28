@@ -407,6 +407,8 @@ impl<'a> Writer<'a> {
         }
     }
 
+    /// A whole program: a header, a few blocks of one kind of work each, chosen
+    /// at random, and an end.
     fn program(&mut self) {
         if !self.r.chance(8) {
             self.raw("G21 G90 G17");
@@ -423,6 +425,7 @@ impl<'a> Writer<'a> {
         if !self.r.chance(8) {
             self.plunge();
         }
+
         let noisy = self.r.chance(5);
         // Some programs are in G93 as a whole, others in parts.
         if self.r.chance(4) {

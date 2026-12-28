@@ -232,6 +232,8 @@ fn consistent(program: &Program) -> Result<(), String> {
     Ok(())
 }
 
+/// What must hold for any text at all: it parses the same twice and unchanged, or
+/// is refused; what is small enough to run also simulates and optimizes.
 pub fn check(job: &Job, events: &mut Events) -> Result<(), String> {
     let program = match parse(&job.gcode, job.start, &job.machine.dialect) {
         Ok(program) => program,
@@ -241,6 +243,8 @@ pub fn check(job: &Job, events: &mut Events) -> Result<(), String> {
         }
     };
     events.add("texts that parse".into());
+
+    // The reading itself.
     let joined: String = program.lines.iter().map(|l| l.text.as_str()).collect();
     if joined != job.gcode {
         return Err("lines do not give the text back".into());
@@ -276,6 +280,8 @@ pub fn check(job: &Job, events: &mut Events) -> Result<(), String> {
         }
     };
     events.add("texts simulated".into());
+
+    // Optimizing must pass its own verification or be refused for a known reason.
     match job.optimize(&before, &Quiet) {
         Ok(done) if !done.report.passed => Err(format!("report failed on text: {:?}", done.report)),
         Ok(done) => {
