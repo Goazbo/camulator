@@ -281,7 +281,7 @@ def block_arcs(p, thin):
             w = {17: "Z", 18: "Y", 19: "X"}[plane]
             third = p.pos[w] + (r.uniform(-0.6, 0.3) if plane == 17 else r.uniform(-2, 2))
         before = dict(p.pos)
-        arc(p, plane, cu, cv, radius, angle, sweep, third, use_r=r.random() < 0.2)
+        arc(p, plane, cu, cv, radius, angle, sweep, third, use_r=r.random() < 0.2 and not p.own_feed)
         if relative:
             # the same arc, its end written from where it starts
             words = p.lines[-1].split()
@@ -448,7 +448,29 @@ def tool(rng):
     return kind, [rng.choice((0.3, 0.5, 1.0)), rng.choice((3.0, 10.0, 20.0)), 3.0]
 
 
-def generate(seed, base_machine):
+def random_machine(r, machine):
+    machine["rotary"]["feed_rule"] = {"extra": r.choice((0.0, 30.0)),
+                                      "min_radius": r.choice((0.5, 1.0, 5.0)),
+                                      "rotary_only_max": r.choice((60.0, 360.0, 3600.0))}
+    if r.random() < 0.5:
+        machine["rotary"]["feed_rule"] = r.choice(("Path", "AllAxes"))
+    machine["max_rate"] = [r.choice((800.0, 1200.0, 5000.0)), r.choice((800.0, 1200.0, 5000.0)),
+                           r.choice((300.0, 600.0, 2000.0)), r.choice((360.0, 1800.0, 36000.0))]
+    machine["rapid_is_straight"] = r.random() < 0.75
+    machine["rotary"]["endless"] = r.random() < 0.5
+    machine["decimals"] = r.choice((2, 3, 3, 4))
+    machine["dialect"] = {"drop_turns": "G92.4 A0 S0" if r.random() < 0.3 else None,
+                          "return_a": "G92.4 A0 R0" if r.random() < 0.3 else None,
+                          "max_line_length": r.choice((None, None, 63, 48)),
+                          "rapid_has_own_feed": r.random() < 0.5}
+    # The community Makera firmware
+    if machine["dialect"]["rapid_has_own_feed"] and r.random() < 0.5:
+        machine["dialect"]["seek_rate"] = r.choice((800.0, 2000.0, 3000.0))
+        if r.random() < 0.6:
+            machine["rotary"]["feed_rule"] = "SurfaceSpeed"
+
+
+def generate(seed, profiles):
     """(camulator job, refsim job text, notes) of a seed."""
     r = random.Random(seed)
     turning = r.random() < 0.4
@@ -482,23 +504,18 @@ def generate(seed, base_machine):
     refjob = {"stock": stock, "sense": r.choice(("stock", "tool")), "tools": tools,
               "start_tool": None}
 
-    machine = json.loads(json.dumps(base_machine))
-    drop = turning and r.random() < 0.2
-    machine["rotary"]["feed_rule"] = {"extra": r.choice((0.0, 30.0)),
-                                      "min_radius": r.choice((0.5, 1.0, 5.0)),
-                                      "rotary_only_max": r.choice((60.0, 360.0, 3600.0))}
-    if r.random() < 0.5:
-        machine["rotary"]["feed_rule"] = r.choice(("Path", "AllAxes"))
-    machine["max_rate"] = [r.choice((800.0, 1200.0, 5000.0)), r.choice((800.0, 1200.0, 5000.0)),
-                           r.choice((300.0, 600.0, 2000.0)), r.choice((360.0, 1800.0, 36000.0))]
-    machine["rapid_is_straight"] = r.random() < 0.75
-    machine["rotary"]["endless"] = r.random() < 0.5
-    machine["decimals"] = r.choice((2, 3, 3, 4))
-    machine["dialect"] = {"drop_turns": "G92.4 A0 S0" if drop else None,
-                          "max_line_length": r.choice((None, None, 63, 48)),
-                          "rapid_has_own_feed": r.random() < 0.5}
+    # A machine as it is shipped, or one with random settings.
+    profile = r.choice(sorted(profiles)) if r.random() < 0.4 else None
+    machine = json.loads(json.dumps(profiles[profile or "makera-z1-pro"]))
+    if profile:
+        refjob["sense"] = "stock" if machine["rotary"]["reversed"] else "tool"
+    else:
+        random_machine(r, machine)
+    dialect = machine["dialect"]
+    own = dialect["rapid_has_own_feed"]
+    drop, back = [turning and dialect.get(k) for k in ("drop_turns", "return_a")]
 
-    p = Program(r, box, safe, turning, machine["dialect"]["rapid_has_own_feed"])
+    p = Program(r, box, safe, turning, own)
     p.add("G21 G90 G17 G94")
     p.add("T1 M6")
     p.add(f"G0 Z{safe}")
@@ -521,38 +538,27 @@ def generate(seed, base_machine):
         r.choice(blocks)(p, thin)
         if drop and r.random() < 0.3:
             p.move(0, Z=p.safe)
-            p.add("G92.4 A0 S0")
+            p.add(drop)
             if abs(p.pos["A"]) > 360:
                 p.pos["A"] = math.fmod(p.pos["A"], 360)
+        if back and r.random() < 0.3:
+            p.move(0, Z=p.safe)
+            p.add(back)
+            p.pos["A"] = 0.0
     p.move(0, Z=p.safe)
     if r.random() < 0.5:
         p.add("M2" if r.random() < 0.5 else "M30")
-    # Smoothieware ignores numbered and lower case lines, and they are refused.
-    if any(line[:1] == "N" or line.split("(")[0].split(";")[0] != line.split("(")[0].split(";")[0].upper()
-           for line in p.lines):
-        machine["dialect"]["rapid_has_own_feed"] = False
-    # It ignores G93 too.
-    if not machine["dialect"]["rapid_has_own_feed"] and r.random() < 0.6:
-        p.lines = inverse_time(r, p.lines, header)
-    # The community Makera firmware: a seek rate and G93. It ignores R.
-    own = machine["dialect"]["rapid_has_own_feed"]
-    by_radius = any(re.search(r"(?<![A-Z])R\s*[-+.\d]", line.split("(")[0].split(";")[0])
-                    and "G92.4" not in line for line in p.lines)
-    if own and not by_radius and r.random() < 0.5:
-        machine["dialect"]["seek_rate"] = r.choice((800.0, 2000.0, 3000.0))
-        if r.random() < 0.6:
-            machine["rotary"]["feed_rule"] = "SurfaceSpeed"
-        if r.random() < 0.4:
-            p.lines = inverse_time(r, p.lines, header, alone=True)
+    # Makera's own firmware ignores G93. The community's knows it.
+    if not own and r.random() < 0.6 or dialect.get("seek_rate") and r.random() < 0.4:
+        p.lines = inverse_time(r, p.lines, header, alone=own)
     if own:
-        p.lines = tagged(p.lines, machine["dialect"]["max_line_length"],
-                         machine["dialect"].get("seek_rate"))
+        p.lines = tagged(p.lines, dialect["max_line_length"], dialect.get("seek_rate"))
     ending = "\r\n" if r.random() < 0.15 else "\n"
     gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
 
     thin_pass = thin
     voxel = round(min(thin_pass / 2, r.uniform(0.05, 0.2)), 3)
-    notes = []
+    notes = [f"profile {profile}"] if profile else []
     if r.random() < 0.08:
         voxel = r.choice((0.25, 0.4))
         notes.append("coarse voxel")
@@ -732,18 +738,22 @@ WORD = e2e.WORD
 
 def without_g92(text, start, lost=None):
     """The same moves without G92 and G92.4 lines, which refsim cannot read:
-    the shift they make is added to the absolute words after them. Into lost
+    the shift they make is added to the absolute words after them. G92.4 A0 R0
+    drops whole turns and turns A back to zero by the rest. Into lost
     goes A, as the program names it, at each tool change and homing of A and at
     the end."""
     pos = dict(zip("XYZA", start))  # as the program states it
     shift = dict.fromkeys("XYZA", 0.0)
-    absolute, out = True, []
+    absolute, motion, out = True, None, []
     for line in text.split("\n"):
         end = "\r" if line.endswith("\r") else ""
         code = re.sub(r"\([^)]*\)?|;.*", "", line).strip()
         words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
         gs = [v for k, v in words if k == "G"]
         axes = {k: v for k, v in words if k in "XYZA"}
+        # where that turn back exists, a line with only an F means G1
+        bare = {k for k, _ in words} == {"F"}
+        motion = 1 if bare else next((v for v in gs if v in (0, 1, 2, 3)), motion)
         if 90 in gs:
             absolute = True
         if 91 in gs:
@@ -760,6 +770,10 @@ def without_g92(text, start, lost=None):
                 rest = math.fmod(pos["A"], 360)
                 shift["A"] += pos["A"] - rest
                 pos["A"] = rest
+            if any(k == "R" for k, _ in words):
+                pos["A"] = 0.0
+                out += [f"G90 G0 A{shift['A']:.6f}{end}"] + ["G91" + end] * (not absolute) + ["G1" + end] * (motion == 1)
+                continue
         elif 28 in gs or 53 in gs:
             # places of the machine: not shifted
             if 28 in gs:
@@ -988,7 +1002,7 @@ def check(tools, args, job, jobtext, name="case"):
     if any(line in had and re.search(r"(?i)A[-\d.]", line) for line in job["gcode"].splitlines()
            if line not in set(output.splitlines())):
         result.seen["a line with an A word changed"] += 1
-    for word in ("G91", "G92 ", "G92.4", "G28", "G53", "G18", "G19", "G93"):
+    for word in ("G91", "G92 ", "G92.4 A0 S0", "G92.4 A0 R0", "G28", "G53", "G18", "G19", "G93"):
         if word in job["gcode"]:
             result.seen["compared or refused with " + word.strip()] += 1
     for word in ("before", "after"):
@@ -1230,7 +1244,7 @@ def one_case(tools, args, seed, job, jobtext, notes, label):
     return result.seen, report
 
 
-def worker(number, args, refsim, machine, todo, counter, deadline, queue):
+def worker(number, args, refsim, profiles, todo, counter, deadline, queue):
     resource.setrlimit(resource.RLIMIT_AS, (MEMORY, resource.getrlimit(resource.RLIMIT_AS)[1]))
     os.environ["MALLOC_ARENA_MAX"] = "2"
     tools = Tools(args.prefix, os.path.join(args.out, f"w{number}"), refsim)
@@ -1250,7 +1264,7 @@ def worker(number, args, refsim, machine, todo, counter, deadline, queue):
             else:
                 seed = args.seed + i - len(todo)
                 label = f"seed{seed}"
-                job, jobtext, notes = generate(seed, machine)
+                job, jobtext, notes = generate(seed, profiles)
             queue.put(one_case(tools, args, seed, job, jobtext, notes, label))
         except Exception:
             queue.put((Counter({"errors of this script": 1}),
@@ -1274,8 +1288,10 @@ def main():
     args.camulator, args.out = os.path.abspath(args.camulator), os.path.abspath(args.out)
     os.makedirs(args.out, exist_ok=True)
     refsim = run.Tools(args.prefix, args.out).refsim
-    with open(os.path.join(e2e.ROOT, "machines", "makera-z1-pro.json")) as f:
-        machine = json.load(f)
+    profiles = {}
+    for path in glob.glob(os.path.join(e2e.ROOT, "machines", "**", "*.json"), recursive=True):
+        with open(path) as f:
+            profiles[os.path.basename(path)[:-5]] = json.load(f)
     todo = []
     if args.jobs:
         for path in sorted(glob.glob(os.path.join(args.jobs, "*.json"))):
@@ -1293,7 +1309,7 @@ def main():
     begun = time.time()
     deadline = begun + args.seconds
     workers = [multiprocessing.Process(
-        target=worker, args=(n, args, refsim, machine, todo, counter, deadline, queue))
+        target=worker, args=(n, args, refsim, profiles, todo, counter, deadline, queue))
         for n in range(count)]
     for w in workers:
         w.start()
