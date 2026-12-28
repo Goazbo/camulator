@@ -2,7 +2,7 @@
 // machines.js, the tool library in tools.js.
 
 import { $, el, getJson, fixed, same, counted } from "./api.js";
-import { machineDialog, listedName } from "./machines.js";
+import { machineDialog, listedName, differing } from "./machines.js";
 import { describe, libraryDialog } from "./tools.js";
 
 const WARN_BYTES = 2e9;
@@ -120,7 +120,7 @@ export function createSetup(app) {
     if (machines.length && !machines.some((m) => same(m, job.machine))) marks.push("The machine is as in the job, not a profile.");
     // A profile that was saved before this version may lack what is new.
     const shipped = presets.machines.find((m) => m.name === job.machine.name);
-    const other = shipped ? Object.keys(shipped).filter((key) => key !== "notes" && !same(shipped[key], job.machine[key])) : [];
+    const other = shipped ? differing(shipped, job.machine) : [];
     if (other.length) marks.push(`Not as in the profile that comes with camulator: ${other.join(", ")}.`);
     $("#machineMark").textContent = marks.join(" ");
     $("#machineMark").hidden = !marks.length;

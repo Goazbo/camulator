@@ -870,7 +870,16 @@ def edited_machine(b):
     status(b, "Ready")
     b.wait(f"{chosen} === {json.dumps(name + ' (as in the job)')}")
     assert seen(b, "#machineMark") and "as in the job" in text(b, "#machineMark")
-    assert "Not as in the profile that comes with camulator: max_rate." in text(b, "#machineMark")
+    assert "Not as in the profile that comes with camulator: Speed limit X." in text(b, "#machineMark")
+    # Fields are named as in the machine editor.
+    b.js("""(async () => { const job = await (await fetch('/api/job')).json();
+        job.machine.decimals = 4;
+        job.machine.rotary.center[1] = 1;
+        job.machine.rotary.feed_rule = "AllAxes";
+        job.machine.dialect.max_line_length = 90;
+        await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
+    b.wait("""document.querySelector('#machineMark').textContent.endsWith(
+        'camulator: Speed limit X, Decimals, Center Z, Feed rule, Longest line.')""", 10)
     # The profile can be chosen again.
     profile = b.js(f"[...document.querySelector('#machine').options].find(o => o.text === {json.dumps(name)}).value")
     old = server_job(b)["machine"]["max_rate"][0]
