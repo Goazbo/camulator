@@ -519,8 +519,10 @@ pub(crate) fn check_retract(
     stock: &Stock,
     retract_z: Option<f64>,
 ) -> Result<()> {
+    // None is high enough, and the estimate need not go through the moves.
+    let Some(z) = retract_z else { return Ok(()) };
     let heights = heights(program, machine, stock);
-    if let Some(z) = retract_z.filter(|&z| z < heights.lowest - SAME) {
+    if z < heights.lowest - SAME {
         // Rounded up, so that the named height works.
         let lowest = (heights.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
         return Err(Error::new(format!(
