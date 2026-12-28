@@ -380,11 +380,14 @@ impl Interpreter {
         target[3] = Some(self.state.shift[3]);
         let ends = (known(self.state.position), known(target));
         self.state.position = target;
+        // The return_a line has no G0-G3 of its own.
+        let states_motion = false;
         let content = match ends {
             (Some(start), Some(end)) => {
                 let feed = self.rapid_speed(&start, &end)?;
                 let stated = [false, false, false, true];
-                let id = self.push_move(line, Motion::Rapid, (start, end), feed, stated, false);
+                let id =
+                    self.push_move(line, Motion::Rapid, (start, end), feed, stated, states_motion);
                 LineContent::Move { id, has_other_commands: true }
             }
             _ => LineContent::Barrier,
