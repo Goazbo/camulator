@@ -47,8 +47,8 @@ pub struct Job {
     pub optimize: OptimizeSettings,
 }
 
-#[derive(Debug)]
 /// A program run over the stock: what `simulate` returns.
+#[derive(Debug)]
 pub struct Simulation {
     pub program: Program,
     pub segments: Vec<Segment>,
@@ -68,8 +68,8 @@ impl Simulation {
     }
 }
 
-#[derive(Debug)]
 /// What `optimize` returns.
+#[derive(Debug)]
 pub struct Optimized {
     /// The new program.
     pub gcode: String,

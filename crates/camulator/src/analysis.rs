@@ -24,8 +24,8 @@ pub enum Class {
     Air,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
 /// What one segment does to the stock.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SegmentResult {
     pub class: Class,
     /// mm3 that it is the first to remove.
@@ -50,16 +50,16 @@ pub struct Analysis {
     pub rapid_cuts: Vec<SegmentId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
 /// One bar of a histogram: the loads from `from` to `to`, mm3/min.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bin {
     pub from: f64,
     pub to: f64,
     pub minutes: f64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
 /// The times and the removed volume of a whole program.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Totals {
     pub rapid_minutes: f64,
     /// Feed moves only.
