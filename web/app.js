@@ -216,7 +216,8 @@ on("done", ({ task }) => {
 
 on("failed", ({ task, message, line }) => {
   running = null;
-  if (message === "cancelled") showMessage(`The ${task} run was cancelled.`, null, false);
-  else showMessage(`${task === "simulate" ? "Simulation" : "Optimization"} failed: ${message}`, line);
+  const name = task === "simulate" ? "Simulation" : "Optimization";
+  if (message === "cancelled") showMessage(`${name} cancelled.`, null, false);
+  else showMessage(`${name} failed: ${message}`, line);
   buttons();
 });

@@ -1,7 +1,7 @@
 // The left panel. Holds the job as edited here. The machine editor is in
 // machines.js, the tool library in tools.js.
 
-import { $, el, getJson, fixed, same } from "./api.js";
+import { $, el, getJson, fixed, same, counted } from "./api.js";
 import { machineDialog, listedName } from "./machines.js";
 import { describe, libraryDialog } from "./tools.js";
 
@@ -109,7 +109,7 @@ export function createSetup(app) {
     drawMachineMark();
     const name = fileName();
     const lines = job.gcode.split("\n").length - (job.gcode.endsWith("\n") ? 1 : 0);
-    $("#fileInfo").textContent = job.gcode ? `${name}: ${lines} lines` : "No file loaded.";
+    $("#fileInfo").textContent = job.gcode ? `${name}: ${counted(lines, "line")}` : "No file loaded.";
     drawTools();
   }
 

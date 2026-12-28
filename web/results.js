@@ -1,6 +1,6 @@
 // The 3D view with its slider, the histogram and the reports.
 
-import { $, el, request, getJson, fixed } from "./api.js";
+import { $, el, request, getJson, fixed, counted } from "./api.js";
 import { createView } from "./view.js";
 import { addTip } from "./tips.js";
 import { createGcode } from "./gcode.js";
@@ -293,7 +293,7 @@ export function createResults(app) {
   function drawSerious() {
     const found = [];
     const cuts = result?.rapid_cuts.length;
-    if (cuts) found.push(["simulation", `G0 cuts material, at ${cuts} line${cuts > 1 ? "s" : ""}.`]);
+    if (cuts) found.push(["simulation", `G0 cuts material, at ${counted(cuts, "line")}.`]);
     if (report && !report.passed) found.push(["optimization", "Verification FAILED. Do not run the optimized file without checking it."]);
     if (report?.new_rapid_cuts.length) found.push(["optimization", "New G0 moves cut material."]);
     if (report?.out_of_bounds.length) found.push(["optimization", "The new file goes where the original never went."]);
@@ -366,7 +366,7 @@ export function createResults(app) {
       if (number !== simulation || tool !== chosen || bar.ariaPressed !== "true") return;
       const count = answer.lines.length;
       $("#histLines").replaceChildren(
-        el("p", {}, `${text}. ${count} lines${count > LISTED ? `, the ${LISTED} highest listed` : ""}.`),
+        el("p", {}, `${text}. ${counted(count, "line")}${count > LISTED ? `, the ${LISTED} highest listed` : ""}.`),
         ...answer.lines.slice(0, LISTED).map((l) => lineButton(l.line, `${l.line + 1}: ${fixed(l.load, 0)}`)));
       if (count) gcode.scrollTo(answer.lines[0].line);
       gcode.mark(answer.lines.map((l) => l.line));
@@ -374,6 +374,9 @@ export function createResults(app) {
       app.message(error.message);
     }
   }
+
+  const newLines = (numbers) => `line${numbers.length > 1 ? "s" : ""} of the new file: ` +
+    numbers.slice(0, LISTED).map((l) => l + 1).join(", ");
 
   function drawReport() {
     drawSerious();
@@ -400,12 +403,10 @@ export function createResults(app) {
     }
     // These lines are of the new program, so they are not links.
     if (report.new_rapid_cuts.length) {
-      const where = report.new_rapid_cuts.slice(0, LISTED).map((l) => l + 1).join(", ");
-      parts.push(el("p", { className: "bad" }, `New G0 moves cut material, at lines of the new file: ${where}`));
+      parts.push(el("p", { className: "bad" }, `New G0 moves cut material, at ${newLines(report.new_rapid_cuts)}`));
     }
     if (report.out_of_bounds.length) {
-      const where = report.out_of_bounds.slice(0, LISTED).map((l) => l + 1).join(", ");
-      parts.push(el("p", { className: "bad" }, `The new file goes where the original never went: lines ${where}`));
+      parts.push(el("p", { className: "bad" }, `The new file goes where the original never went: ${newLines(report.out_of_bounds)}`));
     }
     $("#report").replaceChildren(...parts);
   }

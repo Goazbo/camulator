@@ -1668,7 +1668,7 @@ def cancel_and_memory(b, work):
     b.wait("document.querySelector('#lock').disabled && !document.querySelector('#cancel').disabled")
     b.shot("running")
     b.click("#cancel")
-    b.wait("document.querySelector('#message').textContent.includes('cancelled')")
+    b.wait("document.querySelector('#message span').textContent === 'Simulation cancelled.'")
     assert not b.js("document.querySelector('#lock').disabled")
     b.enter(path("voxel"), 0.005)
     b.wait("document.querySelector('#memory').className === 'warn'")
@@ -1689,6 +1689,10 @@ def bad_files(b, work):
     b.files("#file", latin)
     b.wait("document.querySelector('#message').textContent.includes('not UTF-8')")
     assert "drill.nc" in text(b, "#fileInfo")
+    one = work / "one.nc"
+    one.write_text("G0 X1\n")
+    b.files("#file", one)
+    b.wait("document.querySelector('#fileInfo').textContent === 'one.nc: 1 line'")
 
 
 def gcode_colors(b, work):

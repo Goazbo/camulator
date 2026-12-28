@@ -48,6 +48,9 @@ export async function request(method, path, body) {
 
 export const getJson = async (path) => (await request("GET", path)).json();
 
+/// "1 line", "2 lines".
+export const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 export const fixed = (value, digits = 2) => Number(value).toFixed(digits);
 
 /// Equal in all of their values, whatever the order of the keys.
