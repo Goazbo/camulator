@@ -7,10 +7,29 @@ const DEFAULTS = { angle: 90, tip_diameter: 0, tip_radius: 0.5, diameter: 6 };
 
 const sizes = (shape) => {
   const [kind, value] = Object.entries(shape)[0];
-  return `${kind === "TaperedBall" ? "tapered ball" : kind.toLowerCase()} ${value.diameter} mm` +
-    (value.angle === undefined ? "" : ` ${value.angle}°`);
+  const number = (n) => Number.isFinite(n) ? n : "?";
+  return `${kind === "TaperedBall" ? "tapered ball" : kind.toLowerCase()} ${number(value.diameter)} mm` +
+    (value.angle === undefined ? "" : ` ${number(value.angle)}°`);
 };
 export const describe = (tool) => `${tool.name || tool.id} (${sizes(tool.shape)})`;
+
+/// What keeps the tool from being saved, as [field, why], or null. The rules
+/// are those of the server.
+function wrong(tool, tools) {
+  if (!tool.id) return ["id", "enter an id."];
+  if (tools.find((other) => other.id === tool.id) !== tool) return ["id", "another tool has this id."];
+  const values = Object.values(tool.shape)[0];
+  const empty = Object.keys(values).find((name) => !Number.isFinite(values[name]));
+  if (empty) return [empty, "enter a number."];
+  const { angle, tip_diameter, tip_radius, diameter } = values;
+  if (angle <= 0 || angle >= 180) return ["angle", "must be between 0 and 180."];
+  if (diameter <= 0) return ["diameter", "must be more than 0."];
+  if (tip_diameter < 0) return ["tip_diameter", "must not be negative."];
+  if (tip_diameter > diameter) return ["tip_diameter", "must not be more than the diameter."];
+  if (tip_radius <= 0) return ["tip_radius", "must be more than 0."];
+  if (2 * tip_radius > diameter) return ["tip_radius", "must not be more than half the diameter."];
+  return null;
+}
 
 /// Edits a copy of the library, and sends it as a whole.
 export function libraryDialog(current, savedAs) {
@@ -76,6 +95,19 @@ export function libraryDialog(current, savedAs) {
     dialog.showModal();
   };
   $("#libSave").onclick = async () => {
+    $("#libError").textContent = "";
+    // The first tool that is wrong is shown, and its field gets the focus.
+    for (const [i, tool] of tools.entries()) {
+      const found = wrong(tool, tools);
+      if (!found) continue;
+      const [field, why] = found;
+      index = i;
+      showList();
+      const input = form.elements[field];
+      input.focus();
+      $("#libError").textContent = `${input.closest("label").firstChild.textContent.trim()}: ${why}`;
+      return;
+    }
     try {
       await request("PUT", "/api/tools", { tools });
       savedAs(tools);

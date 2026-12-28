@@ -1460,6 +1460,50 @@ def library_edit(b, work):
     assert options(b, "#tool1")[-1].endswith("(not in your library)")
 
 
+# Tool, field, what is entered, and what is said of it. In a library of a flat
+# tool, a V and a tapered ball.
+WRONG_TOOLS = [
+    (0, "diameter", "", "Diameter (mm): enter a number."),
+    (0, "diameter", 0, "Diameter (mm): must be more than 0."),
+    (0, "id", "", "Id: enter an id."),
+    (2, "id", "tool1", "Id: another tool has this id."),
+    (1, "angle", 180, "Included angle (degrees): must be between 0 and 180."),
+    (1, "tip_diameter", -1, "Tip diameter (mm): must not be negative."),
+    (1, "tip_diameter", 7, "Tip diameter (mm): must not be more than the diameter."),
+    (2, "tip_radius", 0, "Tip radius (mm): must be more than 0."),
+    (2, "tip_radius", 4, "Tip radius (mm): must not be more than half the diameter."),
+]
+
+
+def wrong_tools(b, work):
+    """A tool that cannot be saved is selected, and its field named."""
+    tools = [FLAT6,
+             {"id": "v", "name": "V", "shape": {"V": {"angle": 60, "tip_diameter": 0.1, "diameter": 6}}},
+             {"id": "t", "name": "Taper", "shape": {"TaperedBall": {"angle": 10, "tip_radius": 0.5, "diameter": 6}}}]
+    open_page(b, work, tools=tools)
+    b.click("#editTools")
+    b.requests.clear()
+    for index, field, entered, said in WRONG_TOOLS:
+        b.enter("#libList", index, "change")
+        kept = value(b, f"#libForm [name={field}]")
+        b.enter(f"#libForm [name={field}]", entered)
+        # Another tool is looked at when Save is clicked.
+        b.enter("#libList", (index + 1) % 3, "change")
+        b.click("#libSave")
+        assert text(b, "#libError") == said, (field, entered, text(b, "#libError"))
+        assert value(b, "#libList") == str(index) and b.js("document.activeElement.name") == field, (field, entered)
+        b.enter(f"#libForm [name={field}]", kept)
+    assert not any(method == "PUT" for method, _ in b.requests)
+    b.enter("#libList", 0, "change")
+    b.enter("#libForm [name=diameter]", "")
+    assert options(b, "#libList")[0] == "Flat 6 (flat ? mm)", options(b, "#libList")
+    b.click("#libSave")
+    b.shot("wrong_tool")
+    b.enter("#libForm [name=diameter]", 6)
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+
+
 def failed_verification(b, work):
     """It cannot be had from outside, so the page is told one."""
     open_page(b, work, pocket)
@@ -1680,7 +1724,7 @@ def restart(b, work):
 
 
 STEPS = [empty_page, setup, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
-         library_discard, library_edit, failed_verification, late_job, serious_and_change, cancel_and_memory,
+         library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change, cancel_and_memory,
          bad_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
 
