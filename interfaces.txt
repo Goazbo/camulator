@@ -45,13 +45,13 @@ errors, to catch typing mistakes.
     0.5 mm above the stock (above all that a turning table sweeps), and the
     highest Z that the original states in G90 or reaches from a place that was
     stated (not by G28, G30, G53). A height below the lowest is refused. A
-    "clearance" of an old job is read and dropped. plunge_gap: how far above the end of the way
-    down G0 ends and plunge_feed begins. lead_in: how far before material a G0
-    along the path ends. Both are at least 0.5 mm. slow_down lowers the F of
-    feed moves with a load above the max_load of their tool, but not below
-    min_feed (mm/min, or degrees/min when only A moves). A tool without an entry
-    is not slowed for its load; an entry for a tool that the program does not
-    use does nothing. slow_down may be left out: null.
+    "clearance" of an old job is read and dropped. plunge_gap: how far above the
+    end of the way down G0 ends and plunge_feed begins. lead_in: how far before
+    material a G0 along the path ends. Both are at least 0.5 mm. slow_down
+    lowers the F of feed moves with a load above the max_load of their tool, but
+    not below min_feed (mm/min, or degrees/min when only A moves). A tool
+    without an entry is not slowed for its load; an entry for a tool that the
+    program does not use does nothing. slow_down may be left out: null.
 
   Tool      {"id","name","shape": {"Flat": {"diameter"}}
                         | {"Ball": {"diameter"}}
@@ -176,9 +176,10 @@ Job
                              tools_used), though it stops a simulation.
 
 Start: the job of data_dir/job.json. One that cannot be read is renamed to
-job.unreadable.json. Without one, as at the first start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
-and a machine that GET /api/machines lists (if there is no machines directory,
-it is created with a generic 3 axis profile).
+job.unreadable.json. Without one, as at the first start: gcode "", tools {}, a
+voxel size whose estimate is under 100 MB, and a machine that GET /api/machines
+lists (if there is no machines directory, it is created with a generic 3 axis
+profile).
 
 
 Tools and machines: read from data_dir at every request. A file is replaced
@@ -224,7 +225,8 @@ Runs: one at a time.
                              "failed" event.
 
 Everything that is wrong with the job's values is reported by "failed" (and
-before a run by the estimate). A run that fails or is cancelled leaves no result of its own.
+before a run by the estimate). A run that fails or is cancelled leaves no result
+of its own.
 
 
 Events

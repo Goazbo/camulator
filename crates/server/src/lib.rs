@@ -2,8 +2,9 @@
 //!
 //! One job, in memory and in job.json in the data directory. Every connection
 //! has a thread of its own and carries one request. A simulate or optimize runs
-//! on another thread. All of them share a state whose lock is only held to look or to swap, never while simulating,
-//! meshing or writing to a socket or a file; results are in an Arc for that.
+//! on another thread. All of them share a state whose lock is only held to look
+//! or to swap, never while simulating, meshing or writing to a socket or a file;
+//! results are in an Arc for that.
 
 mod http;
 mod presets;
