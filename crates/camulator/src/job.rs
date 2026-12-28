@@ -18,7 +18,7 @@ use crate::segment::Segment;
 use crate::sim::{Progress, ToolMap};
 use crate::stock::Stock;
 use crate::tool::Tool;
-use crate::verify::{bounds, Report, Side};
+use crate::verify::{BoundsCheck, Report, Side};
 use crate::voxel::VoxelGrid;
 
 pub use check::{Checked, Problem, Stops, XRanges};
@@ -160,16 +160,17 @@ impl Job {
         // The voxels only show the stock: also see that it goes nowhere new.
         let heights = heights(&before.program, &self.machine, &self.stock);
         let retract_z = self.optimize.retract_z.unwrap_or(heights.recommended);
-        let out_of_bounds = bounds(
-            Side { program: &before.program, segments: &before.segments },
-            Side { program: &simulation.program, segments: &simulation.segments },
-            &self.machine,
-            &self.stock,
-            &tools,
+        let check = BoundsCheck {
+            original: Side { program: &before.program, segments: &before.segments },
+            machine: &self.machine,
+            stock: &self.stock,
+            tools: &tools,
             retract_z,
-            self.used_analysis().workers,
+            workers: self.used_analysis().workers,
             progress,
-        )?;
+        };
+        let output = Side { program: &simulation.program, segments: &simulation.segments };
+        let out_of_bounds = check.out_of_bounds(output)?;
         let report = comparison.report(&before.segments, &simulation.segments, out_of_bounds);
         Ok(Optimized { gcode, plan, simulation, report, heights, retract_z })
     }

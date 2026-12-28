@@ -19,7 +19,7 @@ use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
 use camulator::segment::split;
-use camulator::verify::{bounds, Report, Side};
+use camulator::verify::{BoundsCheck, Report, Side};
 use camulator::voxel::{create, VoxelGrid, MATERIAL};
 use common::{centerline_stock, every_voxel, TempDir, EPS};
 
@@ -1698,7 +1698,16 @@ fn out_of_bounds(job: &Job, output: &str) -> Vec<LineId> {
     let (a, b) = (parsed(&job.gcode), parsed(output));
     let tools = job.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect();
     let [original, output] = [&a, &b].map(|(program, segments)| Side { program, segments });
-    bounds(original, output, &job.machine, &job.stock, &tools, 7.0, 2, &Watch::default()).unwrap()
+    let check = BoundsCheck {
+        original,
+        machine: &job.machine,
+        stock: &job.stock,
+        tools: &tools,
+        retract_z: 7.0,
+        workers: 2,
+        progress: &Watch::default(),
+    };
+    check.out_of_bounds(output).unwrap()
 }
 
 /// Two holes with a wall between, and a look beside the stock. The stock is

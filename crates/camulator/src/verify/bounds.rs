@@ -26,25 +26,16 @@ const COARSEST_WANTED: f64 = 1.0;
 /// The most that one of the two blocks takes, roughly.
 const MOST_BYTES: u64 = 64 << 20;
 
-/// The lines of the output that go where the original never did, ascending.
-/// `retract_z` is the retract height, up to which the output may go.
-#[allow(clippy::too_many_arguments)]
-pub fn bounds(
-    original: Side,
-    output: Side,
-    machine: &Machine,
-    stock: &Stock,
-    tools: &ToolMap,
-    retract_z: f64,
-    workers: usize,
-    progress: &dyn Progress,
-) -> Result<Vec<LineId>> {
-    // Each of the two ways adds the lines that it finds.
-    let mut lines = BTreeSet::new();
-    out_of_range(original.program, output.program, machine, retract_z, &mut lines);
-    let block = Block { original, machine, stock, tools, retract_z };
-    block.cut_outside(output, workers, progress, &mut lines)?;
-    Ok(lines.into_iter().collect())
+/// The original program and the job, to check outputs against.
+pub struct BoundsCheck<'a> {
+    pub original: Side<'a>,
+    pub machine: &'a Machine,
+    pub stock: &'a Stock,
+    pub tools: &'a ToolMap,
+    /// The retract height, up to which the output may go.
+    pub retract_z: f64,
+    pub workers: usize,
+    pub progress: &'a dyn Progress,
 }
 
 /// The lowest and highest of each axis among the places that the program
@@ -62,48 +53,6 @@ fn ranges(program: &Program) -> [Interval; 4] {
     ranges
 }
 
-/// Lines that certainly take an axis outside the original's range of it.
-fn out_of_range(
-    original: &Program,
-    output: &Program,
-    machine: &Machine,
-    retract_z: f64,
-    lines: &mut BTreeSet<LineId>,
-) {
-    let mut allowed = ranges(original);
-    // Up to the retract height; A without limits where it may turn without one.
-    allowed[2].high = allowed[2].high.max(retract_z);
-    let limited_a = !machine.rotary.endless;
-    // The output is rounded, more where lines must be short.
-    let tolerance = match machine.dialect.max_line_length {
-        Some(_) => 1.5 * 10f64.powi(-i32::from(machine.decimals)),
-        None => 1e-5,
-    };
-    for m in &output.moves {
-        let outside = m.surely_goes().iter().zip(allowed).enumerate().any(|(k, (at, range))| {
-            let counts = k < 3 || limited_a;
-            // An axis that the original never states has no range.
-            counts
-                && range.low <= range.high
-                && at.is_some_and(|way| {
-                    way.low < range.low - tolerance || way.high > range.high + tolerance
-                })
-        });
-        if outside {
-            lines.insert(m.line);
-        }
-    }
-}
-
-/// The block of voxels around the stock: what it takes to cut it.
-struct Block<'a> {
-    original: Side<'a>,
-    machine: &'a Machine,
-    stock: &'a Stock,
-    tools: &'a ToolMap,
-    retract_z: f64,
-}
-
 /// Where the block is, in the stock frame.
 struct Region {
     low: Vec3,
@@ -114,16 +63,46 @@ struct Region {
     radius: f64,
 }
 
-impl Block<'_> {
-    /// Cuts a block of voxels with both programs, G0 too, and adds the lines of
-    /// the output that cut where the original cut nothing.
-    fn cut_outside(
-        &self,
-        output: Side,
-        workers: usize,
-        progress: &dyn Progress,
-        lines: &mut BTreeSet<LineId>,
-    ) -> Result<()> {
+impl BoundsCheck<'_> {
+    /// The lines of the output that go where the original never did, ascending.
+    pub fn out_of_bounds(&self, output: Side) -> Result<Vec<LineId>> {
+        // Each of the two ways adds the lines that it finds.
+        let mut lines = BTreeSet::new();
+        self.out_of_range(output.program, &mut lines);
+        self.cut_outside(output, &mut lines)?;
+        Ok(lines.into_iter().collect())
+    }
+
+    /// Lines that certainly take an axis outside the original's range of it.
+    fn out_of_range(&self, output: &Program, lines: &mut BTreeSet<LineId>) {
+        let mut allowed = ranges(self.original.program);
+        // Up to the retract height; A without limits where it may turn without one.
+        allowed[2].high = allowed[2].high.max(self.retract_z);
+        let limited_a = !self.machine.rotary.endless;
+        // The output is rounded, more where lines must be short.
+        let tolerance = match self.machine.dialect.max_line_length {
+            Some(_) => 1.5 * 10f64.powi(-i32::from(self.machine.decimals)),
+            None => 1e-5,
+        };
+        for m in &output.moves {
+            let outside = m.surely_goes().iter().zip(allowed).enumerate().any(|(k, (at, range))| {
+                let counts = k < 3 || limited_a;
+                // An axis that the original never states has no range.
+                counts
+                    && range.low <= range.high
+                    && at.is_some_and(|way| {
+                        way.low < range.low - tolerance || way.high > range.high + tolerance
+                    })
+            });
+            if outside {
+                lines.insert(m.line);
+            }
+        }
+    }
+
+    /// Cuts a block of voxels around the stock with both programs, G0 too, and
+    /// adds the lines of the output that cut where the original cut nothing.
+    fn cut_outside(&self, output: Side, lines: &mut BTreeSet<LineId>) -> Result<()> {
         // The cutters of the feed moves, and the largest for G0 before them.
         let used = || {
             let feeds = self.original.segments.iter().filter(|s| !s.rapid);
@@ -154,18 +133,18 @@ impl Block<'_> {
 
         // Both programs cut a block each.
         let origin = region.low.map(|low| low + voxel / 2.0);
-        let quiet = Quiet(progress);
+        let quiet = Quiet(self.progress);
         let cut = |side: Side| {
             let mut tools = self.tools.clone();
             for segment in side.segments {
                 tools.entry(segment.tool).or_insert_with(|| largest.clone());
             }
             let grid = blank(voxel, dims, origin)?;
-            sim::run(&grid, side.segments, &tools, workers, &quiet)?;
+            sim::run(&grid, side.segments, &tools, self.workers, &quiet)?;
             Ok::<VoxelGrid, Error>(grid)
         };
         let (before, after) = (cut(self.original)?, cut(output)?);
-        cut_only_by_output(&before, &after, &region, output.segments, progress, lines)
+        cut_only_by_output(&before, &after, &region, output.segments, self.progress, lines)
     }
 
     /// None where there is nothing to look at.

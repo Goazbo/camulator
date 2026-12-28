@@ -32,7 +32,7 @@ use crate::voxel::{blank, VoxelGrid, MATERIAL};
 
 mod bounds;
 
-pub use bounds::{bounds, Side};
+pub use bounds::{BoundsCheck, Side};
 
 /// The verdict on an optimized program.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,7 +53,7 @@ pub struct Report {
     /// mapping between the two programs. Fails.
     pub new_rapid_cuts: Vec<LineId>,
     /// Lines in the new program that go or cut where the original never did:
-    /// see `bounds`. Fails.
+    /// see verify/bounds.rs. Fails.
     pub out_of_bounds: Vec<LineId>,
     pub minutes_before: f64,
     pub minutes_after: f64,
@@ -90,6 +90,15 @@ struct Compared {
     is: u32,
 }
 
+/// What stays the same while the voxels of one slab are compared. The two
+/// grids have the same size and position.
+struct Slab<'a> {
+    original: Simulated<'a>,
+    output: Simulated<'a>,
+    tools: &'a ToolMap,
+    progress: &'a dyn Progress,
+}
+
 /// How the stock of the output differs, gathered from slabs of the two grids.
 #[derive(Default)]
 pub struct Comparison {
@@ -117,6 +126,7 @@ impl Comparison {
         if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
             return Err(Error::new("cannot compare: the voxel grids differ in size or position"));
         }
+        let compared = Slab { original, output, tools, progress };
         let [nx, ny, nz] = a.dims();
         let differences_before = self.surface_differences + self.deep_differences;
 
@@ -154,11 +164,11 @@ impl Comparison {
                         if at_surface {
                             self.surface_differences += 1;
                         } else {
-                            self.look_deeper(original, output, voxel, tools, progress)?;
+                            self.look_deeper(&compared, voxel)?;
                         }
                     }
                     if let Some(segment) = rapid(output.segments, voxel.is) {
-                        self.note_new_rapid(segment, original, output, voxel, tools, progress)?;
+                        self.note_new_rapid(&compared, segment, voxel)?;
                     }
                 }
             }
@@ -174,17 +184,11 @@ impl Comparison {
 
     /// Counts a voxel that differs away from the surface, unless the program that
     /// left it all but cuts it.
-    fn look_deeper(
-        &mut self,
-        original: Simulated,
-        output: Simulated,
-        voxel: Compared,
-        tools: &ToolMap,
-        progress: &dyn Progress,
-    ) -> Result<()> {
+    fn look_deeper(&mut self, slab: &Slab, voxel: Compared) -> Result<()> {
         // By the program that left it.
-        let left_by = if voxel.was == MATERIAL { original.segments } else { output.segments };
-        if !self.reaches(original.grid, voxel.at, left_by, tools, progress)? {
+        let by_original = voxel.was == MATERIAL;
+        let left_by = if by_original { slab.original.segments } else { slab.output.segments };
+        if !self.reaches(slab, voxel.at, left_by)? {
             self.deep_differences += 1;
         }
         Ok(())
@@ -192,24 +196,15 @@ impl Comparison {
 
     /// `segment` is a G0 of the output, the first to cut this voxel. Notes its
     /// line if no G0 was the first there in the original.
-    fn note_new_rapid(
-        &mut self,
-        segment: &Segment,
-        original: Simulated,
-        output: Simulated,
-        voxel: Compared,
-        tools: &ToolMap,
-        progress: &dyn Progress,
-    ) -> Result<()> {
+    fn note_new_rapid(&mut self, slab: &Slab, segment: &Segment, voxel: Compared) -> Result<()> {
         let Compared { at, was, is } = voxel;
-        if rapid(original.segments, was).is_some() || self.rapid_lines.contains(&segment.line) {
+        if rapid(slab.original.segments, was).is_some() || self.rapid_lines.contains(&segment.line) {
             return Ok(());
         }
         // A feed move cut it in the original, and one before this G0 all but
         // cuts it now.
-        let feeds = &output.segments[..is as usize - 1];
-        let cut_before =
-            was != MATERIAL && self.reaches(original.grid, at, feeds, tools, progress)?;
+        let feeds = &slab.output.segments[..is as usize - 1];
+        let cut_before = was != MATERIAL && self.reaches(slab, at, feeds)?;
         if !cut_before {
             self.rapid_lines.insert(segment.line);
         }
@@ -220,26 +215,25 @@ impl Comparison {
     /// of the center of this voxel? Not asked any more after MAX_LOOKS.
     fn reaches(
         &mut self,
-        grid: &VoxelGrid,
+        slab: &Slab,
         [x, y, z]: [usize; 3],
         segments: &[Segment],
-        tools: &ToolMap,
-        progress: &dyn Progress,
     ) -> Result<bool> {
         if self.looks == MAX_LOOKS {
             return Ok(false);
         }
         self.looks += 1;
+        let grid = slab.original.grid;
         let at = [grid.first_layer() + x, y, z];
         let center = [0, 1, 2].map(|i| grid.origin()[i] + at[i] as f64 * grid.size());
         // A grid of this voxel alone.
         let alone = blank(grid.size(), [1; 3], center)?;
         for part in segments.chunks(CANCEL_EVERY) {
-            if progress.cancelled() {
+            if slab.progress.cancelled() {
                 return Err(Error::new("cancelled"));
             }
             let found = part.iter().filter(|s| !s.rapid).any(|segment| {
-                let cutter = tools.get(&segment.tool);
+                let cutter = slab.tools.get(&segment.tool);
                 cutter.is_some_and(|c| touches(&alone, segment, c, SAME_SURFACE))
             });
             if found {
