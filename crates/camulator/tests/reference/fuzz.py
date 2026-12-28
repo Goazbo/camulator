@@ -43,6 +43,9 @@ WORKERS = 4
 # Turning work needs dexels in three directions and many more poses.
 CELL_FLAT, CELL_TURN = 0.03, 0.045
 FINEST = 0.01  # mm, the smallest voxel of a retry
+# A corner cut off at a, b, c along the axes misses the center of the voxel
+# there when 0.5 / a + 0.5 / b + 0.5 / c > 1, in voxels: at most 1.5 for all.
+MISSED = 1.5
 RETRIES = 3    # each with a smaller voxel than the one before
 # Between refsim's poses. A pointed cutter leaves ridges between them of up to
 # STEP / 2 / tan(half angle), 0.06 mm at 30 degrees, at places that move when a
@@ -1163,12 +1166,13 @@ def shrink(tools, args, job, jobtext, kind, rapid_before):
 
 def passes_finer(tools, args, job, jobtext, result):
     """The number of the retry with a smaller voxel that passes, or None. Voxels
-    can miss a film thinner than they are, and a G0 may then brush it off. What
-    is thicker is not theirs to miss, so it is not tried again."""
+    can miss a film thinner than they are, and a G0 may then brush it off. They
+    count by their center, so at a corner of the stock they can miss a piece of up
+    to MISSED voxels along each axis. What is thicker is not tried again."""
     film = getattr(result, "seen_depth", 0)
     differs = "stock differs" in result.problems
     if (not set(result.problems) <= {"stock differs", "rapids cut more", "camulator's own verification failed"}
-            or differs and getattr(result, "depth", 9) >= job["voxel"]):
+            or differs and getattr(result, "depth", 9) >= MISSED * job["voxel"]):
         return None
     voxel = job["voxel"]
     for retry in range(1, RETRIES + 1):
