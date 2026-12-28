@@ -82,6 +82,14 @@ pub struct Simulated<'a> {
     pub segments: &'a [Segment],
 }
 
+/// One voxel in the two grids: what the original left there, and the output.
+#[derive(Clone, Copy)]
+struct Compared {
+    at: [usize; 3],
+    was: u32,
+    is: u32,
+}
+
 /// How the stock of the output differs, gathered from slabs of the two grids.
 #[derive(Default)]
 pub struct Comparison {
@@ -134,7 +142,8 @@ impl Comparison {
                 for z in 0..nz {
                     let i = y * nz + z;
                     let around = previous[i] | current[i] | next[i];
-                    let voxel = [x, y, z];
+                    // Read once: this is most of the work.
+                    let voxel = Compared { at: [x, y, z], was: a.get(x, y, z), is: b.get(x, y, z) };
                     self.count_difference(original, output, voxel, around, tools, progress)?;
                     self.note_new_rapid(original, output, voxel, tools, progress)?;
                 }
@@ -156,17 +165,17 @@ impl Comparison {
         &mut self,
         original: Simulated,
         output: Simulated,
-        [x, y, z]: [usize; 3],
+        voxel: Compared,
         around: u8,
         tools: &ToolMap,
         progress: &dyn Progress,
     ) -> Result<()> {
-        let material = original.grid.get(x, y, z) == MATERIAL;
+        let material = voxel.was == MATERIAL;
         // At the surface: something around it is of the other kind.
         let other = if material { EMPTY } else { SOLID };
         let at_surface = around & other != 0;
         self.surface_voxels += u64::from(at_surface);
-        if material == (output.grid.get(x, y, z) == MATERIAL) {
+        if material == (voxel.is == MATERIAL) {
             return Ok(());
         }
         if at_surface {
@@ -174,7 +183,7 @@ impl Comparison {
         } else {
             // By the program that left it.
             let left_by = if material { original.segments } else { output.segments };
-            if !self.reaches(original.grid, [x, y, z], left_by, tools, progress)? {
+            if !self.reaches(original.grid, voxel.at, left_by, tools, progress)? {
                 self.deep_differences += 1;
             }
         }
@@ -187,11 +196,11 @@ impl Comparison {
         &mut self,
         original: Simulated,
         output: Simulated,
-        [x, y, z]: [usize; 3],
+        voxel: Compared,
         tools: &ToolMap,
         progress: &dyn Progress,
     ) -> Result<()> {
-        let (was, is) = (original.grid.get(x, y, z), output.grid.get(x, y, z));
+        let Compared { at, was, is } = voxel;
         let Some(segment) = rapid(output.segments, is) else { return Ok(()) };
         if rapid(original.segments, was).is_some() || self.rapid_lines.contains(&segment.line) {
             return Ok(());
@@ -200,7 +209,7 @@ impl Comparison {
         // cuts it now.
         let feeds = &output.segments[..is as usize - 1];
         let cut_before =
-            was != MATERIAL && self.reaches(original.grid, [x, y, z], feeds, tools, progress)?;
+            was != MATERIAL && self.reaches(original.grid, at, feeds, tools, progress)?;
         if !cut_before {
             self.rapid_lines.insert(segment.line);
         }
