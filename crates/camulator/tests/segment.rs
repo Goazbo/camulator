@@ -24,12 +24,12 @@ fn machine() -> Machine {
         notes: String::new(),
         // A turn counts as more than 360 mm, so a move that only turns A takes
         // F as degrees per minute.
-        rotary: Some(RotaryAxis {
+        rotary: RotaryAxis {
             center: [0.0; 2],
             reversed: false,
             feed_rule: FeedRule::TurnLength { extra: 360.0, min_radius: 1.0, rotary_only_max: 360.0 },
             endless: true,
-        }),
+        },
         max_rate: [1000.0, 1000.0, 600.0, 3600.0],
         rapid_is_straight: true,
         decimals: 3,
@@ -510,7 +510,7 @@ fn minutes_follow_the_turn_length_rule_of_the_whole_move() {
     // r = 20 at the end point: 360 degrees * (40 pi + 30) / 360 / 100. The
     // radius at the end of each segment must not be used.
     let mut machine = machine();
-    machine.rotary.as_mut().unwrap().feed_rule =
+    machine.rotary.feed_rule =
         FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
     let start = [0.0, 0.0, 5.0, 0.0];
     let (_, segments) = run_on(&machine, "G1 Z20 A360 F100\n", start, 1.0);
@@ -547,19 +547,6 @@ fn an_arc_faster_than_an_axis_is_slowed_segment_by_segment() {
             assert_close(s.minutes, slowest, EPS);
         }
         assert_close(total_minutes(&segments), travel / 1000.0, 1e-4);
-    }
-}
-
-#[test]
-fn an_a_word_on_a_machine_without_an_a_axis_is_an_error() {
-    let machine = Machine { rotary: None, ..machine() };
-    // Also where it moves nothing, or is not a move at all.
-    for line in ["G0 A90", "G91 G0 A0", "G28 A0"] {
-        let text = format!("G0 X1 (A)\n{line}\n");
-        let program = parse(&text, START, &machine.dialect).unwrap();
-        let error = split(&program, &machine, &stock(), 1.0, &|| false).unwrap_err();
-        assert_eq!(error.line, Some(1), "{line}");
-        assert!(error.message.contains("no A axis"), "{error}");
     }
 }
 

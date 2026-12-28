@@ -48,7 +48,6 @@ mod tests {
         for (i, value) in presets["machines"].as_array().unwrap().iter().enumerate() {
             let machine: Machine = serde_json::from_value(value.clone()).unwrap();
             machine.validate().unwrap();
-            assert!(machine.rotary.is_some(), "{}", machine.name);
             // The first is the Z1, whose numbers have a source.
             assert_eq!(machine.name.ends_with(MARK), i > 0, "{}", machine.name);
             assert_eq!(machine.notes.starts_with("AI, unverified: "), i > 0, "{}", machine.name);

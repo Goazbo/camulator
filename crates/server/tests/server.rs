@@ -349,10 +349,11 @@ impl Server {
 
 // jobs
 
-/// The only place that builds a machine. Every job here has 3 axes.
+/// The only place that builds a machine. The programs here never turn A.
 fn machine() -> Value {
     json!({
-        "name": "test", "notes": "made up", "rotary": null,
+        "name": "test", "notes": "made up",
+        "rotary": {"center": [0.0, 0.0], "reversed": false, "feed_rule": "Path", "endless": false},
         "max_rate": [1200.0, 1200.0, 1200.0, 36000.0],
         "rapid_is_straight": true, "decimals": 3,
         "dialect": {"drop_turns": null, "return_a": null, "max_line_length": null, "firmware": "Standard"}
@@ -572,10 +573,9 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     let retract = json!({"lowest": lowest, "recommended": 5.0, "highest": 5.0});
     let wanted = json!({
         "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": [],
-        // Only X of G1 X2 and G1 X3: after M6 the machine may be anywhere. The
-        // stock of 20 x 10 x 5 has Z0 on top.
+        // Only X: the stock turns under Y and Z.
         "ranges": {"program": [[2.0, 3.0], null, null],
-                   "stock": [[0.0, 20.0], [-5.0, 5.0], [-5.0, 0.0]]}
+                   "stock": [[0.0, 20.0], null, null]}
     });
     assert_eq!(server.fetch("/api/job/estimate"), wanted);
     // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540
@@ -720,7 +720,7 @@ fn a_machine_is_put_replaced_and_deleted() {
         server.request("DELETE", &path, None).error(404);
     }
     // Nothing is left over, such as a temporary file.
-    assert_eq!(names_in(&dir), ["generic-3-axis.json"]);
+    assert_eq!(names_in(&dir), ["generic-4-axis.json"]);
 }
 
 #[test]
@@ -734,7 +734,7 @@ fn a_file_made_by_hand_keeps_its_name() {
     let listed = server.fetch("/api/machines");
     assert!(listed["machines"].as_array().unwrap().contains(&json!({"name": name, "machine": machine()})));
     assert_eq!(server.request("DELETE", path, None).status, 204);
-    assert_eq!(names_in(&dir), ["generic-3-axis.json"]);
+    assert_eq!(names_in(&dir), ["generic-4-axis.json"]);
 }
 
 #[test]
@@ -933,7 +933,7 @@ fn a_foreign_origin_is_refused_and_no_cors_header_is_sent() {
         server.send("POST", "/api/simulate", &headers, Some(b"")).error(403);
         let one = machine().to_string();
         server.send("PUT", "/api/machines/x", &headers, Some(one.as_bytes())).error(403);
-        server.send("DELETE", "/api/machines/generic-3-axis", &headers, None).error(403);
+        server.send("DELETE", "/api/machines/generic-4-axis", &headers, None).error(403);
     }
     let listed = server.fetch("/api/machines")["machines"].clone();
     assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");

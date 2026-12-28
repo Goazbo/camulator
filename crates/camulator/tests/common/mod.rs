@@ -145,7 +145,7 @@ pub fn machine() -> Machine {
     Machine {
         name: "test".into(),
         notes: String::new(),
-        rotary: Some(table()),
+        rotary: table(),
         max_rate: [3000.0, 3000.0, 1000.0, 3600.0],
         rapid_is_straight: true,
         decimals: 3,

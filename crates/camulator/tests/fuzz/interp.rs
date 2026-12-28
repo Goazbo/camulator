@@ -105,7 +105,7 @@ impl Step {
     /// written for it: the firmware takes the radius once for each 5 mm, and
     /// camulator does so for an arc too.
     pub fn wobble(&self, machine: &Machine) -> f64 {
-        let surface = machine.rotary.map_or(false, |r| r.feed_rule == FeedRule::SurfaceSpeed);
+        let surface = machine.rotary.feed_rule == FeedRule::SurfaceSpeed;
         let one_radius = self.arc.is_none() && self.path() <= 5.0;
         if !surface || one_radius || self.from[3] == self.to[3] {
             return 0.0;
@@ -126,8 +126,7 @@ impl Step {
         for i in 0..pieces {
             let t = |i: usize| a + (b - a) * i as f64 / pieces as f64;
             let (from, to) = (self.at(t(i)), self.at(t(i + 1)));
-            let axes = if machine.rotary.is_some() { 4 } else { 3 };
-            let fastest = (0..axes)
+            let fastest = (0..4)
                 .map(|k| (to[k] - from[k]).abs() / machine.max_rate[k])
                 .fold(0.0, f64::max);
             // With a seek rate G0 runs along the path, the turn not counted.
@@ -150,27 +149,24 @@ impl Step {
                 continue;
             }
             let path = self.path() * (b - a) / pieces as f64;
-            let mut distance = path;
-            if let Some(rotary) = &machine.rotary {
-                let degrees = (to[3] - from[3]).abs();
-                let only_turns = self.path() < 1e-9;
-                distance = match rotary.feed_rule {
-                    FeedRule::SurfaceSpeed if degrees <= 1e-5 => path,
-                    FeedRule::SurfaceSpeed => self.surface(t(i), t(i + 1)),
-                    FeedRule::Path if only_turns => degrees,
-                    FeedRule::Path => path,
-                    FeedRule::AllAxes => (path * path + degrees * degrees).sqrt(),
-                    FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
-                        let radius = self.to[1].hypot(self.to[2]).max(min_radius);
-                        let turn = std::f64::consts::TAU * radius + extra;
-                        if only_turns {
-                            degrees * turn.min(rotary_only_max) / 360.0
-                        } else {
-                            path.max(degrees * turn / 360.0)
-                        }
+            let degrees = (to[3] - from[3]).abs();
+            let only_turns = self.path() < 1e-9;
+            let distance = match machine.rotary.feed_rule {
+                FeedRule::SurfaceSpeed if degrees <= 1e-5 => path,
+                FeedRule::SurfaceSpeed => self.surface(t(i), t(i + 1)),
+                FeedRule::Path if only_turns => degrees,
+                FeedRule::Path => path,
+                FeedRule::AllAxes => (path * path + degrees * degrees).sqrt(),
+                FeedRule::TurnLength { extra, min_radius, rotary_only_max } => {
+                    let radius = self.to[1].hypot(self.to[2]).max(min_radius);
+                    let turn = std::f64::consts::TAU * radius + extra;
+                    if only_turns {
+                        degrees * turn.min(rotary_only_max) / 360.0
+                    } else {
+                        path.max(degrees * turn / 360.0)
                     }
-                };
-            }
+                }
+            };
             total += fastest.max(distance / self.feed);
         }
         total

@@ -454,7 +454,7 @@ fn a_move_that_turns_a_matches_brute_force() {
 /// sweeps in a column of voxels is not one run.
 fn tilting_moves() -> (Stock, Vec<Segment>) {
     let mut machine = machine();
-    machine.rotary = Some(RotaryAxis { center: [-1.62, 0.86], ..table() });
+    machine.rotary = RotaryAxis { center: [-1.62, 0.86], ..table() };
     let shape = StockShape::Box { x: 10.14, y: 8.9, z: 11.39 };
     let stock = Stock { xy_zero: [5.07, 0.0], ..centerline_stock(shape) };
     let text = "F1421\nG1 Z-6.1 A189\nY-7.7\nY10.2 A-365\n";

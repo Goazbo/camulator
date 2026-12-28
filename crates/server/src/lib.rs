@@ -25,7 +25,7 @@ use camulator::analysis::Settings;
 use camulator::geom::{Error, Result};
 use camulator::job::{Job, Optimized, Simulation};
 use camulator::gcode::Dialect;
-use camulator::machine::Machine;
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::optimize::OptimizeSettings;
 use camulator::sim::Progress;
 use camulator::stock::{Stock, StockShape, ZZero};
@@ -74,7 +74,7 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
     if !machines.exists() {
         std::fs::create_dir_all(&machines)
             .map_err(|e| fail(format!("create {}", machines.display()), e))?;
-        generic_machine().save(&machines.join("generic-3-axis.json"))?;
+        generic_machine().save(&machines.join("generic-4-axis.json"))?;
     }
     let job = saved_job(&data_dir).unwrap_or_else(|| first_job(&machines));
     let state = State::new(job);
@@ -101,9 +101,14 @@ fn accept(listener: &TcpListener, server: &Arc<Server>) {
 
 fn generic_machine() -> Machine {
     Machine {
-        name: "Generic 3 axis".to_string(),
+        name: "Generic 4 axis".to_string(),
         notes: "Made up defaults. Copy this file and enter the numbers of your machine.".to_string(),
-        rotary: None,
+        rotary: RotaryAxis {
+            center: [0.0, 0.0],
+            reversed: false,
+            feed_rule: FeedRule::Path,
+            endless: false,
+        },
         max_rate: [1000.0, 1000.0, 600.0, 3600.0],
         rapid_is_straight: false,
         decimals: 3,

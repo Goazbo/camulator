@@ -8,7 +8,7 @@ use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::stock::{Stock, StockShape, ZZero};
 use common::{centerline_stock, table, TempDir, EPS, UP, ZERO};
 
-fn machine(rotary: Option<RotaryAxis>) -> Machine {
+fn machine(rotary: RotaryAxis) -> Machine {
     // XYZ in mm/min, A in degrees/min.
     let max_rate = [1000.0, 1000.0, 500.0, 3600.0];
     Machine { rotary, max_rate, ..common::machine() }
@@ -32,9 +32,9 @@ fn assert_near(what: &str, got: f64, expected: f64) {
 
 #[test]
 fn pose_adds_the_program_zero_then_turns_about_the_table_axis() {
-    let a = Some(table());
-    let reversed = Some(RotaryAxis { reversed: true, ..table() });
-    let off_center = Some(RotaryAxis { center: [2.0, 3.0], ..table() });
+    let a = table();
+    let reversed = RotaryAxis { reversed: true, ..table() };
+    let off_center = RotaryAxis { center: [2.0, 3.0], ..table() };
     let round = round_stock();
     // Program zero = (5, 3, 20) in the stock frame.
     let surface = Stock { z_zero: ZZero::Surface, xy_zero: [5.0, 3.0], ..round_stock() };
@@ -42,9 +42,6 @@ fn pose_adds_the_program_zero_then_turns_about_the_table_axis() {
     let point = |a| [10.0, 5.0, 20.0, a];
     // (rotary axis, stock, position of the axes, tip, direction of the tool)
     for (name, rotary, stock, at, tip, direction) in [
-        // A is not an axis of this machine.
-        ("without a rotary axis only the program zero is added",
-            None, &surface, [10.0, 1.0, -2.0, 90.0], [15.0, 4.0, 18.0], UP),
         ("A0 leaves the point in place",
             a.clone(), &round, point(0.0), [10.0, 5.0, 20.0], UP),
         ("A90 turns the tool right-handed about X",
@@ -80,12 +77,7 @@ fn assert_minutes(m: &Machine, from: Axes, to: Axes, path_mm: f64, feed: Option<
 }
 
 fn with_rule(feed_rule: FeedRule) -> Machine {
-    machine(Some(RotaryAxis { feed_rule, ..table() }))
-}
-
-/// With and without an A axis.
-fn both_machines() -> [Machine; 2] {
-    [machine(None), machine(Some(table()))]
+    machine(RotaryAxis { feed_rule, ..table() })
 }
 
 #[test]
@@ -100,21 +92,20 @@ fn feed_time_is_the_path_length_over_feed() {
         // Segments are often exactly this long. F still counts.
         ("a move of exactly 1 mm", axes(1.0, 0.0, 0.0, 0.0), 1.0, 100.0, 0.01),
     ] {
-        for m in both_machines() {
-            assert_near(name, m.duration(&ZERO, &to, path, Some(Feed::Speed(feed))), expected);
-        }
+        let m = machine(table());
+        assert_near(name, m.duration(&ZERO, &to, path, Some(Feed::Speed(feed))), expected);
     }
 }
 
 #[test]
 fn full_circle_with_rotation_is_not_a_rotary_only_move() {
     let to = axes(0.0, 0.0, 0.0, 40.0);
-    assert_minutes(&machine(Some(table())), ZERO, to, 30.0, Some(100.0), 0.3);
+    assert_minutes(&machine(table()), ZERO, to, 30.0, Some(100.0), 0.3);
 }
 
 #[test]
 fn feed_time_is_limited_by_each_axis_own_speed() {
-    let m = machine(Some(table()));
+    let m = machine(table());
     let diagonal = 100.0 * 2.0_f64.sqrt();
     // (end, path length, feed, minutes)
     for (name, to, path, feed, expected) in [
@@ -136,14 +127,12 @@ fn feed_time_is_limited_by_each_axis_own_speed() {
 fn g0_time_is_that_of_the_slowest_axis() {
     // X 200/1000 = 0.2, A 360/3600 = 0.1
     let to = axes(200.0, 0.0, 0.0, 360.0);
-    for m in both_machines() {
-        assert_minutes(&m, ZERO, to, 200.0, None, 0.2);
-    }
+    assert_minutes(&machine(table()), ZERO, to, 200.0, None, 0.2);
 }
 
 #[test]
 fn g0_time_follows_the_travel_of_each_axis() {
-    let m = machine(Some(table()));
+    let m = machine(table());
     // (start, end, path length, minutes)
     for (name, from, to, path, expected) in [
         // A 720/3600 = 0.2, X 100/1000 = 0.1
@@ -160,9 +149,7 @@ fn g0_time_follows_the_travel_of_each_axis() {
 #[test]
 fn a_move_that_goes_nowhere_takes_no_time() {
     for feed in [None, Some(100.0)] {
-        for m in both_machines() {
-            assert_minutes(&m, ZERO, ZERO, 0.0, feed, 0.0);
-        }
+        assert_minutes(&machine(table()), ZERO, ZERO, 0.0, feed, 0.0);
     }
 }
 
@@ -178,14 +165,8 @@ fn square_stock(z_zero: ZZero) -> Stock {
 }
 
 fn clearance(center: [f64; 2], z_zero: ZZero) -> f64 {
-    let m = machine(Some(RotaryAxis { center, ..table() }));
+    let m = machine(RotaryAxis { center, ..table() });
     m.clearance_z(&square_stock(z_zero), 5.0)
-}
-
-#[test]
-fn clearance_on_a_machine_without_a_rotary_axis_is_above_the_largest_radius_too() {
-    let got = machine(None).clearance_z(&square_stock(ZZero::Centerline), 5.0);
-    assert_near("no rotary axis", got, 30.0);
 }
 
 #[test]
@@ -214,14 +195,13 @@ fn assert_invalid(m: Machine) {
 
 #[test]
 fn validate_accepts_three_and_four_axis_machines() {
-    assert!(machine(None).validate().is_ok());
-    assert!(machine(Some(table())).validate().is_ok());
+    assert!(machine(table()).validate().is_ok());
 }
 
 #[test]
 fn validate_rejects_a_center_that_is_not_finite() {
     for bad in [f64::NAN, f64::INFINITY] {
-        assert_invalid(machine(Some(RotaryAxis { center: [bad, 0.0], ..table() })));
+        assert_invalid(machine(RotaryAxis { center: [bad, 0.0], ..table() }));
     }
 }
 
@@ -229,7 +209,7 @@ fn validate_rejects_a_center_that_is_not_finite() {
 fn validate_rejects_an_unusable_speed_limit_on_an_axis_the_machine_has() {
     for index in [0, 1, 2, 3] {
         for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let mut m = machine(Some(table()));
+            let mut m = machine(table());
             m.max_rate[index] = bad;
             assert_invalid(m);
         }
@@ -259,8 +239,8 @@ fn every_shipped_machine_file_loads_and_says_where_its_numbers_come_from() {
 #[test]
 fn a_machine_file_survives_a_round_trip() {
     let dir = TempDir::new();
-    let mut m = machine(Some(table()));
-    m.rotary = Some(RotaryAxis { feed_rule: TURN_LENGTH, ..table() });
+    let mut m = machine(table());
+    m.rotary = RotaryAxis { feed_rule: TURN_LENGTH, ..table() };
     m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), return_a: Some("G92.4 A0 R0".to_string()), max_line_length: Some(63), firmware: Firmware::MakeraCommunity { seek_rate: 2000.0 } };
     m.save(&dir.file("m.json")).unwrap();
     assert_eq!(Machine::load(&dir.file("m.json")).unwrap(), m);
@@ -274,7 +254,7 @@ fn the_firmware_loads_in_every_old_form_and_the_new_one() {
     let community = Some(MakeraCommunity { seek_rate: 2000.0 });
     let dir = TempDir::new();
     let path = dir.file("m.json");
-    let good = serde_json::to_value(machine(None)).unwrap();
+    let good = serde_json::to_value(machine(table())).unwrap();
     for (fields, expected) in [
         ("", Some(Standard)),
         (r#""rapid_has_own_feed": false"#, Some(Standard)),
@@ -314,7 +294,7 @@ fn the_firmware_loads_in_every_old_form_and_the_new_one() {
 #[test]
 fn a_bad_machine_file_is_an_error_that_names_the_file() {
     let dir = TempDir::new();
-    let good = serde_json::to_value(machine(None)).unwrap();
+    let good = serde_json::to_value(machine(table())).unwrap();
     let mut misspelled = good.clone();
     misspelled["rapid_is_strait"] = true.into();
     let mut invalid = good.clone();
@@ -341,9 +321,26 @@ fn validate_rejects_a_bad_feed_rule_or_dialect() {
     assert_invalid(with_rule(zero_length));
     let zero_max = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 0.0 };
     assert_invalid(with_rule(zero_max));
-    let mut m = machine(Some(table()));
+    let mut m = machine(table());
     m.dialect.max_line_length = Some(0);
     assert_invalid(m);
+}
+
+#[test]
+fn a_machine_without_an_a_axis_is_refused_and_told_why() {
+    let dir = TempDir::new();
+    let path = dir.file("m.json");
+    let mut json = serde_json::to_value(machine(table())).unwrap();
+    for absent in [false, true] {
+        if absent {
+            assert!(json.as_object_mut().unwrap().remove("rotary").is_some());
+        } else {
+            json["rotary"] = serde_json::Value::Null;
+        }
+        std::fs::write(&path, json.to_string()).unwrap();
+        let error = Machine::load(&path).unwrap_err().message;
+        assert!(error.contains("camulator needs a machine with an A axis"), "{absent}: {error}");
+    }
 }
 
 /// A line that cannot be read would only fail later, with every program.
@@ -360,7 +357,7 @@ fn a_command_line_that_is_none_is_not_saved() {
         (back, "hello", "the line that returns A"),
         (back, "G92.4 A5 R0", "the line that returns A"),
     ] {
-        let mut m = machine(Some(table()));
+        let mut m = machine(table());
         set(&mut m, line.to_string());
         let error = m.save(&dir.file("m.json")).expect_err(line);
         assert!(error.message.starts_with(words), "{line:?}: {error}");
@@ -432,18 +429,12 @@ fn assert_distance(m: &Machine, from: Axes, to: Axes, path_mm: f64, expected: f6
 #[test]
 fn feed_distance_without_turning_a_is_the_xyz_path() {
     let to = axes(30.0, 0.0, 0.0, 0.0);
-    for m in both_machines() {
-        assert_distance(&m, ZERO, to, 30.0, 30.0);
-    }
-    // Degrees mean nothing to a machine without an A axis.
-    assert_distance(&machine(None), ZERO, axes(30.0, 0.0, 0.0, 40.0), 30.0, 30.0);
+    assert_distance(&machine(table()), ZERO, to, 30.0, 30.0);
 }
 
 #[test]
 fn feed_distance_of_an_arc_is_its_path() {
-    for m in both_machines() {
-        assert_distance(&m, ZERO, ZERO, 20.0 * PI, 20.0 * PI);
-    }
+    assert_distance(&machine(table()), ZERO, ZERO, 20.0 * PI, 20.0 * PI);
 }
 
 #[test]
@@ -510,10 +501,9 @@ fn feed_rules_in_a_machine_file_are_a_name_or_numbers() {
 
 #[test]
 fn feed_distance_ignores_the_axis_limits_and_nothing_has_none() {
-    for m in both_machines() {
-        assert_distance(&m, ZERO, axes(100.0, 0.0, 0.0, 0.0), 100.0, 100.0);
-        assert_distance(&m, ZERO, ZERO, 0.0, 0.0);
-    }
+    let m = machine(table());
+    assert_distance(&m, ZERO, axes(100.0, 0.0, 0.0, 0.0), 100.0, 100.0);
+    assert_distance(&m, ZERO, ZERO, 0.0, 0.0);
 }
 
 #[test]
@@ -524,7 +514,7 @@ fn an_inverse_time_move_takes_its_minutes_but_no_axis_goes_faster_than_its_limit
         rotary_only_max: 360.0,
     }];
     for feed_rule in rules {
-        let m = machine(Some(RotaryAxis { feed_rule, ..table() }));
+        let m = machine(RotaryAxis { feed_rule, ..table() });
         let minutes = |to: Axes, path, minutes| m.duration(&ZERO, &to, path, Some(Feed::Minutes(minutes)));
         assert_near("whatever the F rule", minutes(axes(100.0, 0.0, 0.0, 7200.0), 100.0, 3.0), 3.0);
         assert_near("only A", minutes(axes(0.0, 0.0, 0.0, 90.0), 0.0, 0.5), 0.5);

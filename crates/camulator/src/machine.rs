@@ -3,7 +3,8 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::files::{file_error, read_json, write_json};
 use crate::gcode::{Dialect, Feed, Motion, Move};
@@ -18,7 +19,7 @@ const NO_TRAVEL: f64 = 1e-5;
 
 /// A table that turns the stock about a line along X.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct RotaryAxis {
     /// Y and Z of the axis, in the stock frame.
     pub center: [f64; 2],
@@ -28,6 +29,30 @@ pub struct RotaryAxis {
     /// that the original has.
     #[serde(default)]
     pub endless: bool,
+}
+
+impl Serialize for RotaryAxis {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        // The derived one.
+        RotaryAxis::serialize(self, serializer)
+    }
+}
+
+/// Like the derived one, but a file without the axis, or with null for it, gets
+/// a sentence that says why it is refused.
+impl<'de> Deserialize<'de> for RotaryAxis {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        struct Stated(RotaryAxis);
+        impl<'de> Deserialize<'de> for Stated {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+                RotaryAxis::deserialize(from).map(Stated)
+            }
+        }
+        match Option::<Stated>::deserialize(from)? {
+            Some(Stated(axis)) => Ok(axis),
+            None => Err(D::Error::custom("camulator needs a machine with an A axis")),
+        }
+    }
 }
 
 /// How F counts turning, see clarified_architecture.txt section 4.
@@ -59,8 +84,8 @@ pub struct Machine {
     pub name: String,
     /// Where the numbers come from. Shown to the user.
     pub notes: String,
-    /// The A axis, if the machine has one.
-    pub rotary: Option<RotaryAxis>,
+    /// The A axis.
+    pub rotary: RotaryAxis,
     /// mm/min or degrees/min.
     pub max_rate: Axes,
     pub rapid_is_straight: bool,
@@ -85,15 +110,13 @@ impl Machine {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let Some(a) = &self.rotary {
-            if !a.center.iter().all(|&c| sane(c)) {
-                return Err(Error::new(format!("center of axis A is not a point: {:?}", a.center)));
-            }
-            a.feed_rule.validate()?;
+        let a = &self.rotary;
+        if !a.center.iter().all(|&c| sane(c)) {
+            return Err(Error::new(format!("center of axis A is not a point: {:?}", a.center)));
         }
-        for index in self.axes() {
-            let letter = ['X', 'Y', 'Z', 'A'][index];
-            positive(&format!("speed limit of axis {letter}"), self.max_rate[index])?;
+        a.feed_rule.validate()?;
+        for (letter, rate) in ['X', 'Y', 'Z', 'A'].iter().zip(self.max_rate) {
+            positive(&format!("speed limit of axis {letter}"), rate)?;
         }
         if let Some(rate) = self.dialect.firmware.seek_rate() {
             positive("seek rate", rate)?;
@@ -107,16 +130,13 @@ impl Machine {
     pub fn pose(&self, stock: &Stock, at: &Axes) -> Pose {
         let zero = stock.program_zero();
         let mut tip = [at[0] + zero[0], at[1] + zero[1], at[2] + zero[2]];
-        let mut axis = [0.0, 0.0, 1.0];
-        if let Some(a) = &self.rotary {
-            let degrees = if a.reversed { -at[3] } else { at[3] };
-            let (sin, cos) = degrees.to_radians().sin_cos();
-            let [y, z] = [tip[1] - a.center[0], tip[2] - a.center[1]];
-            tip[1] = a.center[0] + (y * cos - z * sin);
-            tip[2] = a.center[1] + (z * cos + y * sin);
-            axis = [0.0, -sin, cos];
-        }
-        Pose { tip, axis }
+        let a = &self.rotary;
+        let degrees = if a.reversed { -at[3] } else { at[3] };
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let [y, z] = [tip[1] - a.center[0], tip[2] - a.center[1]];
+        tip[1] = a.center[0] + (y * cos - z * sin);
+        tip[2] = a.center[1] + (z * cos + y * sin);
+        Pose { tip, axis: [0.0, -sin, cos] }
     }
 
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
@@ -132,7 +152,7 @@ impl Machine {
     /// The minutes that the slowest axis needs at its own limit.
     pub fn limit_minutes(&self, from: &Axes, to: &Axes) -> f64 {
         let travel = |index: usize| (to[index] - from[index]).abs();
-        self.axes().map(|index| travel(index) / self.max_rate[index]).fold(0.0, f64::max)
+        (0..4).map(|index| travel(index) / self.max_rate[index]).fold(0.0, f64::max)
     }
 
     /// The time that F asks for. Ignores the axis limits.
@@ -151,12 +171,8 @@ impl Machine {
     /// What F divides to give the time: the XYZ path, or more when A turns.
     /// Ignores the axis limits.
     pub fn feed_distance(&self, from: &Axes, to: &Axes, path_mm: f64) -> f64 {
-        let a = match &self.rotary {
-            Some(a) => a,
-            None => return path_mm,
-        };
         let degrees = (to[3] - from[3]).abs();
-        let (extra, min_radius, rotary_only_max) = match a.feed_rule {
+        let (extra, min_radius, rotary_only_max) = match self.rotary.feed_rule {
             FeedRule::Path if path_mm > 0.0 => return path_mm,
             FeedRule::Path | FeedRule::AllAxes => return path_mm.hypot(degrees),
             FeedRule::SurfaceSpeed => return surface_distance(from, to, path_mm),
@@ -177,7 +193,7 @@ impl Machine {
     /// whole would.
     pub(crate) fn piece_speed(&self, m: &Move, a: f64, b: f64, speed: f64) -> f64 {
         let path = m.path_mm();
-        let surface = self.rotary.map_or(false, |r| r.feed_rule == FeedRule::SurfaceSpeed);
+        let surface = self.rotary.feed_rule == FeedRule::SurfaceSpeed;
         // A long move or an arc is cut into pieces by the firmware, each at its
         // own radius: the same F does the same there.
         let cut = matches!(m.motion, Motion::Arc { .. }) || path > LINE_PIECE;
@@ -198,13 +214,8 @@ impl Machine {
     /// Z in program coordinates that is `clearance` above the stock however far
     /// A has turned it: above its largest radius.
     pub fn clearance_z(&self, stock: &Stock, clearance: f64) -> f64 {
-        let [y, z] = self.rotary.as_ref().map_or([0.0; 2], |a| a.center);
+        let [y, z] = self.rotary.center;
         z + stock.max_radius() + y.hypot(z) + clearance - stock.program_zero()[2]
-    }
-
-    /// Indices into Axes of the axes this machine has.
-    fn axes(&self) -> std::ops::Range<usize> {
-        0..if self.rotary.is_some() { 4 } else { 3 }
     }
 }
 

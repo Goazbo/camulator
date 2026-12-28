@@ -924,7 +924,7 @@ def machine_editor(b, work):
     before = server_job(b)["machine"]
     b.click("#machNew")
     assert b.js("document.activeElement.id") == "machName"
-    assert value(b, "#machName") == "New machine" and b.js("document.querySelector('#machRotary').checked")
+    assert value(b, "#machName") == "New machine"
     b.enter("#machName", "Fräse 2 / <i>")
     save_machine(b)
     new = read("frase-2-i")
@@ -951,10 +951,7 @@ def machine_editor(b, work):
     assert not seen(b, "#machExtra")
     b.enter("#machRule", "TurnLength")
     assert value(b, "#machExtra") == "30"
-    b.click("#machRotary")
-    assert not any(seen(b, f"#{i}") for i in ("machA", "machCenterY", "machEndless", "machRule", "machExtra"))
-    b.click("#machRotary")
-    assert seen(b, "#machA") and value(b, "#machExtra") == "30"
+    assert all(seen(b, f"#{i}") for i in ("machA", "machCenterY", "machEndless", "machRule"))
 
     # Every field reaches the file.
     choose(b, "#machList", "Fräse 2 / <i>")
@@ -995,12 +992,11 @@ def machine_editor(b, work):
     b.enter("#machFirmware", "Standard")
     save_machine(b)
     assert read("frase-2-i")["dialect"]["firmware"] == "Standard"
-    b.click("#machRotary")
     b.enter("#machDrop", "")
     b.enter("#machLength", "")
     save_machine(b)
     saved = read("frase-2-i")
-    assert saved["rotary"] is None and saved["dialect"]["drop_turns"] is None
+    assert saved["dialect"]["drop_turns"] is None
     assert saved["dialect"]["max_line_length"] is None
 
     # Errors are shown, and nothing is written.
@@ -1075,7 +1071,7 @@ def machine_editor(b, work):
     order = b.js("""[...document.querySelectorAll('#machineEditor :is(select, input, textarea, button)')]
         .filter((e) => !e.disabled && e.getClientRects().length).map((e) => e.id)""")
     assert order[:4] == ["machList", "machNew", "machCopy", "machDelete"] and order[-2:] == ["machSave", "machClose"]
-    assert len(order) == 27, order
+    assert len(order) == 26, order
     b.js("document.querySelector('#machList').focus()")
     walk = ["machList"] + [b.tab() for _ in order[1:]]
     assert walk == order, (walk, order)

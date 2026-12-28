@@ -1583,7 +1583,7 @@ fn an_inserted_code_respects_the_line_length() {
 fn turn_length() -> Machine {
     let feed_rule = FeedRule::TurnLength { extra: 30.0, min_radius: 1.0, rotary_only_max: 360.0 };
     Machine {
-        rotary: Some(RotaryAxis { feed_rule, ..table() }),
+        rotary: RotaryAxis { feed_rule, ..table() },
         ..machine()
     }
 }
@@ -2969,7 +2969,7 @@ fn rapid_part_of_arc() -> Edit {
 #[test]
 fn the_f_of_a_part_at_a_surface_speed() {
     let mut machine = community();
-    machine.rotary = Some(RotaryAxis { feed_rule: FeedRule::SurfaceSpeed, ..table() });
+    machine.rotary = RotaryAxis { feed_rule: FeedRule::SurfaceSpeed, ..table() };
     let speed_of_rest = |text: &str| {
         let (out, moves) = moves_of(text, &[rapid((1, 0.0), (1, 0.5))], &machine);
         match moves.last() {

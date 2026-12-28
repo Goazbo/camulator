@@ -14,7 +14,8 @@ the load on the cutter is high. If a program has nothing to improve, the
 output is identical to the input, byte for byte.
 
 In scope:
-  - 3 axis programs, and 4 axis ones where a table turns the stock about X (A).
+  - 4 axis programs, where a table turns the stock about X (A). A program that
+    never turns A works too, but gets no special treatment.
   - G0 G1 G2 G3. Everything else keeps its place in the file.
   - Flat, ball nose, V and tapered ball nose cutters.
   - Input from simple CAM tools: Kiri:Moto, DeskProto, Makera Studio.
@@ -227,13 +228,12 @@ that tool has cutting feed segments. A segment of zero minutes has load 0.
 
 The machine is a settings file.
 
-Settings: the A axis if there is one (center in Y and Z, sign, F rule), speed
-limit per axis, whether G0 moves in a straight line, the controller's decimals. A
-is always a table along X. An A word on a machine without an A axis is an error.
+Settings: the A axis (center in Y and Z, sign, F rule), speed limit per axis,
+whether G0 moves in a straight line, the controller's decimals. Every machine has
+an A axis, a table along X; a file without one is refused.
 
-Feed distance is what F divides to give the time. Without turning A, and so
-always on a machine without an A axis, it is the XYZ path. The F rule says how
-turning counts:
+Feed distance is what F divides to give the time. Without turning A it is the XYZ
+path. The F rule says how turning counts:
   "Path"     The XYZ path; degrees if only A turns. LinuxCNC, by its manual, and
              grblHAL with its rotary fix on.
   "AllAxes"  The length over all axes, a degree as long as a mm. FluidNC and

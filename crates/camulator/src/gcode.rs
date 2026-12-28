@@ -10,7 +10,7 @@ mod block;
 mod dialect;
 mod interpreter;
 
-use block::{a_number, without_bom, Block, DropTurns, Words, G92};
+use block::{a_number, without_bom, Block, DropTurns, G92};
 pub use dialect::{Dialect, Feed, Firmware};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,18 +245,6 @@ impl Program {
             .map(|m| m.tool)
             .collect();
         tools.into_iter().collect()
-    }
-
-    /// The first line with an A word, whatever the line does with it.
-    pub(crate) fn first_a_word(&self) -> Option<LineId> {
-        // Reading the words takes a while, so only of lines with such a letter.
-        let has_a = |line: &&Line| {
-            if !line.text.bytes().any(|b| b.eq_ignore_ascii_case(&b'a')) {
-                return false;
-            }
-            Words::read(without_bom(&line.text)).is_ok_and(|(words, _)| words.has(b'A'))
-        };
-        self.lines.iter().find(has_a).map(|line| line.id)
     }
 }
 

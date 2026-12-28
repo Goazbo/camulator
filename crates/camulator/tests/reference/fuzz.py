@@ -708,7 +708,7 @@ def refjob_of(job):
     stock, zero = job["stock"], job["stock"]["xy_zero"]
     surface = stock["z_zero"] == "Surface"
     turns = re.search(r"(?i)A\s*[-+]?[\d.]", job["gcode"]) is not None
-    center = (job["machine"]["rotary"] or {}).get("center", [0.0, 0.0])
+    center = job["machine"]["rotary"].get("center", [0.0, 0.0])
     if "Box" in stock["shape"]:
         b = stock["shape"]["Box"]
         zero_z = b["z"] if surface else b["z"] / 2
@@ -732,7 +732,7 @@ def refjob_of(job):
             tools[int(n)] = ("v", [v["diameter"], v["angle"], v["tip_diameter"]])
         else:
             tools[int(n)] = ("taper", [2 * v["tip_radius"], v["angle"] / 2, v["diameter"]])
-    reversed_ = (job["machine"]["rotary"] or {}).get("reversed", False)
+    reversed_ = job["machine"]["rotary"].get("reversed", False)
     return {"stock": ref, "sense": "stock" if reversed_ else "tool", "tools": tools,
             "start_tool": 0 if 0 in tools else None}
 
@@ -1086,7 +1086,7 @@ def check(tools, args, job, jobtext, name="case"):
     used = re.search(r"(?m)^retract height (-?[\d.]+) mm", p.stdout)
     wrong = out_of_range(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"),
                          float(used[1]) if used else 0.0,
-                         (machine["rotary"] or {}).get("endless", False), machine["decimals"])
+                         machine["rotary"].get("endless", False), machine["decimals"])
     if wrong:
         result.problems["out of range"] = wrong
     one, two = lost["orig"], lost["opt"]

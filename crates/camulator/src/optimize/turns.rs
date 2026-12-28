@@ -42,7 +42,7 @@ impl Turns {
             following = kind.map(|found| (i, found)).or(following);
             next[i] = following;
         }
-        let endless = machine.rotary.as_ref().is_some_and(|a| a.endless);
+        let endless = machine.rotary.endless;
         Turns { next, endless, skipped: (None, 0) }
     }
 

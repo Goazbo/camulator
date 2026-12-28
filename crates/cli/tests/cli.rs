@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use camulator::analysis::Settings;
 use camulator::job::Job;
 use camulator::gcode::Dialect;
-use camulator::machine::Machine;
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{OptimizeSettings, SlowDown};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
@@ -56,7 +56,12 @@ fn machine() -> Machine {
     Machine {
         name: "test".to_string(),
         notes: "made up".to_string(),
-        rotary: None,
+        rotary: RotaryAxis {
+            center: [0.0, 0.0],
+            reversed: false,
+            feed_rule: FeedRule::Path,
+            endless: false,
+        },
         max_rate: [120.0, 120.0, 120.0, 3600.0],
         rapid_is_straight: true,
         decimals: 3,

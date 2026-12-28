@@ -5,7 +5,7 @@ of that stock, and writes a new program with less time spent cutting air. It is
 for people with a rotary axis, a table that turns the stock about X (A), and
 programs from CAM tools such as Kiri:Moto, DeskProto or Makera Studio. It also
 shows where the load on the cutter is high, and can slow down those cuts. A
-program that never turns A works too, but other optimizers do that. A program
+program that never turns A works too, but gets no special treatment. A program
 with nothing to improve comes out byte for byte the same.
 
 ## Build and start

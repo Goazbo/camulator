@@ -843,21 +843,6 @@ fn the_recommended_height_is_above_the_stocks_largest_radius_turning_or_not() {
     }
 }
 
-// ---------------------------------------------------------------- without an A axis
-
-#[test]
-fn a_3_axis_machine_can_be_relinked() {
-    let machine = Machine {
-        rotary: None,
-        rapid_is_straight: false,
-        ..machine()
-    };
-    let program = program("G1 X10 Y1 F600\n");
-    let (segments, analysis) = analysed(&program, &[AIR10]);
-    let plan = plan(&program, &segments, &analysis, &machine, &stock(), &settings()).unwrap();
-    assert_plan(plan, &[relink((0, 0.0), (0, 1.0), max_radius(), 1.0)]);
-}
-
 // ---------------------------------------------------------------- settings
 
 type Field = fn(&mut OptimizeSettings) -> &mut f64;

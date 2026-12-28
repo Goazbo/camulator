@@ -81,7 +81,7 @@ fn out_of_range(
 ) {
     let mut allowed = ranges(original);
     allowed[2].high = allowed[2].high.max(retract_z);
-    let limited_a = machine.rotary.as_ref().is_some_and(|a| !a.endless);
+    let limited_a = !machine.rotary.endless;
     // The output is rounded, more where lines must be short.
     let tolerance = match machine.dialect.max_line_length {
         Some(_) => 1.5 * 10f64.powi(-i32::from(machine.decimals)),
@@ -181,7 +181,7 @@ impl Block<'_> {
             low: ranges[0].low + zero[0] - margin,
             high: ranges[0].high + zero[0] + margin,
         };
-        let [y, z] = self.machine.rotary.as_ref().map_or([0.0; 2], |a| a.center);
+        let [y, z] = self.machine.rotary.center;
         let r = self.retract_z + zero[2] - z;
         (r > 0.0).then(|| Shape {
             low: [x.low, y - r, z - r],

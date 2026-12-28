@@ -726,7 +726,7 @@ fn bounds(
 ) -> Result<(), String> {
     let tol = 3.0 * tolerance(job) + 1e-5;
     let retract = done.retract_z;
-    let endless = job.machine.rotary.as_ref().is_some_and(|a| a.endless);
+    let endless = job.machine.rotary.endless;
     let steps: Vec<Step> = input.iter().filter_map(|l| l.step).collect();
     let mut range = [[f64::INFINITY, f64::NEG_INFINITY]; 4];
     let samples = |step: &Step| {

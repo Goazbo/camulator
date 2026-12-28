@@ -18,9 +18,9 @@ pub fn job(seed: u64) -> Job {
     for _ in 0..8 {
         r.below(2);
     }
-    let rotary = r.below(5) < 3;
-    let machine = machine(&mut r, rotary);
-    let shape = if rotary && !r.chance(4) || r.chance(6) {
+    let turning = r.below(5) < 3;
+    let machine = machine(&mut r, turning);
+    let shape = if turning && !r.chance(4) || r.chance(6) {
         StockShape::Cylinder { length: r.between(6.0, 30.0), diameter: r.between(5.0, 18.0) }
     } else {
         StockShape::Box { x: r.between(6.0, 30.0), y: r.between(5.0, 25.0), z: r.between(5.0, 14.0) }
@@ -70,7 +70,7 @@ pub fn job(seed: u64) -> Job {
         (high[2] + 15.0).round(),
         0.0,
     ];
-    let mut writer = Writer::new(&mut r, &machine, low, high, count, start);
+    let mut writer = Writer::new(&mut r, &machine, turning, low, high, count, start);
     writer.voxel = voxel;
     writer.program();
     let gcode = writer.finish();
@@ -85,8 +85,9 @@ pub fn job(seed: u64) -> Job {
     Job { gcode, stock, machine, tools, start, voxel, granularity, analysis, optimize }
 }
 
-pub fn machine(r: &mut Random, rotary: bool) -> Machine {
-    let rotary = rotary.then(|| {
+/// `turning` is whether the programs for it turn A.
+pub fn machine(r: &mut Random, turning: bool) -> Machine {
+    let rotary = {
         let center = if r.chance(2) {
             [0.0, 0.0]
         } else {
@@ -101,7 +102,7 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
         let rules = [feed_rule, feed_rule, FeedRule::Path, FeedRule::AllAxes, FeedRule::SurfaceSpeed];
         let feed_rule = r.pick(&rules);
         RotaryAxis { center, reversed: r.chance(2), feed_rule, endless: r.chance(2) }
-    });
+    };
     let max_rate = [
         r.between(500.0, 5000.0),
         r.between(500.0, 5000.0),
@@ -109,8 +110,8 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
         r.between(600.0, 20000.0),
     ];
     let mut dialect = Dialect {
-        drop_turns: (rotary.is_some() && r.chance(3)).then(|| "G92.4 A0 S0".to_string()),
-        return_a: (rotary.is_some() && r.chance(3)).then(|| "G92.4 A0 R0".to_string()),
+        drop_turns: (turning && r.chance(3)).then(|| "G92.4 A0 S0".to_string()),
+        return_a: (turning && r.chance(3)).then(|| "G92.4 A0 R0".to_string()),
         max_line_length: r.chance(2).then(|| {
             // Short limits make emit write fewer decimals.
             if r.chance(2) {
@@ -203,6 +204,7 @@ impl<'a> Writer<'a> {
     fn new(
         r: &'a mut Random,
         machine: &Machine,
+        turning: bool,
         low: [f64; 3],
         high: [f64; 3],
         tools: usize,
@@ -212,7 +214,7 @@ impl<'a> Writer<'a> {
         Writer {
             r,
             text: Vec::new(),
-            rotary: machine.rotary.is_some(),
+            rotary: turning,
             drop_turns: machine.dialect.drop_turns.is_some(),
             return_a: machine.dialect.return_a.is_some(),
             own_feed: machine.dialect.firmware.own_rapid_feed(),

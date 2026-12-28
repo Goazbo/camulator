@@ -139,7 +139,7 @@ fn edit(planner: &Planner, part: &[Segment], steps: u32, min_feed: f64) -> Resul
             let mut speed = speeds.fold(f64::INFINITY, f64::min);
             // With surface speed, the radius of a part is not that of the whole:
             // what is worked out from it could be faster than the F it had.
-            let surface = planner.machine.rotary.map(|r| r.feed_rule) == Some(FeedRule::SurfaceSpeed);
+            let surface = planner.machine.rotary.feed_rule == FeedRule::SurfaceSpeed;
             if let Some(Feed::Speed(had)) = m.feed.filter(|_| surface) {
                 speed = speed.min(planner.machine.piece_speed(m, first.t0, last.t1, had) * slowed);
             }

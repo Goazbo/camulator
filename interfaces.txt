@@ -66,7 +66,8 @@ errors, to catch typing mistakes.
   Machine, data_dir/machines/*.json
     name
     notes               where the numbers come from; shown to the user
-    rotary              null, or the table that turns the stock about X:
+    rotary              the table that turns the stock about X. A file without
+                        it is refused:
       center            [Y, Z] of its axis, in the stock frame
       reversed          false: +A turns the tool right handed about +X as seen
                         from the stock
@@ -155,10 +156,10 @@ Job
                                              "stock": [X, Y, Z]} | null}
                              ranges: of the feed moves at known places, and of
                              the stock, in program coordinates; each X, Y, Z
-                             is [min, max] | null. null for an axis that no
-                             feed move is known for; with an A axis, for Y and Z
-                             of both. ranges is null without any such move, a
-                             program that parses or a valid stock.
+                             is [min, max] | null. Y and Z are null: the stock
+                             turns under them. ranges is null without a feed
+                             move at a known X, a program that parses or a valid
+                             stock.
                              retract: the retract heights of the job; highest:
                              the original's highest Z. null also if the stock
                              is invalid.
@@ -178,7 +179,7 @@ Job
 Start: the job of data_dir/job.json. One that cannot be read is renamed to
 job.unreadable.json. Without one, as at the first start: gcode "", tools {}, a
 voxel size whose estimate is under 100 MB, and a machine that GET /api/machines
-lists (if there is no machines directory, it is created with a generic 3 axis
+lists (if there is no machines directory, it is created with a generic 4 axis
 profile).
 
 

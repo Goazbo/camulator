@@ -38,7 +38,6 @@ export function machineDialog({ presets, isChosen, listed }) {
   const form = $("#machForm");
   const error = $("#machError");
   const fields = [...form.querySelectorAll("[data-key]")];
-  const hasRotary = $("#machRotary");
   const rule = $("#machRule");
   const firmware = $("#machFirmware");
   // What is listed: {file, machine}, {file, broken} or {builtin, machine}.
@@ -46,7 +45,6 @@ export function machineDialog({ presets, isChosen, listed }) {
   let item = null;     // the one that is shown; a new one has no file
   let draft = null;    // its machine as edited here
   let untouched = "";
-  let rotary = null;   // kept while the axis is off
   let turn = null;     // kept while another rule is chosen
   let community = null; // kept while another controller is chosen
   let saving = false;
@@ -65,9 +63,7 @@ export function machineDialog({ presets, isChosen, listed }) {
 
   /// Which fields there are, and which buttons can be used.
   function drawParts() {
-    const has = Boolean(draft?.rotary);
-    for (const part of form.querySelectorAll("[data-rotary]")) part.hidden = !has;
-    for (const part of form.querySelectorAll("[data-turn]")) part.hidden = !has || rule.value !== "TurnLength";
+    for (const part of form.querySelectorAll("[data-turn]")) part.hidden = rule.value !== "TurnLength";
     for (const part of form.querySelectorAll("[data-community]")) part.hidden = !draft?.dialect.firmware.MakeraCommunity;
     $("#machCopy").disabled = !draft;
     $("#machDelete").disabled = !item || item.builtin || !item.file;
@@ -82,8 +78,7 @@ export function machineDialog({ presets, isChosen, listed }) {
       else field.value = value;
       field.scrollTop = 0;
     }
-    const feedRule = draft?.rotary?.feed_rule;
-    hasRotary.checked = Boolean(draft?.rotary);
+    const feedRule = draft?.rotary.feed_rule;
     rule.value = !feedRule ? "Path" : typeof feedRule === "string" ? feedRule : "TurnLength";
     const own = draft?.dialect.firmware ?? "Standard";
     firmware.value = typeof own === "string" ? own : "MakeraCommunity";
@@ -114,8 +109,7 @@ export function machineDialog({ presets, isChosen, listed }) {
     item = next;
     draft = structuredClone(machine ?? null);
     untouched = JSON.stringify(draft);
-    rotary = structuredClone(draft?.rotary ?? NEW.rotary);
-    turn = structuredClone(typeof draft?.rotary?.feed_rule === "object" ? draft.rotary.feed_rule : TURN);
+    turn = structuredClone(typeof draft?.rotary.feed_rule === "object" ? draft.rotary.feed_rule : TURN);
     // No number is made up for the seek rate: it has to be entered.
     community = structuredClone(draft?.dialect.firmware.MakeraCommunity
       ? draft.dialect.firmware : { MakeraCommunity: { seek_rate: NaN } });
@@ -153,11 +147,6 @@ export function machineDialog({ presets, isChosen, listed }) {
   form.oninput = ({ target }) => {
     if (!draft || item.builtin) return;
     status("");
-    if (target === hasRotary) {
-      if (hasRotary.checked) draft.rotary = rotary;
-      else [rotary, draft.rotary] = [draft.rotary, null];
-      return showForm();
-    }
     if (target === rule) {
       if (typeof draft.rotary.feed_rule === "object") turn = draft.rotary.feed_rule;
       draft.rotary.feed_rule = rule.value === "TurnLength" ? turn : rule.value;
@@ -226,8 +215,6 @@ export function machineDialog({ presets, isChosen, listed }) {
     fail(problem ?? "");
     status("");
     if (problem) return;
-    // Hidden without a rotary axis, but a number all the same.
-    if (!Number.isFinite(draft.max_rate[3])) draft.max_rate[3] = NEW.max_rate[3];
     saving = true;
     drawParts();
     try {

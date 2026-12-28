@@ -217,7 +217,7 @@
           <div class="field"><label for="machX">X</label><input id="machX" type="number" step="any" required data-key="max_rate.0"><i>mm/min</i></div>
           <div class="field"><label for="machY">Y</label><input id="machY" type="number" step="any" required data-key="max_rate.1"><i>mm/min</i></div>
           <div class="field"><label for="machZ">Z</label><input id="machZ" type="number" step="any" required data-key="max_rate.2"><i>mm/min</i></div>
-          <div class="field" data-rotary><label for="machA">A</label><input id="machA" type="number" step="any" required data-key="max_rate.3"><i>deg/min</i></div>
+          <div class="field"><label for="machA">A</label><input id="machA" type="number" step="any" required data-key="max_rate.3"><i>deg/min</i></div>
         </section>
         <section>
           <h3>Motion</h3>
@@ -228,12 +228,11 @@
       <div>
         <section>
           <h3>Rotary axis</h3>
-          <div class="field"><label for="machRotary" data-tip="A table that turns the stock about a line along X. Without it, a program with A words is an error.">Has an A axis</label><input id="machRotary" type="checkbox"></div>
-          <div class="field" data-rotary><label for="machCenterY" data-tip="Y of the center of the rotary axis, measured from the centerline of the stock.">Center Y</label><input id="machCenterY" type="number" step="any" required data-key="rotary.center.0"><i>mm</i></div>
-          <div class="field" data-rotary><label for="machCenterZ" data-tip="Z of the center of the rotary axis, measured from the centerline of the stock.">Center Z</label><input id="machCenterZ" type="number" step="any" required data-key="rotary.center.1"><i>mm</i></div>
-          <div class="field" data-rotary><label for="machReversed" data-tip="Off: +A turns the tool right handed about +X, as seen from the stock. On: the other way.">Reversed</label><input id="machReversed" type="checkbox" data-key="rotary.reversed"></div>
-          <div class="field" data-rotary><label for="machEndless" data-tip="A may turn any number of times: no cable or hose winds up. Then whole turns through air can be skipped. If not, A stays within the range of the original program.">Endless A</label><input id="machEndless" type="checkbox" data-key="rotary.endless"></div>
-          <div class="field wide" data-rotary><label for="machRule" data-tip="What F divides when A turns. LinuxCNC style: the XYZ path, or the degrees if only A turns. GRBL style: the length over all axes, a degree as long as a mm. Makera style: the longer of the XYZ path and the turn, counted with the three numbers below. Makera community: the length of the turn at the tool alone, even where that is faster than F along XYZ.">Feed rule</label><select id="machRule">
+          <div class="field"><label for="machCenterY" data-tip="Y of the center of the rotary axis, measured from the centerline of the stock.">Center Y</label><input id="machCenterY" type="number" step="any" required data-key="rotary.center.0"><i>mm</i></div>
+          <div class="field"><label for="machCenterZ" data-tip="Z of the center of the rotary axis, measured from the centerline of the stock.">Center Z</label><input id="machCenterZ" type="number" step="any" required data-key="rotary.center.1"><i>mm</i></div>
+          <div class="field"><label for="machReversed" data-tip="Off: +A turns the tool right handed about +X, as seen from the stock. On: the other way.">Reversed</label><input id="machReversed" type="checkbox" data-key="rotary.reversed"></div>
+          <div class="field"><label for="machEndless" data-tip="A may turn any number of times: no cable or hose winds up. Then whole turns through air can be skipped. If not, A stays within the range of the original program.">Endless A</label><input id="machEndless" type="checkbox" data-key="rotary.endless"></div>
+          <div class="field wide"><label for="machRule" data-tip="What F divides when A turns. LinuxCNC style: the XYZ path, or the degrees if only A turns. GRBL style: the length over all axes, a degree as long as a mm. Makera style: the longer of the XYZ path and the turn, counted with the three numbers below. Makera community: the length of the turn at the tool alone, even where that is faster than F along XYZ.">Feed rule</label><select id="machRule">
             <option value="Path">LinuxCNC style: XYZ path</option>
             <option value="AllAxes">GRBL style: all axes</option>
             <option value="TurnLength">Makera style: turn length</option>

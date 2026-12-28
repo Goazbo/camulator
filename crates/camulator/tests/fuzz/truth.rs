@@ -58,15 +58,13 @@ impl Query<'_> {
         let at = step.at(t);
         let zero = self.job.stock.program_zero();
         let mut tip = [at[0] + zero[0], at[1] + zero[1], at[2] + zero[2]];
-        let mut axis = [0.0, 0.0, 1.0];
-        if let Some(a) = &self.job.machine.rotary {
-            let degrees = if a.reversed { -at[3] } else { at[3] };
-            let (sin, cos) = degrees.to_radians().sin_cos();
-            let [y, z] = [tip[1] - a.center[0], tip[2] - a.center[1]];
-            tip[1] = a.center[0] + y * cos - z * sin;
-            tip[2] = a.center[1] + z * cos + y * sin;
-            axis = [0.0, -sin, cos];
-        }
+        let a = &self.job.machine.rotary;
+        let degrees = if a.reversed { -at[3] } else { at[3] };
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let [y, z] = [tip[1] - a.center[0], tip[2] - a.center[1]];
+        tip[1] = a.center[0] + y * cos - z * sin;
+        tip[2] = a.center[1] + z * cos + y * sin;
+        let axis = [0.0, -sin, cos];
         let d = [0, 1, 2].map(|i| self.p[i] - tip[i]);
         let h: f64 = (0..3).map(|i| d[i] * axis[i]).sum();
         let square: f64 = d.iter().map(|c| c * c).sum();
@@ -121,9 +119,8 @@ pub fn truth(job: &Job, lines: &[LineRead], p: [f64; 3], tol: f64) -> Truth {
             step.from = step.to;
         }
         let turned = (step.to[3] - step.from[3]).abs().to_radians();
-        let from_axis = job.machine.rotary.as_ref().map_or(0.0, |a| {
-            (p[1] - a.center[0]).hypot(p[2] - a.center[1])
-        });
+        let [y, z] = job.machine.rotary.center;
+        let from_axis = (p[1] - y).hypot(p[2] - z);
         let speed = step.path() + turned * from_axis;
         // In parts, so that a long move is mostly passed over at once.
         let parts = (speed / 2.0).ceil().clamp(1.0, 4000.0) as usize;

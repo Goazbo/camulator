@@ -34,7 +34,6 @@ use common::{centerline_stock, every_voxel, TempDir, EPS};
 fn machine() -> Machine {
     Machine {
         notes: "made up".to_string(),
-        rotary: None,
         max_rate: [1200.0, 1200.0, 1200.0, 36000.0],
         ..common::machine()
     }
@@ -43,7 +42,7 @@ fn machine() -> Machine {
 /// A table A axis along X through the stock centerline.
 fn rotary_machine() -> Machine {
     let a = RotaryAxis { reversed: true, ..common::table() };
-    Machine { rotary: Some(a), ..machine() }
+    Machine { rotary: a, ..machine() }
 }
 
 fn flat(diameter: f64) -> Tool {
@@ -172,7 +171,7 @@ fn unusual_job() -> Job {
     let machine = Machine {
         name: "other".to_string(),
         notes: "measured: ±0.1 µm".to_string(),
-        rotary: Some(rotary),
+        rotary,
         max_rate: [1100.0, 1200.5, 600.0, 1800.0],
         rapid_is_straight: false,
         decimals: 4,
@@ -561,7 +560,7 @@ fn settings_too_large_or_small_to_calculate_with_are_an_error() {
     assert_invalid("stock zero", |j| j.stock.xy_zero[0] = -1e308);
     assert_invalid("rotary center", |j| {
         let table = common::table();
-        j.machine.rotary = Some(RotaryAxis { center: [0.0, 1e308], ..table });
+        j.machine.rotary = RotaryAxis { center: [0.0, 1e308], ..table };
     });
 }
 
@@ -1320,12 +1319,12 @@ fn a_relink_that_is_slower_at_the_g0_speed_is_not_made() {
     let mut job = z1_job(
         "T1 M6\nG0 Z8.47109 F757\nX4.48645 Y-3.23555\nA0\nG1 Y-1.80842 F400\nG1 Y-3.23555 A-555\nZ-6.47109\n",
     );
-    job.machine.rotary = Some(RotaryAxis {
+    job.machine.rotary = RotaryAxis {
         center: [-1.6382925026118755, 1.050587061792612],
         reversed: true,
         feed_rule: FeedRule::Path,
         endless: true,
-    });
+    };
     job.machine.max_rate = [4442.0, 3601.0, 679.0, 13077.0];
     job.stock = Stock {
         shape: StockShape::Cylinder { length: 27.727859549224377, diameter: 6.471094615757465 },
@@ -1504,7 +1503,7 @@ fn a_table_that_is_not_endless_stays_in_the_range_of_the_original() {
             job.stock = centerline_stock(StockShape::Cylinder { length: 60.0, diameter: 20.0 });
             job.machine = rotary_machine();
             job.machine.dialect.return_a = Some("G92.4 A0 R0".to_string());
-            job.machine.rotary = job.machine.rotary.map(|a| RotaryAxis { endless, ..a });
+            job.machine.rotary = RotaryAxis { endless, ..job.machine.rotary };
             let (before, optimized) = optimize(&job);
             assert_passed(&optimized);
             let [low, high] = a_range(&before);
@@ -1603,7 +1602,7 @@ fn a_box_held_at_a0_gets_the_retract_height_of_one_that_turns() {
         let jobs = ["", " A0", " A90"].map(|a| {
             let mut job = job(&format!("T1 M6\nG0 X-15 Y0 Z2{a}\n{cut}"));
             job.machine = rotary_machine();
-            job.machine.rotary.as_mut().unwrap().center = center;
+            job.machine.rotary.center = center;
             job
         });
         let [held, at_zero, turned] = [0, 1, 2].map(|i| {
@@ -1709,7 +1708,7 @@ fn a_wrong_a_goes_where_the_original_never_went() {
     // A turn at the retract height cuts nothing, but the table may not wind up.
     let wound = flats.replace("G0 A90\n", "G0 A450\nG0 A90\n");
     assert_eq!(out_of_bounds(&job, &wound), [] as [LineId; 0]);
-    job.machine.rotary = job.machine.rotary.map(|a| RotaryAxis { endless: false, ..a });
+    job.machine.rotary = RotaryAxis { endless: false, ..job.machine.rotary };
     assert_eq!(out_of_bounds(&job, &wound), [5, 6]);
 }
 
@@ -1742,7 +1741,7 @@ fn a_table_that_is_not_endless_has_no_turns_left_after_a_reset_of_the_count() {
         ));
         job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
         job.machine = rotary_machine();
-        job.machine.rotary = job.machine.rotary.map(|a| RotaryAxis { endless: false, ..a });
+        job.machine.rotary = RotaryAxis { endless: false, ..job.machine.rotary };
         job.machine.dialect.return_a = Some("G92.4 A0 R0".to_string());
         job.machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
         let (before, optimized) = optimize(&job);
@@ -1906,7 +1905,6 @@ fn every_problem_of_a_job_is_listed() {
             "G20\nT7 M6\nG1 X1 F10\nG0 A90\nT8 M6\nG1 X2\n",
             |_| {},
             vec![
-                of("machine", Some(3), true),
                 of("tools.7", Some(2), true),
                 of("tools.8", Some(5), true),
                 of("gcode", Some(0), false),
@@ -1986,34 +1984,24 @@ fn a_program_whose_feed_moves_all_miss_the_stock_is_not_optimized() {
 
 #[test]
 fn the_ranges_show_where_the_feed_moves_and_the_stock_are() {
-    let some = |low: f64, high: f64| Some(Interval { low, high });
+    // Only X: the stock turns under Y and Z.
+    let x = |low: f64, high: f64| [Some(Interval { low, high }), None, None];
     for (gcode, wanted) in [
         ("", None),
         ("G0 X1 Y2 Z3\n", None),
-        (
-            "T1 M6\nG0 X-3 Y0 Z-1\nG1 X23 F600\nG0 Z5\n",
-            Some([some(-3.0, 23.0), some(0.0, 0.0), some(-1.0, -1.0)]),
-        ),
+        ("T1 M6\nG0 X-3 Y0 Z-1\nG1 X23 F600\nG0 Z5\n", Some(x(-3.0, 23.0))),
         // The whole arc, not only its ends.
-        (
-            "G0 X0 Y0 Z-1\nG2 X10 I5 J0 F600\n",
-            Some([some(0.0, 10.0), some(0.0, 5.0), some(-1.0, -1.0)]),
-        ),
-        // Where X and Y come from is unknown, and no feed move says Y.
-        ("G1 Z-1 F600\nG1 X4\n", Some([some(4.0, 4.0), None, some(-1.0, -1.0)])),
+        ("G0 X5 Y0 Z-1\nG3 X5 I-5 J0 F600\n", Some(x(-5.0, 5.0))),
+        // Where X comes from is unknown.
+        ("G1 Z-1 F600\nG1 X4\n", Some(x(4.0, 4.0))),
+        ("G0 X0 Y0 Z9 A0\nG1 X5 A90 F600\n", Some(x(0.0, 5.0))),
     ] {
         let job = job(gcode);
         let program = job.check().program.expect("a program");
         let ranges = job.ranges(&program);
         assert_eq!(ranges.map(|r| r.program), wanted, "{gcode:?}");
         if let Some(ranges) = ranges {
-            assert_eq!(ranges.stock, [some(0.0, 20.0), some(-5.0, 5.0), some(-5.0, 0.0)]);
+            assert_eq!(ranges.stock, x(0.0, 20.0));
         }
     }
-    // Turning, Y and Z of the program and the stock are not the same directions.
-    let mut job = job("G0 X0 Y0 Z9 A0\nG1 X5 A90 F600\n");
-    job.machine = rotary_machine();
-    let ranges = job.ranges(&job.check().program.expect("a program")).expect("ranges");
-    assert_eq!(ranges.program, [some(0.0, 5.0), None, None]);
-    assert_eq!(ranges.stock, [some(0.0, 20.0), None, None]);
 }

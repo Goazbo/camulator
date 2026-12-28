@@ -53,11 +53,6 @@ pub fn split(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Segment>> {
     positive("segment length", granularity)?;
-    if machine.rotary.is_none() {
-        if let Some(line) = program.first_a_word() {
-            return Err(Error::at(line, "the machine has no A axis"));
-        }
-    }
     let radius = stock.max_radius();
     let splitter = Splitter { machine, stock, granularity, radius, cancelled };
 

@@ -37,8 +37,8 @@ pub struct Checked {
     pub program: Option<Program>,
 }
 
-/// The lowest and highest X, Y and Z, in program coordinates. None for an axis
-/// that is not known.
+/// The lowest and highest X, Y and Z, in program coordinates. Only X is given:
+/// the stock turns under Y and Z, so theirs say nothing about the zero.
 pub type Range = [Option<Interval>; 3];
 
 /// Of the feed moves and of the stock, to see whether the zero is right.
@@ -110,12 +110,6 @@ impl Job {
         };
         found.add(Simulate, "granularity", positive("segment length", self.granularity));
         if let Some(program) = &program {
-            if self.machine.rotary.is_none() {
-                if let Some(line) = program.first_a_word() {
-                    let error = Error::at(line, "the machine has no A axis");
-                    found.add(Simulate, "machine", Err(error));
-                }
-            }
             self.check_cutters(program, &mut found);
         }
         // Only if the voxel size passed the check above, which says it better.
@@ -182,42 +176,28 @@ impl Job {
         Ok(())
     }
 
-    /// Where the feed moves of `program` and the stock are. With an A axis, Y and
-    /// Z cannot be compared. None if no feed move is at a known place, or the
-    /// stock is invalid.
+    /// Where the feed moves of `program` and the stock are. None if no feed move
+    /// is at a known X, or the stock is invalid.
     pub fn ranges(&self, program: &Program) -> Option<Ranges> {
         self.stock.validate().ok()?;
-        let mut moved: Range = [None; 3];
+        // Only X: the stock turns under Y and Z.
+        let mut moved: Option<Interval> = None;
         for m in program.moves.iter().filter(|m| m.motion != Motion::Rapid) {
-            let extent = m.extent();
-            for axis in 0..3 {
-                // As the retract height: the way if the start is known, or only
-                // the end that the line states.
-                let way = if m.certain[axis] {
-                    extent[axis]
-                } else if m.stated[axis] {
-                    Interval::new(m.end[axis], m.end[axis])
-                } else {
-                    continue;
-                };
-                moved[axis] = Some(moved[axis].map_or(way, |so_far| so_far.join(way)));
-            }
+            // As the retract height: the way if the start is known, or only the
+            // end that the line states.
+            let way = if m.certain[0] {
+                m.extent()[0]
+            } else if m.stated[0] {
+                Interval::new(m.end[0], m.end[0])
+            } else {
+                continue;
+            };
+            moved = Some(moved.map_or(way, |so_far| so_far.join(way)));
         }
-        if moved == [None; 3] {
-            return None;
-        }
+        let moved = moved?;
         let zero = self.stock.program_zero();
         let bounds = self.stock.bounds();
-        let mut stock: Range =
-            std::array::from_fn(|i| {
-            Some(Interval::new(bounds.min[i] - zero[i], bounds.max[i] - zero[i]))
-        });
-        if self.machine.rotary.is_some() {
-            for range in [&mut moved, &mut stock] {
-                range[1] = None;
-                range[2] = None;
-            }
-        }
-        Some(Ranges { program: moved, stock })
+        let stock = Interval::new(bounds.min[0] - zero[0], bounds.max[0] - zero[0]);
+        Some(Ranges { program: [Some(moved), None, None], stock: [Some(stock), None, None] })
     }
 }
