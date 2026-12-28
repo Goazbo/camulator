@@ -1118,6 +1118,8 @@ fn a_correct_output_passes_where_a_voxel_lies_on_the_surface_of_a_sweep() {
         let before = job.simulate(&Watch::default()).unwrap();
         let done = job.optimize(&before, &Watch::default()).unwrap();
         assert!(done.report.passed, "{:?}", done.report);
+        // Else nothing was written anew, and nothing is shown.
+        assert!(!done.plan.edits.is_empty(), "{}", job.gcode);
     }
 }
 
@@ -1148,7 +1150,7 @@ const FIFTH_DECIMAL: &str = r#"{"gcode": "G21 G90\nT1 M6\nG0 X1.08749 Y-19.672\n
 "analysis": {"air_margin": 0.025, "workers": 2}, "optimize": {"min_air_run": 1.0, "lead_in":
 0.5, "clearance": 5.0, "plunge_gap": 0.7, "plunge_feed": 50.0, "slow_down": null}}"#;
 
-const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-1.20577 Y-6.13889 Z-31.79556 A-324\nX-17.15736 Y-8.39729 A712\nX-5.70415 Y6.88312 A-478\n",
+const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nG0 X3 Y-6 Z22 A0\nF712\nZ22.75832\nG92Z-2.1178\nX-1.20577 Y-6.13889 Z-31.79556 A-324\nX-17.15736 Y-8.39729 A712\nX-5.70415 Y6.88312 A-478\n",
 "stock": {"shape": {"Cylinder": {"length": 23.060428373515606,
 "diameter": 13.838880782946944}}, "z_zero": "Centerline", "xy_zero": [11.530214186757803,
 0.0]}, "machine": {"name": "fuzz", "notes": "", "rotary": {"center": [0.0, 0.0],
@@ -1156,11 +1158,11 @@ const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-
 "min_radius": 0.7706463518552482, "rotary_only_max": 298.2766119018197}},
 "max_rate": [4108.935082796961, 4561.765113379806, 1354.1521335020661, 18199.837265722454],
 "rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null,
-"max_line_length": null, "rapid_has_own_feed": true}}, "tools": {"1": {"id": "t1",
-"name": "", "shape": {"Ball": {"diameter": 1.9862720035016537}}}}, "start": [3.0, -6.0,
-22.0, 0.0], "voxel": 0.6022642571049144, "granularity": 1.27564398040995,
-"analysis": {"air_margin": 0.6022642571049144, "workers": 1},
-"optimize": {"min_air_run": 0.0, "lead_in": 0.5, "clearance": 2.915748036466539,
+"max_line_length": null, "firmware": "Smoothieware"}}, "tools": {"1": {"id": "t1",
+"name": "", "shape": {"Ball": {"diameter": 2.0}}}}, "start": [3.0, -6.0,
+22.0, 0.0], "voxel": 0.363, "granularity": 1.5,
+"analysis": {"air_margin": 0.363, "workers": 1},
+"optimize": {"min_air_run": 0.0, "lead_in": 0.5,
 "plunge_gap": 0.9907232206314802, "plunge_feed": 341.0, "slow_down": null}}"#;
 
 // ---------------------------------------------------------------- inverse time feed
