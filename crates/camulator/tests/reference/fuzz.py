@@ -43,9 +43,10 @@ WORKERS = 4
 # Turning work needs dexels in three directions and many more poses.
 CELL_FLAT, CELL_TURN = 0.03, 0.045
 FINEST = 0.01  # mm, the smallest voxel of a retry
-# A corner cut off at a, b, c along the axes misses the center of the voxel
-# there when 0.5 / a + 0.5 / b + 0.5 / c > 1, in voxels: at most 1.5 for all.
-MISSED = 1.5
+# A corner cut off at a, b, c along the axes misses the nearest voxel center, at
+# x, y, z from it, when x / a + y / b + z / c > 1. The center is half a voxel from
+# the side of the stock, or up to a whole one where the last voxel sticks out.
+MISSED = 3
 RETRIES = 3    # each with a smaller voxel than the one before
 # Between refsim's poses. A pointed cutter leaves ridges between them of up to
 # STEP / 2 / tan(half angle), 0.06 mm at 30 degrees, at places that move when a

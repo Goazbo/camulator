@@ -143,7 +143,7 @@ lines and lines with only an F.
 
 Cell 0.03 mm, turning 0.045, tolerance 0.008 (see above why the cell counts).
 A pointed cutter leaves ridges between refsim's poses, so a difference is only
-kept when it stays with poses 10 times closer. A difference thinner than 1.5
+kept when it stays with poses 10 times closer. A difference thinner than 3
 voxels, or a G0 that cuts more, is tried again by itself with smaller voxels, up
 to 3 times, each smaller than the last. If one passes, the case is only counted.
 All else is a failure to look into, and the exit status is then 1. The voxel is
