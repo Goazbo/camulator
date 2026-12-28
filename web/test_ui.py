@@ -961,6 +961,7 @@ def edited_machine(b):
         await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
     b.wait("""document.querySelector('#machineMark').textContent.endsWith(
         'camulator: Speed limit X, Decimals, Center Z, Feed rule, Longest line.')""", 10)
+
     # The profile can be chosen again.
     profile = b.js(f"[...document.querySelector('#machine').options].find(o => o.text === {json.dumps(name)}).value")
     old = server_job(b)["machine"]["max_rate"][0]
@@ -1005,12 +1006,14 @@ def editor_open(b):
 
 
 def save_machine(b):
+    """Saves what the editor shows, and waits until it says so."""
     b.js("document.querySelector('#machStatus').textContent = ''")
     b.click("#machSave")
     b.wait("document.querySelector('#machStatus').textContent === 'Saved.'")
 
 
 def job_becomes(b, key, expected):
+    """Waits until the machine of the server's job has this value."""
     end = time.time() + 10
     while server_job(b)["machine"][key] != expected:
         assert time.time() < end, (server_job(b)["machine"][key], expected)
@@ -1020,10 +1023,8 @@ def job_becomes(b, key, expected):
 def machine_editor(b, work):
     """The dialog of the machine profiles, and what saving does to the job."""
     machines = work / "data/camulator/machines"
-    read = lambda name: json.loads((machines / f"{name}.json").read_text())
-    files = lambda: sorted(p.name for p in machines.iterdir())
     presets = b.js("fetch('/api/presets').then((r) => r.json())")["machines"]
-    z1 = read("makera-z1-pro")
+    z1 = read_profile(machines, "makera-z1-pro")
     # Made by hand: a space in the file name, numbers with all their digits.
     odd = dict(presets[1], name="Odd", notes="two\nlines <b>not markup</b>", max_rate=[0.1 + 0.2, 1e-7, 123456.7, 1800.5])
     odd["rotary"] = dict(odd["rotary"], center=[-0.30000000000000004, 123.45678901234567],
@@ -1032,6 +1033,31 @@ def machine_editor(b, work):
 
     choose(b, "#machine", z1["name"])
     job_becomes(b, "max_rate", z1["max_rate"])
+    saves_what_was_read(b, machines, presets, z1, odd)
+    copies_built_in_ones(b, machines, presets)
+    job_machine = makes_new_ones(b, machines, presets)
+    keeps_hidden_fields(b, z1)
+    saves_every_field(b, machines)
+    refuses_wrong_values(b, machines)
+    asks_before_discarding(b, machines, odd)
+    updates_the_job(b, z1, job_machine)
+    deletes_broken_files(b, machines, presets)
+    is_used_by_keyboard(b, z1)
+    shoot_editor(b, presets, z1)
+
+
+def read_profile(machines, name):
+    """The machine in the file of this name, in the directory of the profiles."""
+    return json.loads((machines / f"{name}.json").read_text())
+
+
+def profile_files(machines):
+    return sorted(p.name for p in machines.iterdir())
+
+
+def saves_what_was_read(b, machines, presets, z1, odd):
+    """The list, and that saving changes nothing that the user did not touch.
+    `z1` is the Z1's profile and `odd` one made by hand, both in files."""
     open_editor(b)
     own = ["Odd", z1["name"]]
     built = [in_list(m["name"]) for m in presets]
@@ -1047,50 +1073,60 @@ def machine_editor(b, work):
     for name, file, expected in (("Odd", "My mill", odd), (z1["name"], "makera-z1-pro", z1)):
         choose(b, "#machList", name)
         save_machine(b)
-        assert read(file) == expected, read(file)
+        assert read_profile(machines, file) == expected, read_profile(machines, file)
         assert not b.js("document.querySelector('#machForm b')")
-    assert files() == ["My mill.json", "makera-z1-pro.json"]
+    assert profile_files(machines) == ["My mill.json", "makera-z1-pro.json"]
 
-    # Built in ones can be read and copied only.
+
+def copies_built_in_ones(b, machines, presets):
+    """Built in ones can be read and copied only."""
+    own_count = 2  # before them in the list
     for index, preset in enumerate(presets):
-        b.js(f"""(() => {{ const e = document.querySelector('#machList'); e.selectedIndex = {len(own) + index};
+        b.js(f"""(() => {{ const e = document.querySelector('#machList'); e.selectedIndex = {own_count + index};
             e.dispatchEvent(new Event("change", {{bubbles: true}})); }})()""")
         if not index:
             assert disabled(b, "#machSave") and disabled(b, "#machDelete") and not disabled(b, "#machCopy")
             assert b.js("""[...document.querySelector('#machForm').elements].every((e) =>
                 e.type === "checkbox" || e.tagName === "SELECT" ? e.disabled : e.readOnly)""")
             assert seen(b, "#machBuiltin")
+
         # And a copy of each has all of its fields.
         b.click("#machCopy")
         name = f"{preset['name']} (copy)"
         assert value(b, "#machName") == name and not disabled(b, "#machSave")
         assert in_list(name) + " (not saved)" in options(b, "#machList")
         save_machine(b)
-        new = [f for f in files() if f not in ("My mill.json", "makera-z1-pro.json")]
+        new = [f for f in profile_files(machines) if f not in ("My mill.json", "makera-z1-pro.json")]
         assert len(new) == 1 and re.fullmatch(r"[a-z0-9-]+\.json", new[0]), new
         assert json.loads((machines / new[0]).read_text()) == dict(preset, name=name)
         # At once in the list of the panel.
         assert in_list(name) in options(b, "#machine")
+
         b.click("#machDelete")
         answer(b, "yes")
         b.wait(f"![...document.querySelector('#machList').options].some((o) => o.text === {json.dumps(in_list(name))})")
-        assert files() == ["My mill.json", "makera-z1-pro.json"] and in_list(name) not in options(b, "#machine")
+        assert profile_files(machines) == ["My mill.json", "makera-z1-pro.json"]
+        assert in_list(name) not in options(b, "#machine")
 
-    # A new one.
-    before = server_job(b)["machine"]
+
+def makes_new_ones(b, machines, presets):
+    """New makes a profile with a file of its own, which Delete removes. Leaves
+    "frase-2-i", and returns the job's machine, which none of this changes."""
+    job_machine = server_job(b)["machine"]
     b.click("#machNew")
     assert b.js("document.activeElement.id") == "machName"
     assert value(b, "#machName") == "New machine"
     b.enter("#machName", "Fräse 2 / <i>")
     save_machine(b)
-    new = read("frase-2-i")
+    new = read_profile(machines, "frase-2-i")
     assert new["name"] == "Fräse 2 / <i>" and new["rotary"]["feed_rule"] == "Path" and new["decimals"] == 3
     assert new["dialect"] == {"drop_turns": None, "return_a": None, "max_line_length": None, "firmware": "Standard"}
+
     # A second of the same name has a file of its own.
     b.click("#machNew")
     b.enter("#machName", "Fräse 2 / <i>")
     save_machine(b)
-    assert read("frase-2-i-2") == new and read("frase-2-i") == new
+    assert read_profile(machines, "frase-2-i-2") == new and read_profile(machines, "frase-2-i") == new
     b.click("#machDelete")
     answer(b, "")
     assert (machines / "frase-2-i-2.json").exists()
@@ -1098,9 +1134,12 @@ def machine_editor(b, work):
     answer(b, "yes")
     b.wait("document.querySelector('#machList').options.length === %d" % (3 + len(presets)))
     assert not (machines / "frase-2-i-2.json").exists()
-    assert server_job(b)["machine"] == before
+    assert server_job(b)["machine"] == job_machine
+    return job_machine
 
-    # Fields that do not apply are hidden, and what they held is kept.
+
+def keeps_hidden_fields(b, z1):
+    """Fields that do not apply are hidden, and what they held is kept."""
     choose(b, "#machList", z1["name"])
     assert seen(b, "#machExtra") and value(b, "#machRule") == "TurnLength"
     b.enter("#machRule", "AllAxes")
@@ -1109,28 +1148,31 @@ def machine_editor(b, work):
     assert value(b, "#machExtra") == "30"
     assert all(seen(b, f"#{i}") for i in ("machA", "machCenterY", "machEndless", "machRule"))
 
-    # Every field reaches the file.
+
+def saves_every_field(b, machines):
+    """Every field reaches the file, here that of "frase-2-i"."""
     choose(b, "#machList", "Fräse 2 / <i>")
-    for field, text_ in (("machNotes", "mine"), ("machX", 2000), ("machY", 2100), ("machZ", 700),
-                         ("machA", 3000), ("machDecimals", 4), ("machCenterY", 1.5), ("machCenterZ", -2),
-                         ("machDrop", "G92.4 A0 S0"), ("machReturn", "G92.4 A0 R0"), ("machLength", 80)):
-        b.enter(f"#{field}", text_)
+    for field, entered in (("machNotes", "mine"), ("machX", 2000), ("machY", 2100), ("machZ", 700),
+                           ("machA", 3000), ("machDecimals", 4), ("machCenterY", 1.5), ("machCenterZ", -2),
+                           ("machDrop", "G92.4 A0 S0"), ("machReturn", "G92.4 A0 R0"), ("machLength", 80)):
+        b.enter(f"#{field}", entered)
     b.enter("#machRule", "TurnLength")
-    for field, text_ in (("machExtra", 20), ("machRadius", 2), ("machOnly", 180)):
-        b.enter(f"#{field}", text_)
+    for field, entered in (("machExtra", 20), ("machRadius", 2), ("machOnly", 180)):
+        b.enter(f"#{field}", entered)
     assert not seen(b, "#machSeek")
     b.enter("#machFirmware", "Smoothieware")
     assert not seen(b, "#machSeek")
     for box in ("machStraight", "machReversed", "machEndless"):
         b.click(f"#{box}")
     save_machine(b)
-    assert read("frase-2-i") == {
+    assert read_profile(machines, "frase-2-i") == {
         "name": "Fräse 2 / <i>", "notes": "mine", "max_rate": [2000, 2100, 700, 3000], "rapid_is_straight": True,
         "decimals": 4,
         "rotary": {"center": [1.5, -2], "reversed": True, "endless": True,
                    "feed_rule": {"extra": 20, "min_radius": 2, "rotary_only_max": 180}},
         "dialect": {"drop_turns": "G92.4 A0 S0", "return_a": "G92.4 A0 R0", "max_line_length": 80,
-                    "firmware": "Smoothieware"}}, read("frase-2-i")
+                    "firmware": "Smoothieware"}}, read_profile(machines, "frase-2-i")
+
     b.enter("#machFirmware", "MakeraCommunity")
     # The seek rate has to be entered.
     b.click("#machSave")
@@ -1138,8 +1180,10 @@ def machine_editor(b, work):
     b.enter("#machSeek", 2000)
     b.enter("#machRule", "SurfaceSpeed")
     save_machine(b)
-    saved = read("frase-2-i")
-    assert saved["dialect"]["firmware"] == {"MakeraCommunity": {"seek_rate": 2000}} and saved["rotary"]["feed_rule"] == "SurfaceSpeed"
+    saved = read_profile(machines, "frase-2-i")
+    assert saved["dialect"]["firmware"] == {"MakeraCommunity": {"seek_rate": 2000}}
+    assert saved["rotary"]["feed_rule"] == "SurfaceSpeed"
+
     # Other controllers have no seek rate, and it is kept.
     b.enter("#machFirmware", "Standard")
     assert not seen(b, "#machSeek")
@@ -1147,26 +1191,34 @@ def machine_editor(b, work):
     assert value(b, "#machSeek") == "2000"
     b.enter("#machFirmware", "Standard")
     save_machine(b)
-    assert read("frase-2-i")["dialect"]["firmware"] == "Standard"
+    assert read_profile(machines, "frase-2-i")["dialect"]["firmware"] == "Standard"
+
+    # An emptied optional field means there is none.
     b.enter("#machDrop", "")
     b.enter("#machLength", "")
     save_machine(b)
-    saved = read("frase-2-i")
-    assert saved["dialect"]["drop_turns"] is None
-    assert saved["dialect"]["max_line_length"] is None
+    emptied = read_profile(machines, "frase-2-i")
+    assert emptied["dialect"]["drop_turns"] is None
+    assert emptied["dialect"]["max_line_length"] is None
 
-    # Errors are shown, and nothing is written.
-    old = read("frase-2-i")
-    for field, text_, words in (("machX", 0, "speed limit of axis X"), ("machX", "", "X:"),
-                                ("machDecimals", 1.5, "Decimals:"), ("machName", " ", "Name: enter a name.")):
+
+def refuses_wrong_values(b, machines):
+    """Errors are shown, and nothing is written."""
+    written = read_profile(machines, "frase-2-i")
+    for field, entered, words in (("machX", 0, "speed limit of axis X"), ("machX", "", "X:"),
+                                  ("machDecimals", 1.5, "Decimals:"), ("machName", " ", "Name: enter a name.")):
         kept = value(b, f"#{field}")
-        b.enter(f"#{field}", text_)
+        b.enter(f"#{field}", entered)
         b.click("#machSave")
         b.wait(f"document.querySelector('#machError').textContent.includes({json.dumps(words)})")
-        assert read("frase-2-i") == old and b.js("document.querySelector('#machError').role") == "alert"
+        assert read_profile(machines, "frase-2-i") == written
+        assert b.js("document.querySelector('#machError').role") == "alert"
         b.enter(f"#{field}", kept)
 
-    # Unsaved changes are not lost without a question.
+
+def asks_before_discarding(b, machines, odd):
+    """Unsaved changes are not lost without a question. Ends with the dialog
+    closed."""
     b.enter("#machNotes", "changed")
     b.click("#machClose")
     answer(b, "")
@@ -1185,9 +1237,11 @@ def machine_editor(b, work):
     b.click("#machClose")
     answer(b, "yes")
     b.wait("!document.querySelector('#machineEditor').open")
-    assert read("My mill") == odd
+    assert read_profile(machines, "My mill") == odd
 
-    # The job takes the new values of its profile, and only of its own.
+
+def updates_the_job(b, z1, job_machine):
+    """The job takes the new values of its profile, and only of its own."""
     choose(b, "#machine", z1["name"])
     job_becomes(b, "max_rate", z1["max_rate"])
     open_editor(b)
@@ -1195,7 +1249,8 @@ def machine_editor(b, work):
     b.enter("#machX", 5)
     save_machine(b)
     b.sleep(1)
-    assert server_job(b)["machine"] == before
+    assert server_job(b)["machine"] == job_machine
+
     choose(b, "#machList", z1["name"])
     b.enter("#machX", 1111)
     b.enter("#machCenterZ", 0.5)
@@ -1205,14 +1260,18 @@ def machine_editor(b, work):
     b.wait("!document.querySelector('#machineEditor').open")
     assert b.js("document.querySelector('#machine').selectedOptions[0].text") == z1["name"]
     assert value(b, "#rotaryZ") == "0.5"
+
+    # Back to what it was.
     open_editor(b)
     b.enter("#machX", z1["max_rate"][0])
     b.enter("#machCenterZ", 0)
     save_machine(b)
     job_becomes(b, "max_rate", z1["max_rate"])
-
-    # A file that cannot be read can be deleted.
     b.click("#machClose")
+
+
+def deletes_broken_files(b, machines, presets):
+    """A file that cannot be read can be deleted. Leaves the dialog open."""
     (machines / "bad.json").write_text("{")
     open_editor(b)
     choose(b, "#machList", "bad (cannot be read)")
@@ -1222,7 +1281,9 @@ def machine_editor(b, work):
     b.wait("document.querySelector('#machList').options.length === %d" % (3 + len(presets)))
     assert not (machines / "bad.json").exists()
 
-    # Tab goes through the dialog in the order of the page, and stays in it.
+
+def is_used_by_keyboard(b, z1):
+    """Tab goes through the dialog in the order of the page, and stays in it."""
     choose(b, "#machList", z1["name"])
     order = b.js("""[...document.querySelectorAll('#machineEditor :is(select, input, textarea, button)')]
         .filter((e) => !e.disabled && e.getClientRects().length).map((e) => e.id)""")
@@ -1245,7 +1306,9 @@ def machine_editor(b, work):
     b.key("Escape", 27)
     assert not open_tips(b) and editor_open(b) and not b.js("!!document.querySelector('#ask')")
 
-    # What it looks like.
+
+def shoot_editor(b, presets, z1):
+    """What the dialog looks like. Closes it."""
     b.js("document.activeElement.blur()")
     for wide, high in ((1000, 700), (1500, 900)):
         b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)

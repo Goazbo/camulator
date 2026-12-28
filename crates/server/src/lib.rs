@@ -2,9 +2,18 @@
 //!
 //! One job, in memory and in job.json in the data directory. Every connection
 //! has a thread of its own and carries one request. A simulate or optimize runs
-//! on another thread. All of them share a state whose lock is only held to look
-//! or to swap, never while simulating, meshing or writing to a socket or a file;
-//! results are in an Arc for that.
+//! on another thread.
+//!
+//! LOCKS. All threads share a Server with two of them:
+//!   - `state`: the job, the run that is going, its results and the event
+//!     clients. Only held to look or to swap, never while simulating, meshing,
+//!     freeing a result or writing to a socket or a file. So job and results are
+//!     in an Arc: take a copy of the Arc, let go, then work.
+//!   - `changing`: held while the job is written to disk and while a run starts.
+//!     Writing takes a while and must not hold up `state`, yet two threads must
+//!     not write at once, nor a run start on a job that is half replaced: the
+//!     job on disk is the one in memory.
+//! `changing` is always taken before `state`, never while holding it.
 
 mod http;
 mod presets;
@@ -68,14 +77,16 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
         .map_err(|e| fail(format!("create {}", data_dir.display()), e))?;
     let listener =
         TcpListener::bind(address).map_err(|e| fail(format!("listen on {address}"), e))?;
-    let real = listener.local_addr().map_err(|e| fail("find the port".to_string(), e))?;
+    let bound = listener.local_addr().map_err(|e| fail("find the port".to_string(), e))?;
 
+    // At the first start there is no machine yet: one to copy.
     let machines = data_dir.join("machines");
     if !machines.exists() {
         std::fs::create_dir_all(&machines)
             .map_err(|e| fail(format!("create {}", machines.display()), e))?;
         generic_machine().save(&machines.join("generic-4-axis.json"))?;
     }
+
     let job = saved_job(&data_dir).unwrap_or_else(|| first_job(&machines));
     let state = State::new(job);
     let server = Arc::new(Server { data_dir, state: Mutex::new(state), changing: Mutex::new(()) });
@@ -83,12 +94,13 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
     std::thread::Builder::new()
         .spawn(move || accept(&listener, &server))
         .map_err(|e| fail("start a thread".to_string(), e))?;
-    Ok(real)
+    Ok(bound)
 }
 
+/// Serves every connection on a thread of its own, for as long as the program runs.
 fn accept(listener: &TcpListener, server: &Arc<Server>) {
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else {
             // Out of file handles, for one. Do not spin on it.
             std::thread::sleep(Duration::from_millis(100));
             continue;
@@ -99,6 +111,7 @@ fn accept(listener: &TcpListener, server: &Arc<Server>) {
     }
 }
 
+/// The profile that a new data directory gets.
 fn generic_machine() -> Machine {
     Machine {
         name: "Generic 4 axis".to_string(),
@@ -134,7 +147,8 @@ fn saved_job(data_dir: &Path) -> Option<Job> {
         .ok()
 }
 
-/// Uses the first profile, by file name, that can be read.
+/// The job of the first start: nothing to cut yet. Uses the first machine
+/// profile, by file name, that can be read.
 fn first_job(machines: &Path) -> Job {
     let profile = routes::machine_files(machines)
         .unwrap_or_default()
@@ -167,11 +181,10 @@ fn first_job(machines: &Path) -> Job {
     }
 }
 
+/// What all threads share. The locks are explained at the top of this file.
 struct Server {
     data_dir: std::path::PathBuf,
     state: Mutex<State>,
-    /// Held while the job is written and while a run starts, so that the job on
-    /// disk is the one in memory. Taken before `state`.
     changing: Mutex<()>,
 }
 
@@ -270,10 +283,12 @@ fn stream_events(stream: &mut TcpStream, events: &Receiver<Arc<str>>) -> std::io
     }
 }
 
+/// The Progress of one run: sends events, and hears of a cancel.
 struct Reporter {
     server: Arc<Server>,
     task: Task,
     cancel: Arc<AtomicBool>,
+    /// When the last progress event was sent.
     last: Mutex<Option<Instant>>,
 }
 
@@ -295,6 +310,7 @@ impl Progress for Reporter {
     }
 }
 
+/// What a run has made.
 enum Outcome {
     Simulated(Simulation),
     Optimized(Box<Optimized>),
@@ -325,7 +341,7 @@ fn run(reporter: &Reporter, work: impl FnOnce(&Reporter) -> Result<Outcome>) {
     // A cancel that came too late to stop the work still counts.
     let result = match ended {
         Ok(_) if reporter.cancelled() => Err(Error::new("cancelled")),
-        kept => kept,
+        as_ended => as_ended,
     };
     let task = reporter.task.name();
     let message = match result {

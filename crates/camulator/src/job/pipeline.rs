@@ -10,7 +10,7 @@ use crate::geom::{Error, Result};
 use crate::segment::{split, Segment};
 use crate::sim::{self, Progress, ToolMap};
 use crate::stock::Stock;
-use crate::verify::{Comparison, HALO};
+use crate::verify::{Comparison, Simulated, HALO};
 use crate::voxel::{blank, block_voxel, create_layers, dims, slabs, VoxelGrid, BYTES_PER_VOXEL};
 
 /// How much of the stock is held at once. Not a setting: the parameter is for
@@ -58,6 +58,7 @@ impl Job {
         limits: &Limits,
         progress: &dyn Progress,
     ) -> Result<(Simulation, Comparison)> {
+        // The program in segments, and the stock in slabs.
         let cancelled = || progress.cancelled();
         let (machine, stock) = (&self.machine, &self.stock);
         let segments = split(&program, machine, stock, self.granularity, &cancelled)?;
@@ -65,6 +66,9 @@ impl Job {
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };
 
+
+        // Each slab is simulated and analyzed, the original beside it too: the
+        // progress counts these stages.
         let settings = self.used_analysis();
         let stages = slabs.len() * if original.is_some() { 3 } else { 2 };
         let mut started = 0;
@@ -72,36 +76,44 @@ impl Job {
             started += 1;
             Stage { progress, before: started - 1, stages }
         };
-        let simulate = |loaded: Range<usize>, of_program: &[Segment], report: Stage| {
+        let simulate = |loaded: Range<usize>, of_program: &[Segment], counted_as: Stage| {
             let grid = create_layers(&self.stock, self.voxel, loaded)?;
-            sim::run(&grid, of_program, tools, settings.workers, &report)?;
+            sim::run(&grid, of_program, tools, settings.workers, &counted_as)?;
             Ok::<_, Error>(grid)
         };
 
+
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
-        let mut kept = None;
+        let mut viewed = None;
         for slab in slabs {
+            // With the layers on each side that the comparison looks into;
+            // only those of the slab itself are counted.
             let loaded = slab.start.saturating_sub(halo)..layers.min(slab.end + halo);
             let counted = slab.start - loaded.start..slab.end - loaded.start;
             let beside = match original {
-                Some(original) => Some((original, simulate(loaded.clone(), original, stage())?)),
+                Some(whole) => Some((whole, simulate(loaded.clone(), whole, stage())?)),
                 None => None,
             };
             let grid = simulate(loaded.clone(), &segments, stage())?;
             tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
-            if let Some((original, grid_before)) = beside {
-                comparison.add(&grid_before, &grid, counted, original, &segments, tools, progress)?;
+            if let Some((segments_before, grid_before)) = beside {
+                let before = Simulated { grid: &grid_before, segments: segments_before };
+                let output = Simulated { grid: &grid, segments: &segments };
+                comparison.add(before, output, counted, tools, progress)?;
             }
-            // The first slab starts where the whole grid does.
-            let view = match &mut kept {
+
+            // Keep what is needed to look at it. The first slab starts where the
+            // whole grid does.
+            let view = match &mut viewed {
                 Some(view) => view,
-                None => kept.insert(View::new(&grid, layers, limits.view_voxels)?),
+                None => viewed.insert(View::new(&grid, layers, limits.view_voxels)?),
             };
             view.copy(&grid, loaded.start, slab);
         }
+
         // There is at least one slab.
-        let view = kept.ok_or_else(|| Error::new("the stock has no voxels"))?;
+        let view = viewed.ok_or_else(|| Error::new("the stock has no voxels"))?;
         let analysis = tally.finish(&segments, view.voxel);
         Ok((Simulation { program, segments, grid: view.grid, analysis }, comparison))
     }

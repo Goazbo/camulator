@@ -1,10 +1,28 @@
 //! Program -> segments of about 1 mm, each with its poses.
+//!
+//! A segment is the piece that is judged as one: it cuts, or is air, as a whole.
+//! A pose is where the tool is as seen from the stock: the tip and the direction
+//! of the tool.
+//!
+//! A move along a line without turning A stays a line as seen from the stock,
+//! and a segment of it is given by the poses at its two ends. With A turning, or
+//! on an arc, the tool goes along a curve with no formula that is simple to
+//! sweep. Such a segment keeps the exact poses at 5 evenly spaced places, and
+//! stands for the curve of degree 4 through them in each coordinate:
+//!
+//!     pose 0      1       2       3       4
+//!     t    0     1/4     1/2     3/4      1
+//!
+//! t says how far along the segment, as the machine moves from its start to its
+//! end; it is not minutes and not mm. The curve stays close to the real one as
+//! long as A and the arc turn little in one segment, at most MAX_TURN.
 
 use crate::gcode::{Motion, Move, Program};
 use crate::geom::{positive, Axes, Error, LineId, MoveId, Pose, Result, SegmentId, Vec3};
 use crate::machine::Machine;
 use crate::stock::Stock;
 
+/// The way of one segment as seen from the stock.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Path {
     /// Constant tool direction, straight in the stock frame.
@@ -17,6 +35,7 @@ pub enum Path {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Segment {
+    /// Its place in the program, from 1.
     pub id: SegmentId,
     pub move_id: MoveId,
     pub line: LineId,
@@ -24,9 +43,12 @@ pub struct Segment {
     pub t0: f64,
     pub t1: f64,
     pub path: Path,
+    /// Part of a G0.
     pub rapid: bool,
+    /// T number.
     pub tool: u32,
-    /// Travel relative to the stock, see section 3.1.
+    /// Travel of the tip relative to the stock, mm, or what the surface of the
+    /// stock turns under it if that is more. See section 3.1.
     pub length: f64,
     pub minutes: f64,
 }
@@ -53,14 +75,14 @@ pub fn split(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Segment>> {
     positive("segment length", granularity)?;
-    let radius = stock.max_radius();
-    let splitter = Splitter { machine, stock, granularity, radius, cancelled };
+    let stock_radius = stock.max_radius();
+    let splitter = Splitter { machine, stock, granularity, stock_radius, cancelled };
 
     // Count first, so that too many are refused before any memory is taken.
     let mut counts = Vec::with_capacity(program.moves.len());
     let mut total: u64 = 0;
     for mv in &program.moves {
-        splitter.keep_on(mv.id % CANCEL_EVERY)?;
+        splitter.check_cancelled(mv.id)?;
         let count = splitter.count(mv)?;
         total += u64::from(count);
         if total > u64::from(MAX_SEGMENTS) {
@@ -68,10 +90,12 @@ pub fn split(
         }
         counts.push(count);
     }
+
     let mut segments = Vec::new();
     segments.try_reserve_exact(total as usize).map_err(|_| {
         Error::new(format!("not enough memory for {total} segments; use a longer segment length"))
     })?;
+
     for (mv, count) in program.moves.iter().zip(counts) {
         if count > 0 {
             splitter.split_move(mv, count, &mut segments)?;
@@ -81,16 +105,18 @@ pub fn split(
 }
 
 impl Path {
-    /// The pose partway along the fitted curve: t is how far along it, not time,
-    /// from 0 at its start to 1 at its end. The direction is normalized. Panics
-    /// if the path is unknown.
+    /// Where the tool is partway along the segment: t is how far along it, not
+    /// time, from 0 at its start to 1 at its end. The direction is normalized.
+    /// Panics if the path is unknown.
     pub fn at(&self, t: f64) -> Pose {
         let (tip, axis) = match self {
             Path::Straight { start, end } => {
                 (blend([start.tip, end.tip], [1.0 - t, t]), blend([start.axis, end.axis], [1.0 - t, t]))
             }
             Path::Curved(poses) => {
-                // The polynomial of degree 4 through the poses, at s = 0..4.
+                // The polynomial of degree 4 through the poses, which are at
+                // s = 0, 1, 2, 3, 4 (Lagrange): each pose has a weight that is
+                // 1 at its own s and 0 at those of the others.
                 let s = 4.0 * t;
                 let [a, b, c, d, e] = [s, s - 1.0, s - 2.0, s - 3.0, s - 4.0];
                 let weights = [
@@ -104,25 +130,36 @@ impl Path {
             }
             Path::Unknown => panic!("an unknown path has no poses"),
         };
+        // Between the poses the direction comes out a little short.
         let length = distance(axis, [0.0; 3]);
         Pose { tip, axis: axis.map(|v| v / length) }
     }
 }
 
-/// The most a curve may turn between the points that measure it, times 4.
+/// A curve is measured in pieces, through 5 points each, which may turn at most
+/// this many degrees.
 const DEGREES_PER_PIECE: f64 = 10.0;
 
 struct Splitter<'a> {
     machine: &'a Machine,
     stock: &'a Stock,
+    /// The longest a segment may be, mm.
     granularity: f64,
-    /// Of the stock.
-    radius: f64,
+    /// Largest distance of the stock from the rotary axis.
+    stock_radius: f64,
     cancelled: &'a dyn Fn() -> bool,
 }
 
+/// What a segment gets to know about its way.
+struct Section {
+    path: Path,
+    length: f64,
+    minutes: f64,
+}
+
 impl Splitter<'_> {
-    /// Number of sections, 0 for a move that goes nowhere.
+    /// Into how many segments the move is cut: equal parts of its t, none longer
+    /// than the granularity. 0 for a move that goes nowhere.
     fn count(&self, mv: &Move) -> Result<u32> {
         if is_straight(mv) {
             return self.sections(mv, mv.path_mm());
@@ -136,18 +173,23 @@ impl Splitter<'_> {
         if turn / DEGREES_PER_PIECE > f64::from(MAX_SEGMENTS) {
             return Err(too_many(mv));
         }
-        let surface = self.radius * angle.to_radians();
+
+        // A first guess from the whole length: of the tip, or of the surface
+        // turning under it.
+        let surface_mm = self.stock_radius * angle.to_radians();
         // Refused before the tip is measured.
-        self.sections(mv, surface)?;
-        let tip = travel(self, mv, 0.0, 1.0, pieces(turn));
-        let mut count = self.sections(mv, tip.max(surface))?;
+        self.sections(mv, surface_mm)?;
+        let tip_mm = self.travel(mv, 0.0, 1.0, pieces(turn));
+        let mut count = self.sections(mv, tip_mm.max(surface_mm))?;
+
+        // Then more, as long as the tip goes too far in any one of them.
         while count > 0 {
             let n = f64::from(count);
             let mut longest: f64 = 0.0;
             for k in 0..count {
-                self.keep_on(k % CANCEL_EVERY)?;
+                self.check_cancelled(k)?;
                 let [t0, t1] = [f64::from(k) / n, f64::from(k + 1) / n];
-                longest = longest.max(travel(self, mv, t0, t1, pieces(turn / n)));
+                longest = longest.max(self.travel(mv, t0, t1, pieces(turn / n)));
             }
             if longest <= self.granularity * (1.0 + 1e-9) {
                 break;
@@ -157,6 +199,8 @@ impl Splitter<'_> {
         Ok(count)
     }
 
+    /// How many equal parts of a length this long are short enough, and enough
+    /// for what the move turns. An error if too many.
     fn sections(&self, mv: &Move, length: f64) -> Result<u32> {
         if length == 0.0 {
             return Ok(0);
@@ -171,13 +215,15 @@ impl Splitter<'_> {
         }
     }
 
+    /// Where the tool is, seen from the stock, with the machine at these axes.
     fn pose(&self, at: &Axes) -> Pose {
         self.machine.pose(self.stock, at)
     }
 
-    /// An error if cancelled. `step` 0 asks, any other does nothing.
-    fn keep_on(&self, step: u32) -> Result<()> {
-        if step == 0 && (self.cancelled)() {
+    /// An error if cancelled. Looks only at every CANCEL_EVERY-th of the
+    /// numbers that the caller counts.
+    fn check_cancelled(&self, number: u32) -> Result<()> {
+        if number % CANCEL_EVERY == 0 && (self.cancelled)() {
             return Err(Error::new("cancelled"));
         }
         Ok(())
@@ -191,9 +237,9 @@ impl Splitter<'_> {
         }
     }
 
-    /// Path, length and minutes of each section of a move along a line without
-    /// rotation. The tip moves evenly between the two ends.
-    fn straight(&self, mv: &Move, count: u32) -> impl Iterator<Item = (Path, f64, f64)> {
+    /// The sections of a move along a line without rotation. The tip moves
+    /// evenly between the two ends.
+    fn straight(&self, mv: &Move, count: u32) -> impl Iterator<Item = Section> {
         let n = f64::from(count);
         let path_mm = mv.path_mm();
         let minutes = self.machine.duration(&mv.start, &mv.end, path_mm, mv.feed) / n;
@@ -208,32 +254,30 @@ impl Splitter<'_> {
             };
             let path = Path::Straight { start: from, end: to };
             from = to;
-            (path, path_mm / n, minutes)
+            Section { path, length: path_mm / n, minutes }
         })
     }
 
-    /// The same for a move that turns A or follows an arc.
-    fn curved<'a>(
-        &'a self,
-        mv: &'a Move,
-        count: u32,
-    ) -> impl Iterator<Item = (Path, f64, f64)> + 'a {
+    /// The sections of a move that turns A or follows an arc.
+    fn curved<'a>(&'a self, mv: &'a Move, count: u32) -> impl Iterator<Item = Section> + 'a {
         let n = f64::from(count);
         let angle = turned(mv);
         let arc = matches!(mv.motion, Motion::Arc { .. });
         // An arc's axis limits are looked at section by section, as only there
         // can an axis move unevenly.
-        let whole = match mv.feed {
+        let move_minutes = match mv.feed {
             Some(feed) if arc => {
                 self.machine.feed_minutes(&mv.start, &mv.end, mv.path_mm(), feed)
             }
             _ => self.machine.duration(&mv.start, &mv.end, mv.path_mm(), mv.feed),
         };
-        let share = whole / n;
-        let surface = self.radius * angle.to_radians() / n;
+        let even_minutes = move_minutes / n;
+        let surface_mm = self.stock_radius * angle.to_radians() / n;
         let pieces = pieces((angle + swept(mv)) / n);
         let mut from = self.pose(&mv.start);
         (0..count).map(move |k| {
+            // The axes and poses at the 5 places of the curve. The first pose is
+            // the last of the section before.
             let (t0, t1) = (f64::from(k) / n, f64::from(k + 1) / n);
             let quarter = |j: u32| (f64::from(k) * 4.0 + f64::from(j)) / (n * 4.0);
             let axes = [
@@ -251,40 +295,65 @@ impl Splitter<'_> {
                 self.pose(&axes[4]),
             ];
             from = poses[4];
-            let tip = if pieces == 1 {
+
+            // Where it turns little, the 5 poses measure it well enough.
+            let tip_mm = if pieces == 1 {
                 curve_length(poses.map(|p| p.tip))
             } else {
-                travel(self, mv, t0, t1, pieces)
+                self.travel(mv, t0, t1, pieces)
             };
-            let mut minutes = share;
-            if arc {
-                let mut moved = [0.0; 4];
-                for pair in axes.windows(2) {
-                    for i in 0..4 {
-                        moved[i] += (pair[1][i] - pair[0][i]).abs();
-                    }
-                }
-                // The time at the axis limits for these distances.
-                let limit = self.machine.limit_minutes(&[0.0; 4], &moved);
-                minutes = minutes.max(limit);
-            }
-            (Path::Curved(poses), tip.max(surface), minutes)
+
+            let minutes = if arc {
+                // No section is faster than its axes can go.
+                even_minutes.max(self.minutes_at_axis_limits(&axes))
+            } else {
+                even_minutes
+            };
+            Section { path: Path::Curved(poses), length: tip_mm.max(surface_mm), minutes }
         })
     }
 
-    /// The segments of a move, from the path, length and minutes of each.
+    /// The time to go through these places with the axes at their fastest.
+    fn minutes_at_axis_limits(&self, places: &[Axes]) -> f64 {
+        let mut distances = [0.0; 4];
+        for pair in places.windows(2) {
+            for i in 0..4 {
+                distances[i] += (pair[1][i] - pair[0][i]).abs();
+            }
+        }
+        self.machine.limit_minutes(&[0.0; 4], &distances)
+    }
+
+    /// Distance the tip travels relative to the stock between t0 and t1, measured
+    /// in this many pieces.
+    fn travel(&self, mv: &Move, t0: f64, t1: f64, pieces: u32) -> f64 {
+        let step = (t1 - t0) / (f64::from(pieces) * 4.0);
+        let tip = |i: u32| self.pose(&axes_at(mv, t0 + step * f64::from(i))).tip;
+        let mut from = tip(0);
+        let mut length = 0.0;
+        for piece in 0..pieces {
+            let i = piece * 4;
+            let points = [from, tip(i + 1), tip(i + 2), tip(i + 3), tip(i + 4)];
+            length += curve_length(points);
+            from = points[4];
+        }
+        length
+    }
+
+    /// Appends the segments of a move, one for each section.
     fn push(
         &self,
         mv: &Move,
         count: u32,
-        sections: impl Iterator<Item = (Path, f64, f64)>,
+        sections: impl Iterator<Item = Section>,
         segments: &mut Vec<Segment>,
     ) -> Result<()> {
         let n = f64::from(count);
         let known = comes_from_known_place(mv);
-        for (k, (way, length, minutes)) in (0..count).zip(sections) {
+        for (k, Section { path: fitted, length, minutes }) in (0..count).zip(sections) {
+            // A move from an unknown place cuts nothing on its way.
             let path = if known {
-                way
+                fitted
             } else if k + 1 == count && (0..3).all(|i| mv.certain[i] || mv.stated[i]) {
                 // Wherever it came from, it gets here.
                 let end = self.pose(&mv.end);
@@ -304,7 +373,7 @@ impl Splitter<'_> {
                 length,
                 minutes,
             });
-            self.keep_on((k + 1) % CANCEL_EVERY)?;
+            self.check_cancelled(k + 1)?;
         }
         Ok(())
     }
@@ -349,21 +418,6 @@ fn axes_at(mv: &Move, t: f64) -> Axes {
 /// How many pieces to measure a curve in that turns this much.
 fn pieces(degrees: f64) -> u32 {
     (degrees / DEGREES_PER_PIECE).ceil().max(1.0) as u32
-}
-
-/// Distance the tip travels relative to the stock between t0 and t1.
-fn travel(splitter: &Splitter, mv: &Move, t0: f64, t1: f64, pieces: u32) -> f64 {
-    let step = (t1 - t0) / (f64::from(pieces) * 4.0);
-    let tip = |i: u32| splitter.pose(&axes_at(mv, t0 + step * f64::from(i))).tip;
-    let mut from = tip(0);
-    let mut length = 0.0;
-    for piece in 0..pieces {
-        let i = piece * 4;
-        let points = [from, tip(i + 1), tip(i + 2), tip(i + 3), tip(i + 4)];
-        length += curve_length(points);
-        from = points[4];
-    }
-    length
 }
 
 /// Length of a smooth curve through 5 evenly spaced points. The chords fall

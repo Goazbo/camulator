@@ -1,4 +1,8 @@
 //! Voxel grid -> triangles for the 3D view.
+//!
+//! The surface is drawn as the sides of voxels (or of blocks of them) where one
+//! is material and its neighbor is not. Each such side is a square of two
+//! triangles, and remembers which segment left it, to color it.
 
 use crate::geom::SegmentId;
 use crate::voxel::{block_voxel, VoxelGrid, NEVER};
@@ -28,21 +32,27 @@ pub fn build(grid: &VoxelGrid, at: SegmentId, step: usize) -> Mesh {
 
 /// One side of a block that is material, facing one that is not.
 struct Face {
+    /// The material block, counted in blocks.
     block: [usize; 3],
+    /// 0, 1 or 2: the side faces along X, Y or Z.
     axis: usize,
     /// 0 faces down the axis, 1 up.
     side: usize,
+    /// The segment that cut what it faces, 0 at the edge of the grid and where
+    /// there never was stock.
     owner: u32,
 }
 
 /// The grid seen as blocks of `step` voxels a side.
 struct Blocks<'a> {
     grid: &'a VoxelGrid,
+    /// The stock is shown as it was just before this segment.
     at: SegmentId,
     step: usize,
 }
 
 impl Blocks<'_> {
+    /// How many blocks there are along X, Y and Z.
     fn count(&self) -> [usize; 3] {
         // Rounded up, without overflowing for a huge step.
         self.grid.dims().map(|voxels| (voxels - 1) / self.step + 1)
@@ -69,7 +79,8 @@ impl Blocks<'_> {
         }
     }
 
-    /// Holds three slices along X at a time, to read each block only once.
+    /// Call `visit` with every side to draw. Holds three slices along X at a
+    /// time, to read each block only once.
     fn for_each_face(&self, mut visit: impl FnMut(Face)) {
         let count = self.count();
         let [nx, ny, nz] = count;
@@ -77,6 +88,7 @@ impl Blocks<'_> {
         let mut current = previous.clone();
         let mut next = previous.clone();
         self.read_slice(0, &mut current);
+
         for x in 0..nx {
             if x + 1 < nx {
                 self.read_slice(x + 1, &mut next);
@@ -87,6 +99,8 @@ impl Blocks<'_> {
                     if !self.is_material(current[i]) {
                         continue;
                     }
+
+                    // Each of its 6 sides, unless material is behind it.
                     let block = [x, y, z];
                     for axis in 0..3 {
                         for side in 0..2 {

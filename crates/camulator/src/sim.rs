@@ -1,4 +1,14 @@
 //! Worker pool that runs all the segments through "cut".
+//!
+//! The workers share nothing but the grid (see voxel.rs for why that needs no
+//! lock) and three small things:
+//!   - the number of the next segment nobody has taken, an atomic counter from
+//!     which each worker takes a few at a time;
+//!   - a flag that says stop, set by cancelling or by a panic, never cleared;
+//!   - for the progress, a count of the finished ones and a lock that only the
+//!     one worker takes that reports. The others do not wait for it.
+//! Segments are cut in any order: the grid keeps the smallest id, so the result
+//! is the same for any number of workers.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -13,6 +23,8 @@ use crate::voxel::VoxelGrid;
 /// T number -> cutter.
 pub type ToolMap = std::collections::BTreeMap<u32, CutterShape>;
 
+/// How a long run tells how far it is, and hears that it should stop. Both are
+/// called from several threads.
 pub trait Progress: Sync {
     fn report(&self, done: usize, total: usize);
     fn cancelled(&self) -> bool;
@@ -56,25 +68,27 @@ fn check_tools(segments: &[Segment], tools: &ToolMap) -> Result<()> {
     }
 }
 
-/// Set by cancelling or a panic, and then stays set, so that all workers stop.
+/// Should the workers of a run stop? Once cancelled or after a panic the answer
+/// stays yes, so that all of them stop.
 pub(crate) struct Stop<'a> {
     progress: &'a dyn Progress,
-    stop: AtomicBool,
+    stopped: AtomicBool,
 }
 
 impl<'a> Stop<'a> {
     pub(crate) fn new(progress: &'a dyn Progress) -> Self {
-        Stop { progress, stop: AtomicBool::new(false) }
+        Stop { progress, stopped: AtomicBool::new(false) }
     }
 
     pub(crate) fn requested(&self) -> bool {
-        let requested = self.stop.load(Ordering::Relaxed) || self.progress.cancelled();
+        let requested = self.stopped.load(Ordering::Relaxed) || self.progress.cancelled();
         if requested {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stopped.store(true, Ordering::Relaxed);
         }
         requested
     }
 
+    /// The same as an error, to end a run.
     pub(crate) fn check(&self) -> Result<()> {
         if self.requested() {
             Err(Error::new("cancelled"))
@@ -88,7 +102,7 @@ impl<'a> Stop<'a> {
 /// any of them stops the others and is passed on with its own message.
 pub(crate) fn in_parallel(threads: usize, stop: &Stop, work: impl Fn() + Sync) {
     let guarded = || {
-        let _guard = StopOnPanic(&stop.stop);
+        let _guard = StopOnPanic(&stop.stopped);
         work();
     };
     std::thread::scope(|scope| {
@@ -102,6 +116,7 @@ pub(crate) fn in_parallel(threads: usize, stop: &Stop, work: impl Fn() + Sync) {
     });
 }
 
+/// Sets the flag if the thread that holds this is torn down by a panic.
 struct StopOnPanic<'a>(&'a AtomicBool);
 
 impl Drop for StopOnPanic<'_> {
@@ -132,6 +147,7 @@ pub(crate) fn for_each(
         reported: Mutex::new(None),
     };
     stop.check()?;
+    // No more threads than there are batches.
     in_parallel(threads.min(total.div_ceil(batch)), stop, || loop {
         let start = next.fetch_add(batch, Ordering::Relaxed);
         if start >= total {
@@ -145,6 +161,7 @@ pub(crate) fn for_each(
             reports.finished_one();
         }
     });
+    // Cancelled during the last items: some were not done.
     stop.check()?;
     stop.progress.report(total, total);
     Ok(())

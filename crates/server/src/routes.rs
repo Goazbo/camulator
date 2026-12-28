@@ -66,6 +66,7 @@ pub(crate) fn serve(server: &Arc<Server>, stream: TcpStream) {
     connection.answer(&response);
 }
 
+/// Picks what answers the path and method of a request.
 fn route(server: &Arc<Server>, head: &Head, body: &[u8]) -> Answer {
     let method = head.method.as_str();
     match head.path.as_str() {
@@ -153,8 +154,9 @@ fn get_job(server: &Server) -> Answer {
     ok(serde_json::to_value(&*job).map_err(bad_file)?)
 }
 
+/// Replaces the job; the results that no longer fit it are dropped.
 fn put_job(server: &Server, body: &[u8]) -> Answer {
-    let mut job: Job = serde_json::from_slice(body)
+    let job: Job = serde_json::from_slice(body)
         .map_err(|e| Failure::new(400, format!("not a job: {e}")))?;
     let _changing = server.changing();
     if server.state().running.is_some() {
@@ -163,12 +165,10 @@ fn put_job(server: &Server, body: &[u8]) -> Answer {
     job.save(&server.data_dir.join(JOB_FILE)).map_err(bad_file)?;
     let mut state = server.state();
     // A simulation can take hours and does not depend on the optimize settings:
-    // it stays unless something else differs.
-    let optimize = std::mem::replace(&mut job.optimize, state.job.optimize.clone());
-    let simulated_job = job == *state.job;
-    job.optimize = optimize;
+    // it stays unless something else differs. An optimized result never stays.
+    let stays = simulate_alike(&state.job, &job);
     let old_job = std::mem::replace(&mut state.job, Arc::new(job));
-    let old_simulation = if simulated_job { None } else { state.simulation.take() };
+    let old_simulation = if stays { None } else { state.simulation.take() };
     let old_results = (old_simulation, state.optimized.take());
     let snapshot = state.snapshot();
     state.broadcast(snapshot);
@@ -178,9 +178,26 @@ fn put_job(server: &Server, body: &[u8]) -> Answer {
     Ok(Response::empty(204))
 }
 
+/// Do the two jobs differ at most in how to optimize?
+fn simulate_alike(one: &Job, other: &Job) -> bool {
+    // Every field by name, so that a new one cannot be forgotten.
+    let Job { gcode, stock, machine, tools, start, voxel, granularity, analysis, optimize: _ } = one;
+    *gcode == other.gcode
+        && *stock == other.stock
+        && *machine == other.machine
+        && *tools == other.tools
+        && *start == other.start
+        && *voxel == other.voxel
+        && *granularity == other.granularity
+        && *analysis == other.analysis
+}
+
+/// What the page shows before a run: the memory it takes, what is wrong, the
+/// retract heights and where the program lies.
 fn estimate(server: &Server) -> Answer {
     let job = current_job(server);
     let checked = job.check();
+
     // "tools_used" tells the page of a tool number without a tool.
     let missing = |setting: &str| {
         let number = setting.strip_prefix("tools.").and_then(|n| n.parse().ok());
@@ -188,6 +205,7 @@ fn estimate(server: &Server) -> Answer {
     };
     let problems: Vec<Problem> =
         checked.problems.into_iter().filter(|p| !missing(&p.setting)).collect();
+
     let bytes = Some(estimate_bytes(&job.stock, job.voxel)).filter(|&n| n != u64::MAX);
     let program = checked.program;
     let tools_used = program.as_ref().map(Program::tools_used);
@@ -218,6 +236,7 @@ fn get_tools(server: &Server) -> Answer {
     ok(serde_json::to_value(library).map_err(bad_file)?)
 }
 
+/// Replaces the whole tool library.
 fn put_tools(server: &Server, body: &[u8]) -> Answer {
     let refused = |message: String| Failure::new(400, message);
     let library: ToolLibrary =
@@ -251,6 +270,7 @@ fn list_machines(dir: &Path) -> Result<Vec<(String, PathBuf)>, Failure> {
     machine_files(dir).map_err(|e| bad_file(format!("cannot read {}: {e}", dir.display())))
 }
 
+/// The user's machine files, and which of them cannot be read.
 fn get_machines(server: &Server) -> Answer {
     let mut machines = Vec::new();
     // A file that cannot be read does not hide the others.
@@ -264,11 +284,14 @@ fn get_machines(server: &Server) -> Answer {
     ok(json!({"machines": machines, "broken": broken}))
 }
 
+/// Saves a machine to a new file or over one that is there.
 fn put_machine(server: &Server, segment: &str, body: &[u8]) -> Answer {
     let (name, listed) = find_machine(server, segment)?;
     let path = match listed {
         Some(path) => path,
-        None if is_plain_name(&name) => server.data_dir.join("machines").join(format!("{name}.json")),
+        None if is_plain_name(&name) => {
+            server.data_dir.join("machines").join(format!("{name}.json"))
+        }
         None => {
             let message = "the name of a new machine file is 1 to 64 letters, digits, '-' or '_'";
             return Err(Failure::new(400, message));
@@ -341,6 +364,7 @@ fn busy() -> Failure {
     Failure::new(409, "a run is going")
 }
 
+/// Starts a simulation. The results there were are gone at once.
 fn simulate(server: &Arc<Server>) -> Answer {
     let changing = server.changing();
     let mut state = server.state();
@@ -356,6 +380,7 @@ fn simulate(server: &Arc<Server>) -> Answer {
     spawn(server, move || run(&reporter, |p| job.simulate(p).map(Outcome::Simulated)))
 }
 
+/// Starts optimizing what was simulated.
 fn optimize(server: &Arc<Server>) -> Answer {
     let changing = server.changing();
     let mut state = server.state();
@@ -375,6 +400,8 @@ fn optimize(server: &Arc<Server>) -> Answer {
     })
 }
 
+/// Runs `work` on a thread of its own. Without one, the run that `begin` marked
+/// is not going after all.
 fn spawn(server: &Server, work: impl FnOnce() + Send + 'static) -> Answer {
     if let Err(e) = std::thread::Builder::new().spawn(work) {
         server.state().running = None;
@@ -407,6 +434,7 @@ fn segments(server: &Server) -> Answer {
     ok(results::segments(&*simulation(server)?))
 }
 
+/// The lines with a load in a range, for a click on the histogram.
 fn lines(server: &Server, head: &Head) -> Answer {
     let load = |name| {
         let value = head.query(name).and_then(|v| v.parse::<f64>().ok());
@@ -421,6 +449,7 @@ fn lines(server: &Server, head: &Head) -> Answer {
     ok(results::lines(&*simulation(server)?, tool, from, to))
 }
 
+/// The stock for the 3D view, before or after optimizing, at some time.
 fn result_mesh(server: &Server, head: &Head) -> Answer {
     fn number<T: std::str::FromStr>(head: &Head, name: &str, absent: T) -> Result<T, Failure> {
         let message = || Failure::new(400, format!("\"{name}\" must be a whole number"));
@@ -457,15 +486,19 @@ fn optimization(server: &Server) -> Result<Arc<Optimized>, Failure> {
     optimized.ok_or_else(no_optimized)
 }
 
+/// The verification report and the fate of each line.
 fn optimized(server: &Server) -> Answer {
-    let (before, after) = {
+    // Both under one lock, so that they belong together.
+    let both = {
         let state = server.state();
         (state.simulation.clone(), state.optimized.clone())
     };
-    let (Some(before), Some(after)) = (before, after) else { return Err(no_optimized()) };
+    let (Some(before), Some(after)) = both else { return Err(no_optimized()) };
     ok(results::optimized(&before, &after))
 }
 
+/// The new program, as a file to download. Refused if it failed the
+/// verification, unless "override" says so.
 fn optimized_gcode(server: &Server, head: &Head) -> Answer {
     let override_check = match head.query("override") {
         None | Some("false") => false,

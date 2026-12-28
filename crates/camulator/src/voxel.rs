@@ -1,4 +1,23 @@
 //! The voxel grid; each voxel stores the first segment that cut it.
+//!
+//! A voxel is a small cube of the stock, standing for the point at its center.
+//! Its value is MATERIAL while nothing has cut it, the id of the first segment
+//! that did, or NEVER where there was no stock. So "there before segment s" is
+//! simply value >= s, and one simulation answers that for every s.
+//!
+//! All workers cut into one grid at the same time, without locks. Each value is
+//! an atomic number that is only ever lowered to the smaller id, so whatever the
+//! order of the threads, the grid ends up the same. Relaxed ordering is enough:
+//! no worker acts on what another has written except to save work, and joining
+//! the workers publishes all of it to whoever reads the result.
+//!
+//! Voxels lie in columns along Z, which follow each other in memory. Most of
+//! the work runs up or down a column, over voxels that have long been cut. To
+//! skip those, each STRETCH of a column has a bound that none of its values
+//! exceeds. A bound, too, only ever comes down: the highest value that one
+//! thread has seen in a stretch stays a bound whatever the others do, even if
+//! it is stored over a lower one. A wrong-looking, too high bound only costs
+//! time.
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -6,27 +25,36 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::geom::{positive, Error, Result, SegmentId, Vec3};
 use crate::stock::Stock;
 
+/// The value where there never was any stock.
 pub const NEVER: u32 = 0;
+/// The value of stock that nothing has cut.
 pub const MATERIAL: u32 = u32::MAX;
 
 /// One number per voxel. Z runs fastest, then Y, then X.
 /// Shared by all workers, so every method takes &self.
 /// Debug prints a summary, never the voxels.
 pub struct VoxelGrid {
+    /// The side of a voxel, mm.
     size: f64,
+    /// Voxels along X, Y and Z.
     dims: [usize; 3],
     /// Of the whole grid, of which this may be the layers from `first_layer`.
     origin: Vec3,
     first_layer: usize,
     voxels: Vec<AtomicU32>,
-    /// For every stretch of every column a number that none of its voxels
-    /// exceeds, so that what has been cut away is not read again. Values only
-    /// ever decrease: the highest value seen in a stretch stays such a number,
-    /// whatever other threads do, and even if stored over a lower one.
-    bounds: Vec<AtomicU32>,
+    /// For every stretch of every column, see the top of this file.
+    stretch_bounds: Vec<AtomicU32>,
 }
 
-/// Returns an error, not a crash, when memory cannot be allocated.
+/// The way along Z.
+#[derive(Clone, Copy, Debug)]
+pub enum Direction {
+    Up,
+    Down,
+}
+
+/// The stock as a grid of voxels of this size, nothing cut yet. An error, not a
+/// crash, when memory cannot be allocated.
 pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid> {
     create_layers(stock, voxel, 0..dims(stock, voxel)?[0])
 }
@@ -36,6 +64,7 @@ pub fn create(stock: &Stock, voxel: f64) -> Result<VoxelGrid> {
 pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
     stock.validate()?;
     positive("voxel size", voxel)?;
+    // Enough voxels to cover the stock; the last may stick out.
     let bounds = stock.bounds();
     let dims = [0, 1, 2].map(|i| {
         let exact = (bounds.max[i] - bounds.min[i]) / voxel;
@@ -45,6 +74,7 @@ pub fn dims(stock: &Stock, voxel: f64) -> Result<[usize; 3]> {
         // Saturates, so what does not fit is too many below.
         (count as u64).max(1)
     });
+    // All of them together must be a number that can be worked with.
     let count = dims.iter().try_fold(1u64, |count, &n| count.checked_mul(n));
     let countable = |n| n <= MAX_VOXELS && usize::try_from(n).is_ok();
     if !count.map_or(false, countable) {
@@ -116,6 +146,7 @@ impl VoxelGrid {
                 "not enough memory for the voxel grid ({bytes} bytes needed); use a larger voxel size"
             ))
         };
+        // Asked first, as the system may hand out more than it has.
         if available_memory().map_or(false, |available| bytes > available) {
             return Err(too_large());
         }
@@ -125,10 +156,10 @@ impl VoxelGrid {
         voxels.resize_with(count, || AtomicU32::new(MATERIAL));
         // Little beside the voxels: one for every STRETCH of them.
         let stretches = dims[0] * dims[1] * dims[2].div_ceil(STRETCH);
-        let mut bounds = Vec::new();
-        bounds.try_reserve_exact(stretches).map_err(|_| too_large())?;
-        bounds.resize_with(stretches, || AtomicU32::new(MATERIAL));
-        Ok(VoxelGrid { size, dims, origin, first_layer: 0, voxels, bounds })
+        let mut stretch_bounds = Vec::new();
+        stretch_bounds.try_reserve_exact(stretches).map_err(|_| too_large())?;
+        stretch_bounds.resize_with(stretches, || AtomicU32::new(MATERIAL));
+        Ok(VoxelGrid { size, dims, origin, first_layer: 0, voxels, stretch_bounds })
     }
 
     pub fn size(&self) -> f64 {
@@ -156,17 +187,16 @@ impl VoxelGrid {
         self.voxels[self.index(x, y, z)].load(Ordering::Relaxed)
     }
 
-    /// Atomic minimum.
+    /// Segment `by` cuts this voxel: its value becomes the smaller of the two.
     #[inline]
     pub fn cut(&self, x: usize, y: usize, z: usize, by: SegmentId) {
-        // Relaxed: voxels are independent, the minimum does not depend on the
-        // order, and joining the workers publishes the results to the reader.
         self.voxels[self.index(x, y, z)].fetch_min(by, Ordering::Relaxed);
     }
 
     /// `cut` every voxel of a run in a column along Z.
     pub fn cut_run(&self, x: usize, y: usize, run: Range<usize>, by: SegmentId) {
         for stretch in self.stretches(x, y, run) {
+            // Nothing here has a value that this would lower.
             if stretch.bound.load(Ordering::Relaxed) <= by {
                 continue;
             }
@@ -187,24 +217,25 @@ impl VoxelGrid {
         }
     }
 
-    /// The first z of the run, going up or down, where the voxel is material
-    /// just before segment `at` (its value is >= at) and `wanted` returns true.
-    /// `wanted` is only asked about such voxels.
+    /// The first z of the run, going the way of `direction`, where the voxel is
+    /// material just before segment `at` (its value is >= at) and `wanted`
+    /// returns true. `wanted` is only asked about such voxels, so one that always
+    /// says no sees every one of them.
     pub fn find(
         &self,
         x: usize,
         y: usize,
         run: Range<usize>,
         at: SegmentId,
-        downward: bool,
+        direction: Direction,
         wanted: &mut dyn FnMut(usize) -> bool,
     ) -> Option<usize> {
-        for stretch in in_order(self.stretches(x, y, run), downward) {
+        for stretch in in_order(self.stretches(x, y, run), direction) {
             if stretch.bound.load(Ordering::Relaxed) < at {
                 continue;
             }
             let mut highest = NEVER;
-            for (i, voxel) in in_order(stretch.voxels.iter().enumerate(), downward) {
+            for (i, voxel) in in_order(stretch.voxels.iter().enumerate(), direction) {
                 let value = voxel.load(Ordering::Relaxed);
                 if value >= at && wanted(stretch.first + i) {
                     return Some(stretch.first + i);
@@ -226,6 +257,7 @@ impl VoxelGrid {
         (x * ny + y) * nz + z
     }
 
+    /// The stretches that a run of a column lies in, from the bottom up.
     fn stretches(
         &self,
         x: usize,
@@ -236,12 +268,12 @@ impl VoxelGrid {
         let start = self.index(x, y, 0);
         let column = &self.voxels[start..][..nz];
         let count = nz.div_ceil(STRETCH);
-        let bounds = &self.bounds[start / nz * count..][..count];
+        let column_bounds = &self.stretch_bounds[start / nz * count..][..count];
         (run.start / STRETCH..run.end.div_ceil(STRETCH)).map(move |i| {
             let all = i * STRETCH..nz.min((i + 1) * STRETCH);
             let part = run.start.max(all.start)..run.end.min(all.end);
             let whole = part == all;
-            Stretch { bound: &bounds[i], first: part.start, voxels: &column[part], whole }
+            Stretch { bound: &column_bounds[i], first: part.start, voxels: &column[part], whole }
         })
     }
 
@@ -251,12 +283,14 @@ impl VoxelGrid {
         let [_, ny, nz] = self.dims;
         let (origin, size, first_layer) = (self.origin, self.size, self.first_layer);
         let at = |axis: usize, i: usize| origin[axis] + i as f64 * size;
+        // The first slice is asked voxel by voxel.
         let (first, rest) = self.voxels.split_at_mut(ny * nz);
         for (i, voxel) in first.iter_mut().enumerate() {
             if !stock.contains([at(0, first_layer), at(1, i / nz), at(2, i % nz)]) {
                 *voxel.get_mut() = NEVER;
             }
         }
+        // The others are like it, or past the end of the stock.
         for (x, slice) in (first_layer + 1..).zip(rest.chunks_mut(ny * nz)) {
             let past_the_end = !stock.between_the_ends(at(0, x));
             for (voxel, pattern) in slice.iter_mut().zip(first.iter_mut()) {
@@ -277,11 +311,15 @@ impl std::fmt::Debug for VoxelGrid {
     }
 }
 
+/// The items, from the bottom up as they are or from the top down.
 fn in_order<I: DoubleEndedIterator>(
     mut items: I,
-    downward: bool,
+    direction: Direction,
 ) -> impl Iterator<Item = I::Item> {
-    std::iter::from_fn(move || if downward { items.next_back() } else { items.next() })
+    std::iter::from_fn(move || match direction {
+        Direction::Up => items.next(),
+        Direction::Down => items.next_back(),
+    })
 }
 
 /// Bytes that can be allocated without swapping, where the system tells us.

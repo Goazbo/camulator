@@ -220,6 +220,76 @@ pub fn words(line: &str) -> Vec<(char, f64)> {
     words.into_iter().map(|(c, n)| (c, n.parse().unwrap_or(f64::NAN))).collect()
 }
 
+/// What the words of one line say.
+#[derive(Default)]
+struct Codes {
+    /// X Y Z A and I J K.
+    axes: [Option<f64>; 4],
+    offsets: [Option<f64>; 3],
+    radius: Option<f64>,
+    feed: Option<f64>,
+    /// 0 to 3 for G0 to G3.
+    code: Option<u8>,
+    plane: Option<u8>,
+    absolute: Option<bool>,
+    /// G93 or G94.
+    inverse: Option<bool>,
+    /// G28, G30 or G53.
+    home: bool,
+    /// G92 sets a shift, true, or G92.1 and G92.2 end it, false.
+    g92: Option<bool>,
+    tool: Option<u32>,
+    /// M6.
+    change: bool,
+    /// An M code that may have moved A.
+    lost: bool,
+    /// M2 or M30.
+    end: bool,
+    /// Any command besides the move.
+    other: bool,
+}
+
+fn sort_words(words: &[(char, f64)], line: usize) -> Result<Codes, String> {
+    let mut codes = Codes::default();
+    for &(letter, value) in words {
+        if !value.is_finite() {
+            return Err(format!("line {}: a number I cannot read", line + 1));
+        }
+        match letter {
+            'X' | 'Y' | 'Z' | 'A' => codes.axes["XYZA".find(letter).unwrap()] = Some(value),
+            'I' | 'J' | 'K' => codes.offsets["IJK".find(letter).unwrap()] = Some(value),
+            'R' => codes.radius = Some(value),
+            'F' => codes.feed = Some(value),
+            'T' => {
+                codes.tool = Some(value as u32);
+                codes.other = true;
+            }
+            'M' => {
+                codes.other = true;
+                codes.change |= value == 6.0;
+                codes.lost |= ![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0, 30.0].contains(&value);
+                codes.end |= value == 2.0 || value == 30.0;
+            }
+            'G' => match (value * 10.0).round() as i64 {
+                g @ (0 | 10 | 20 | 30) => codes.code = Some((g / 10) as u8),
+                g @ (170 | 180 | 190) => codes.plane = Some((g / 10) as u8),
+                900 => codes.absolute = Some(true),
+                910 => codes.absolute = Some(false),
+                210 => {}
+                930 => codes.inverse = Some(true),
+                940 => codes.inverse = Some(false),
+                280 | 300 | 530 => codes.home = true,
+                920 => codes.g92 = Some(true),
+                921 | 922 => codes.g92 = Some(false),
+                _ => codes.other = true,
+            },
+            _ => codes.other = true,
+        }
+    }
+    Ok(codes)
+}
+
+/// Every line of the program: the move it makes and the state after it.
 pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
     let own_feed = job.machine.dialect.firmware.own_rapid_feed();
     let per_line = job.machine.dialect.firmware.seek_rate().is_some();
@@ -241,7 +311,9 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
     let (mut selected, mut loaded) = (0, 0);
     let mut ended = false;
     let mut lines = Vec::new();
+
     for (line, raw) in text.split_inclusive('\n').enumerate() {
+        // Line numbers say nothing.
         let mut all = words(raw);
         all.retain(|w| w.0 != 'N');
         let mut read = LineRead { text: raw, step: None, barrier: ended, after: s };
@@ -249,6 +321,9 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
             let same = |d: &Vec<_>| d.len() == all.len() && d.iter().all(|w| all.contains(w));
             !ended && command.as_ref().is_some_and(same)
         };
+
+        // The machine's own lines that drop whole turns of A are commands of
+        // their own, not words.
         let (dropped, returned) = (is(&drop_turns), is(&return_a));
         if ended {
             all.clear();
@@ -289,46 +364,13 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
             read.barrier = true;
             all.clear();
         }
-        let mut axes: [Option<f64>; 4] = [None; 4];
-        let mut offsets: [Option<f64>; 3] = [None; 3];
-        let (mut radius, mut feed, mut code, mut inverse) = (None, None, None, None);
-        let (mut home, mut g92, mut other, mut change) = (false, None, false, false);
-        let mut lost = false;
-        for &(letter, value) in &all {
-            if !value.is_finite() {
-                return Err(format!("line {}: a number I cannot read", line + 1));
-            }
-            match letter {
-                'X' | 'Y' | 'Z' | 'A' => axes["XYZA".find(letter).unwrap()] = Some(value),
-                'I' | 'J' | 'K' => offsets["IJK".find(letter).unwrap()] = Some(value),
-                'R' => radius = Some(value),
-                'F' => feed = Some(value),
-                'T' => {
-                    selected = value as u32;
-                    other = true;
-                }
-                'M' => {
-                    other = true;
-                    change |= value == 6.0;
-                    lost |= ![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 8.0, 9.0, 30.0].contains(&value);
-                    ended |= value == 2.0 || value == 30.0;
-                }
-                'G' => match (value * 10.0).round() as i64 {
-                    g @ (0 | 10 | 20 | 30) => code = Some((g / 10) as u8),
-                    g @ (170 | 180 | 190) => s.plane = (g / 10) as u8,
-                    900 => s.absolute = true,
-                    910 => s.absolute = false,
-                    210 => {}
-                    930 => inverse = Some(true),
-                    940 => inverse = Some(false),
-                    280 | 300 | 530 => home = true,
-                    920 => g92 = Some(true),
-                    921 | 922 => g92 = Some(false),
-                    _ => other = true,
-                },
-                _ => other = true,
-            }
-        }
+        let codes = sort_words(&all, line)?;
+        let Codes { axes, offsets, radius, mut feed, code, inverse, home, g92, .. } = codes;
+        s.plane = codes.plane.unwrap_or(s.plane);
+        s.absolute = codes.absolute.unwrap_or(s.absolute);
+        selected = codes.tool.unwrap_or(selected);
+        ended |= codes.end;
+
         // With a seek rate, the F of a G0 line holds for it alone.
         let mut line_rapid = 0.0;
         let has_axes = axes.iter().any(Option::is_some);
@@ -358,7 +400,9 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         if s.inverse && matches!(code, Some(1..=3)) && !(line_feed > 0.0) {
             return Err(format!("line {}: G93 without F", line + 1));
         }
-        if change {
+
+        // What the line sets before it moves.
+        if codes.change {
             loaded = selected;
         }
         match g92 {
@@ -379,10 +423,12 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                 }
             }
         }
-        if home || change || lost {
+        if home || codes.change || codes.lost {
             certain = [false; 4];
         }
-        read.barrier |= other || home || g92.is_some();
+        read.barrier |= codes.other || home || g92.is_some();
+
+        // The move, if the line makes one.
         let has_center = radius.is_some() || offsets.iter().any(Option::is_some);
         let arc_mode = matches!(s.motion, Some(2 | 3));
         if !home && g92 != Some(true) && (has_axes || arc_mode && has_center) {
@@ -422,7 +468,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     tool: loaded,
                     known_way: arc.is_some() || !(0..4).any(unknown),
                     certain: (0..4).all(|k| certain[k] || k == 3 && !mentions_a),
-                    other,
+                    other: codes.other,
                 });
                 s.at = to;
             } else {

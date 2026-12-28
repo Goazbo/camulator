@@ -16,10 +16,13 @@ pub fn kind(why: &str) -> String {
 
 const TIME: Duration = Duration::from_secs(40);
 
+/// The smallest job found, in the time there is, that fails as this one does,
+/// and what it says.
 pub fn shrink(seed: u64, job: Job, why: String) -> (Job, String) {
     let wanted = kind(&why);
     let start = Instant::now();
     let mut best = (job, why);
+    // Keeps a shorter program if it still fails the same way.
     let attempt = |gcode: String, best: &mut (Job, String)| {
         if start.elapsed() > TIME || gcode == best.0.gcode || is_empty(&gcode) {
             return false;
@@ -76,6 +79,7 @@ pub fn shrink(seed: u64, job: Job, why: String) -> (Job, String) {
             }
         }
     }
+
     // Settings that are not needed for the failure.
     let simpler: [fn(&mut Job); 5] = [
         |j| j.optimize.slow_down = None,

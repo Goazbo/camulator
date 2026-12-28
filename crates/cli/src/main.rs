@@ -39,14 +39,17 @@ keeps its own as job.json in the data directory of camulator.
 
 const DEFAULT_ADDRESS: &str = "127.0.0.1:8137";
 
+/// Any error ends the program with its message.
 type Outcome<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// What analyze and optimize read.
 struct Input {
     job: PathBuf,
     /// Its text replaces the gcode of the job.
     gcode: Option<PathBuf>,
 }
 
+/// What the command line asks for.
 enum Command {
     Help,
     Analyze { input: Input, histogram: bool },
@@ -60,12 +63,14 @@ fn parse_args(args: &[OsString]) -> std::result::Result<Command, String> {
         return Ok(Command::Help);
     }
     let (first, rest) = args.split_first().ok_or("no command given")?;
-    let lossy = first.to_string_lossy();
-    let command = lossy.as_ref();
+    let first_word = first.to_string_lossy();
+    let command: &str = &first_word;
     if !["analyze", "optimize", "serve"].contains(&command) {
         let kind = if command.starts_with('-') { "option" } else { "command" };
         return Err(format!("unknown {kind} {command}"));
     }
+
+    // Collect the options that the command takes, and the JOB.
     let (mut job, mut gcode, mut out, mut address) = (None, None, None, None);
     let (mut histogram, mut override_check) = (false, false);
     let mut words = rest.iter();
@@ -88,15 +93,9 @@ fn parse_args(args: &[OsString]) -> std::result::Result<Command, String> {
             return Err(format!("{name} is given twice"));
         }
     }
+
     if command == "serve" {
-        let chosen = address.map_or(DEFAULT_ADDRESS.into(), |a| a.to_string_lossy());
-        // Not looked up: it may not be 127.0.0.1 alone.
-        let numeric = match chosen.strip_prefix("localhost:") {
-            Some(port) => format!("127.0.0.1:{port}"),
-            None => chosen.to_string(),
-        };
-        let wrong = |_| format!("not an address: {chosen}");
-        return Ok(Command::Serve { address: numeric.parse().map_err(wrong)? });
+        return Ok(Command::Serve { address: parse_address(address)? });
     }
     let file = job.ok_or_else(|| format!("{command} needs a JOB"))?;
     let input = Input { job: file.into(), gcode: gcode.map(PathBuf::from) };
@@ -106,6 +105,17 @@ fn parse_args(args: &[OsString]) -> std::result::Result<Command, String> {
         let target = out.ok_or("optimize needs -o OUT")?.into();
         Command::Optimize { input, out: target, override_check }
     })
+}
+
+/// The address to listen on, the default if none is given.
+fn parse_address(given: Option<&OsString>) -> std::result::Result<SocketAddr, String> {
+    let stated = given.map_or(DEFAULT_ADDRESS.into(), |a| a.to_string_lossy());
+    // Not looked up: localhost may not be 127.0.0.1 alone.
+    let numeric = match stated.strip_prefix("localhost:") {
+        Some(port) => format!("127.0.0.1:{port}"),
+        None => stated.to_string(),
+    };
+    numeric.parse().map_err(|_| format!("not an address: {stated}"))
 }
 
 fn main() -> ExitCode {
@@ -122,7 +132,7 @@ fn main() -> ExitCode {
     match run(command, &mut io::stdout(), &mut err) {
         Ok(()) => ExitCode::SUCCESS,
         // As in "camulator analyze x | head".
-        Err(e) if e.downcast_ref::<io::Error>().map_or(false, |e| e.kind() == io::ErrorKind::BrokenPipe) => ExitCode::SUCCESS,
+        Err(e) if is_broken_pipe(e.as_ref()) => ExitCode::SUCCESS,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
             ExitCode::FAILURE
@@ -130,6 +140,13 @@ fn main() -> ExitCode {
     }
 }
 
+/// Did writing fail because nobody reads any more?
+fn is_broken_pipe(error: &(dyn std::error::Error + 'static)) -> bool {
+    let io_error = error.downcast_ref::<io::Error>();
+    io_error.is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+}
+
+/// Does what the command asks for.
 fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
     match command {
         Command::Help => writeln!(out, "{USAGE}")?,
@@ -147,7 +164,7 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
             let before = simulate(&job, err)?;
             let lines = rapid_cut_lines(&before.analysis, &before.segments);
             if !lines.is_empty() {
-                let _ = writeln!(err, "warning: G0 cuts material in lines {}", list(&lines));
+                let _ = writeln!(err, "warning: G0 cuts material in lines {}", line_numbers(&lines));
             }
             let optimized = with_progress("optimizing", |p| job.optimize(&before, p))?;
             // Loads are reported only when they are to be slowed down.
@@ -173,6 +190,7 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
     Ok(())
 }
 
+/// The job of the file, with the other program if one is given.
 fn load(input: &Input) -> Outcome<Job> {
     let mut job = Job::load(&input.job)
         .map_err(|e| gcode_as_job(&input.job).unwrap_or_else(|| e.to_string()))?;
@@ -197,7 +215,7 @@ fn gcode_as_job(path: &Path) -> Option<String> {
     })
 }
 
-/// Canonical paths, so that links and other spellings are found.
+/// Refuses to write over what is read. Canonical paths, so that links and other spellings are found.
 fn check_not_an_input(out: &Path, input: &Input) -> Outcome {
     // A file that does not exist yet is not an input.
     let Ok(target) = out.canonicalize() else { return Ok(()) };
@@ -209,6 +227,7 @@ fn check_not_an_input(out: &Path, input: &Input) -> Outcome {
     Ok(())
 }
 
+/// Simulates and passes on what the parser warns of.
 fn simulate(job: &Job, err: &mut dyn Write) -> Outcome<Simulation> {
     let simulation = with_progress("simulating", |p| job.simulate(p))?;
     for warning in &simulation.program.warnings {
@@ -217,12 +236,13 @@ fn simulate(job: &Job, err: &mut dyn Write) -> Outcome<Simulation> {
     Ok(simulation)
 }
 
-/// "4, 6" for the lines 3 and 5 counted from 0.
-fn list(lines: &[LineId]) -> String {
+/// Line numbers as users count them: "4, 6" for the lines 3 and 5 from 0.
+fn line_numbers(lines: &[LineId]) -> String {
     lines.iter().map(|&line| (u64::from(line) + 1).to_string()).collect::<Vec<_>>().join(", ")
 }
 
-fn report_analysis(simulation: &Simulation, bins: bool, out: &mut dyn Write) -> Outcome {
+/// What analyze prints.
+fn report_analysis(simulation: &Simulation, with_histogram: bool, out: &mut dyn Write) -> Outcome {
     let Simulation { segments, analysis, .. } = simulation;
     let totals = totals(analysis, segments);
     writeln!(out, "total {:.2} min", totals.minutes())?;
@@ -233,9 +253,9 @@ fn report_analysis(simulation: &Simulation, bins: bool, out: &mut dyn Write) -> 
     writeln!(out, "removed {:.1} mm3", totals.volume)?;
     let lines = rapid_cut_lines(analysis, segments);
     if !lines.is_empty() {
-        writeln!(out, "G0 cuts material in lines {}", list(&lines))?;
+        writeln!(out, "G0 cuts material in lines {}", line_numbers(&lines))?;
     }
-    if bins {
+    if with_histogram {
         for tool in highest_loads(analysis, segments).into_keys() {
             for bin in histogram(analysis, segments, tool, 10) {
                 let (from, to, minutes) = (bin.from, bin.to, bin.minutes);
@@ -264,8 +284,26 @@ fn finish(
         let _ = writeln!(err, "warning: {failure}");
     }
     save_gcode(optimized, path, override_check)?;
+
     writeln!(out, "before {:.2} min", report.minutes_before)?;
     writeln!(out, "after {:.2} min", report.minutes_after)?;
+    report_changes(optimized, loads_before, out)?;
+    writeln!(out, "retract height {:.2} mm", optimized.retract_z)?;
+    let below = optimized.heights.highest.filter(|&h| optimized.retract_z > h + 1e-6);
+    if let Some(highest) = below {
+        writeln!(out, "the original never goes this high (highest Z {highest:.2} mm)")?;
+    }
+    writeln!(out, "Chuck, clamps and soft jaws are not checked.")?;
+    Ok(())
+}
+
+/// How many moves were changed in which way, and what slowing down did to the
+/// loads, if it was asked for: then `loads_before` has those of the original.
+fn report_changes(
+    optimized: &Optimized,
+    loads_before: Option<BTreeMap<u32, f64>>,
+    out: &mut dyn Write,
+) -> Outcome {
     let edits = &optimized.plan.edits;
     let count = |wanted: fn(&Replacement) -> bool| {
         edits.iter().filter(|e| wanted(&e.replacement)).count()
@@ -278,26 +316,21 @@ fn finish(
         let relinks = count(|r| matches!(r, Replacement::Relink { .. }));
         writeln!(out, "air passes replaced by a retract: {relinks}")?;
     }
-    if let Some(loads_before) = loads_before {
-        let simulated = &optimized.simulation;
-        let slowed = count(|r| matches!(r, Replacement::Slow { .. }));
-        writeln!(out, "cuts slowed down: {slowed}")?;
-        let loads_after = highest_loads(&simulated.analysis, &simulated.segments);
-        for (tool, before) in loads_before {
-            let after = loads_after.get(&tool).copied().unwrap_or(0.0);
-            writeln!(out, "highest load of T{tool} before {before:.1} mm3/min")?;
-            writeln!(out, "highest load of T{tool} after {after:.1} mm3/min")?;
-        }
+
+    let Some(of_original) = loads_before else { return Ok(()) };
+    let slowed = count(|r| matches!(r, Replacement::Slow { .. }));
+    writeln!(out, "cuts slowed down: {slowed}")?;
+    let simulated = &optimized.simulation;
+    let loads_after = highest_loads(&simulated.analysis, &simulated.segments);
+    for (tool, before) in of_original {
+        let after = loads_after.get(&tool).copied().unwrap_or(0.0);
+        writeln!(out, "highest load of T{tool} before {before:.1} mm3/min")?;
+        writeln!(out, "highest load of T{tool} after {after:.1} mm3/min")?;
     }
-    writeln!(out, "retract height {:.2} mm", optimized.retract_z)?;
-    let highest = optimized.heights.highest.filter(|&h| optimized.retract_z > h + 1e-6);
-    if let Some(highest) = highest {
-        writeln!(out, "the original never goes this high (highest Z {highest:.2} mm)")?;
-    }
-    writeln!(out, "Chuck, clamps and soft jaws are not checked.")?;
     Ok(())
 }
 
+/// Why the verification failed, with the numbers.
 fn failure(report: &Report) -> String {
     let mut text = format!(
         "the optimized program failed verification\n  \
@@ -310,11 +343,11 @@ fn failure(report: &Report) -> String {
         report.largest_cluster,
     );
     if !report.new_rapid_cuts.is_empty() {
-        let lines = list(&report.new_rapid_cuts);
+        let lines = line_numbers(&report.new_rapid_cuts);
         text += &format!("\n  new G0 cuts in lines {lines} of the output");
     }
     if !report.out_of_bounds.is_empty() {
-        let lines = list(&report.out_of_bounds);
+        let lines = line_numbers(&report.out_of_bounds);
         text += &format!("\n  goes where the original never went: lines {lines} of the output");
     }
     text
@@ -360,8 +393,7 @@ fn with_progress<T>(
 mod tests {
     use super::*;
     use camulator::analysis::Analysis;
-    use camulator::gcode::parse;
-    use camulator::gcode::Dialect;
+    use camulator::gcode::{parse, Dialect};
     use camulator::optimize::{Heights, Plan};
     use camulator::stock::{Stock, StockShape, ZZero};
     use camulator::voxel::create;
@@ -396,7 +428,8 @@ mod tests {
         let path = std::env::temp_dir().join(name);
         let (mut out, mut err) = (Vec::new(), Vec::new());
 
-        let error = finish(&failed(), None, &path, false, &mut out, &mut err).unwrap_err().to_string();
+        let refused = finish(&failed(), None, &path, false, &mut out, &mut err);
+        let error = refused.unwrap_err().to_string();
         assert!(error.contains("failed verification"), "{error}");
         assert!(error.contains("lines 3 of the output"), "{error}");
         assert!(error.contains("never went: lines 4 of the output"), "{error}");

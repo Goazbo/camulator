@@ -1,6 +1,7 @@
 //! Does the output go or cut where the original never did? Looked at in two
 //! ways: the ranges of the axes, and a coarse block around the stock that both
-//! programs cut, G0 like feed moves.
+//! programs cut, G0 like feed moves. The voxels of the comparison in verify.rs
+//! show only the stock; this shows a tool that goes astray beside or above it.
 
 use std::collections::BTreeSet;
 
@@ -20,7 +21,7 @@ pub struct Side<'a> {
     pub segments: &'a [Segment],
 }
 
-/// The largest voxel of the block, in mm.
+/// The largest voxel of the block, in mm. Smaller for small cutters.
 const COARSEST_WANTED: f64 = 1.0;
 /// The most that one of the two blocks takes, roughly.
 const MOST_BYTES: u64 = 64 << 20;
@@ -38,6 +39,7 @@ pub fn bounds(
     workers: usize,
     progress: &dyn Progress,
 ) -> Result<Vec<LineId>> {
+    // Each of the two ways adds the lines that it finds.
     let mut lines = BTreeSet::new();
     out_of_range(original.program, output.program, machine, retract_z, &mut lines);
     let block = Block { original, machine, stock, tools, retract_z };
@@ -72,6 +74,7 @@ fn certain_of(m: &Move) -> [Option<Interval>; 4] {
     })
 }
 
+/// Lines that certainly take an axis outside the original's range of it.
 fn out_of_range(
     original: &Program,
     output: &Program,
@@ -80,6 +83,7 @@ fn out_of_range(
     lines: &mut BTreeSet<LineId>,
 ) {
     let mut allowed = ranges(original);
+    // Up to the retract height; A without limits where it may turn without one.
     allowed[2].high = allowed[2].high.max(retract_z);
     let limited_a = !machine.rotary.endless;
     // The output is rounded, more where lines must be short.
@@ -88,6 +92,7 @@ fn out_of_range(
         None => 1e-5,
     };
     for m in &output.moves {
+
         let outside = certain_of(m).iter().zip(allowed).enumerate().any(|(k, (at, range))| {
             let counts = k < 3 || limited_a;
             // An axis that the original never states has no range.
@@ -103,6 +108,7 @@ fn out_of_range(
     }
 }
 
+/// The block of voxels around the stock: what it takes to cut it.
 struct Block<'a> {
     original: Side<'a>,
     machine: &'a Machine,
@@ -112,7 +118,7 @@ struct Block<'a> {
 }
 
 /// Where the block is, in the stock frame.
-struct Shape {
+struct Region {
     low: Vec3,
     high: Vec3,
     /// Of the cylinder about the rotary axis, its place in Y and Z and its
@@ -122,6 +128,8 @@ struct Shape {
 }
 
 impl Block<'_> {
+    /// Cuts a block of voxels with both programs, G0 too, and adds the lines of
+    /// the output that cut where the original cut nothing.
     fn cut_outside(
         &self,
         output: Side,
@@ -134,27 +142,31 @@ impl Block<'_> {
             let feeds = self.original.segments.iter().filter(|s| !s.rapid);
             feeds.filter_map(|s| self.tools.get(&s.tool))
         };
-        let largest = used().max_by(|a, b| a.max_radius().total_cmp(&b.max_radius()));
-        let Some(largest) = largest else {
+        let widest = used().max_by(|a, b| a.max_radius().total_cmp(&b.max_radius()));
+        let Some(largest) = widest else {
             return Ok(());
         };
         let smallest = used().map(|c| 2.0 * c.max_radius()).fold(f64::INFINITY, f64::min);
         let mut voxel = COARSEST_WANTED.min(smallest / 4.0);
-        let (shape, dims) = loop {
-            let Some(shape) = self.shape(largest.max_radius(), voxel) else {
+
+        // Larger voxels until the block fits in memory.
+        let (region, dims) = loop {
+            let Some(region) = self.region(largest.max_radius(), voxel) else {
                 return Ok(());
             };
             // Whole voxels, whose centers stay half a voxel below the top.
             let sides = [0, 1, 2].map(|i| {
-                (((shape.high[i] - shape.low[i]) / voxel).floor() as u64).max(1)
+                (((region.high[i] - region.low[i]) / voxel).floor() as u64).max(1)
             });
             let bytes = sides.iter().fold(BYTES_PER_VOXEL, |n, &d| n.saturating_mul(d));
             if bytes <= MOST_BYTES {
-                break (shape, sides.map(|d| d as usize));
+                break (region, sides.map(|d| d as usize));
             }
             voxel *= (bytes as f64 / MOST_BYTES as f64).cbrt().max(1.01);
         };
-        let origin = shape.low.map(|low| low + voxel / 2.0);
+
+        // Both programs cut a block each.
+        let origin = region.low.map(|low| low + voxel / 2.0);
         let quiet = Quiet(progress);
         let cut = |side: Side| {
             let mut tools = self.tools.clone();
@@ -166,11 +178,11 @@ impl Block<'_> {
             Ok::<VoxelGrid, Error>(grid)
         };
         let (before, after) = (cut(self.original)?, cut(output)?);
-        compare(&before, &after, &shape, output.segments, progress, lines)
+        cut_only_by_output(&before, &after, &region, output.segments, progress, lines)
     }
 
     /// None where there is nothing to look at.
-    fn shape(&self, radius: f64, voxel: f64) -> Option<Shape> {
+    fn region(&self, radius: f64, voxel: f64) -> Option<Region> {
         let zero = self.stock.program_zero();
         let ranges = ranges(self.original.program);
         let margin = radius + 2.0 * voxel;
@@ -183,7 +195,7 @@ impl Block<'_> {
         };
         let [y, z] = self.machine.rotary.center;
         let r = self.retract_z + zero[2] - z;
-        (r > 0.0).then(|| Shape {
+        (r > 0.0).then(|| Region {
             low: [x.low, y - r, z - r],
             high: [x.high, y + r, z + r],
             axis: [y, z],
@@ -193,12 +205,12 @@ impl Block<'_> {
     }
 }
 
-/// A voxel that the output removes, and the original neither it nor one of the
-/// 26 around it.
-fn compare(
+/// Adds the lines that remove a voxel where the original removed neither it nor
+/// one of the 26 around it.
+fn cut_only_by_output(
     before: &VoxelGrid,
     after: &VoxelGrid,
-    shape: &Shape,
+    region: &Region,
     segments: &[Segment],
     progress: &dyn Progress,
     lines: &mut BTreeSet<LineId>,
@@ -216,8 +228,8 @@ fn compare(
                 if cut == MATERIAL || before.get(x, y, z) != MATERIAL {
                     continue;
                 }
-                let [cy, cz] = shape.axis;
-                let outside = (at(1, y) - cy).hypot(at(2, z) - cz) > shape.radius;
+                let [cy, cz] = region.axis;
+                let outside = (at(1, y) - cy).hypot(at(2, z) - cz) > region.radius;
                 let original = near(x, nx).any(|i| {
                     near(y, ny)
                         .any(|j| near(z, nz).any(|k| before.get(i, j, k) != MATERIAL))

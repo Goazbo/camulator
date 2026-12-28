@@ -28,10 +28,15 @@ fn run() -> Outcome<()> {
     if Path::new("/proc/driver/nvidia/version").exists() && std::env::var_os(SLOW_PATH).is_none() {
         std::env::set_var(SLOW_PATH, "1");
     }
+
+    // The server, on a port of this machine that is free.
     let data_dir = camulator_server::data_dir()?;
-    let address = camulator_server::start(ServerConfig { address: ([127, 0, 0, 1], 0).into(), data_dir })?;
+    let any_port: std::net::SocketAddr = ([127, 0, 0, 1], 0).into();
+    let address = camulator_server::start(ServerConfig { address: any_port, data_dir })?;
     let home = format!("http://{address}/");
 
+
+    // A window that shows its page.
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
         .with_title("camulator")
@@ -50,6 +55,7 @@ fn run() -> Outcome<()> {
             }
         });
     let webview = system::attach(builder, &window)?;
+
 
     event_loop.run(move |event, _, control_flow| {
         // Both live as long as the loop.
@@ -72,6 +78,9 @@ fn choose_file(path: &mut PathBuf) -> bool {
         None => false,
     }
 }
+
+// What differs between the systems: how the page gets into the window, and the
+// two dialogs.
 
 /// GTK itself: rfd runs GTK on a thread of its own, which waits for ours.
 #[cfg(target_os = "linux")]

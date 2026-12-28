@@ -6,12 +6,11 @@ use std::sync::Mutex;
 
 use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
-use camulator::gcode::{parse, LineContent, Motion};
+use camulator::gcode::{parse, Dialect, Feed, Firmware, LineContent, Motion};
 use camulator::geom::{Axes, LineId, Interval};
 use camulator::job::{
     estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation, Stops,
 };
-use camulator::gcode::{Dialect, Feed, Firmware};
 use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{
     heights, line_fates, Heights, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
