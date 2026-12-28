@@ -85,9 +85,8 @@ impl Writer<'_> {
 
         // In G93 the time of so short a way is all but nothing.
         let feed = self.last.feed.map(|feed| match feed {
-            Feed::Speed(speed) => Feed::Speed(speed),
             Feed::Minutes(_) => Feed::Minutes(CORRECTION_MINUTES),
-            rapid @ Feed::Rapid(_) => rapid,
+            other => other,
         });
         let own_f = self.own_f(feed)?;
         let together = under_code(&words);
@@ -109,19 +108,15 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// The F word that a line must have, whatever was written before: in G93,
-    /// and on a G0 whose F counts for its line only.
+    /// The F word that a line must have, whatever was written before: in G93.
+    /// Feed::Rapid is that of an original G0, which is never written anew.
     fn own_f(&self, feed: Option<Feed>) -> Result<Option<String>> {
-        match feed {
-            Some(Feed::Minutes(minutes)) => match inverse_time(minutes) {
-                Some(word) => Ok(Some(word)),
-                None => Err(Error::at(self.source, "an inverse time feed cannot be written")),
-            },
-            Some(Feed::Rapid(speed)) => match self.number(speed) {
-                text if text == "0" => Err(Error::at(self.source, "a feed rate rounds to zero")),
-                text => Ok(Some(format!("F{text}"))),
-            },
-            Some(Feed::Speed(_)) | None => Ok(None),
+        let Some(Feed::Minutes(minutes)) = feed else {
+            return Ok(None);
+        };
+        match inverse_time(minutes) {
+            Some(word) => Ok(Some(word)),
+            None => Err(Error::at(self.source, "an inverse time feed cannot be written")),
         }
     }
 
@@ -145,10 +140,6 @@ impl Writer<'_> {
         let Some(feed) = feed else {
             return Ok(None);
         };
-        // G0 does the same in G93 and G94.
-        if matches!(feed, Feed::Rapid(_)) {
-            return Ok(own_f);
-        }
         self.set_feed_mode(matches!(feed, Feed::Minutes(_)))?;
         let Feed::Speed(speed) = feed else {
             return Ok(own_f);
@@ -183,9 +174,7 @@ impl Writer<'_> {
         if let Some(feed) = feed {
             words.push(feed);
             // An F that counts for its line only must stay on it.
-            let stays = self.modes.inverse_time
-                || self.modes.motion == Some(0) && self.machine.dialect.firmware.rapid_f_per_line();
-            if !stays && fitted(&words, self.machine).is_none() {
+            if !self.modes.inverse_time && fitted(&words, self.machine).is_none() {
                 let mut alone = words.split_off(words.len() - 1);
                 if self.modes.motion == Some(0) && self.machine.dialect.firmware.own_rapid_feed() {
                     alone.insert(0, "G0".to_string());

@@ -24,6 +24,12 @@ pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> R
             return Err(Error::at(line, "edits overlap or are out of order"));
         }
         done = Some(to);
+        // As the planner does: part of a G0 might not keep to the path of the
+        // whole, and nothing here writes one.
+        let cuts_a_g0 = |m: &Move, t: f64, edge: f64| m.motion == Motion::Rapid && t != edge;
+        if cuts_a_g0(first, from.t, 0.0) || cuts_a_g0(last, to.t, 1.0) {
+            return Err(Error::at(line, "an edit starts or ends inside a G0"));
+        }
         check_lines(program, first.line, last.line)?;
         match edit.replacement {
             Replacement::Rapid => {
@@ -38,8 +44,8 @@ pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> R
                 if first.id != last.id || first.motion == Motion::Rapid {
                     return Err(Error::at(line, "only part of one feed move can be slowed"));
                 }
-                let (Feed::Speed(value) | Feed::Minutes(value) | Feed::Rapid(value)) = feed;
-                if !(value.is_finite() && value > 0.0) {
+                let usable = |value: f64| value.is_finite() && value > 0.0;
+                if !matches!(feed, Feed::Speed(value) | Feed::Minutes(value) if usable(value)) {
                     return Err(Error::at(line, "a slowed part has an unusable feed"));
                 }
             }

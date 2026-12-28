@@ -175,7 +175,7 @@ impl Writer<'_> {
         match m.feed? {
             Feed::Speed(speed) => Some(Feed::Speed(self.machine.piece_speed(m, a, b, speed))),
             Feed::Minutes(minutes) => Some(Feed::Minutes(minutes * (b - a))),
-            rapid @ Feed::Rapid(_) => Some(rapid),
+            other => Some(other),
         }
     }
 

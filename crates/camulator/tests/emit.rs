@@ -1731,6 +1731,8 @@ fn a_slow_edit_of_more_than_one_move_of_a_g0_or_without_a_feed_is_an_error() {
     for feed in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert_refused(THREE, vec![slow((0, 0.0), (0, 1.0), feed)]);
     }
+    let of_a_g0 = edit((0, 0.0), (0, 1.0), Replacement::Slow { feed: Feed::Rapid(100.0) });
+    assert_refused(THREE, vec![of_a_g0]);
     assert_refused("G1 X10 F600 M5\n", vec![slow((0, 0.0), (0, 1.0), 100.0)]);
 }
 
@@ -1838,6 +1840,15 @@ fn a_relink_with_an_unusable_height_or_feed_is_an_error() {
         let replacement = Replacement::Relink { clear_z, plunge_from_z, plunge_feed, turns: 0 };
         assert_refused("G1 X10 F600\n", vec![edit((0, 0.0), (0, 1.0), replacement)]);
     }
+}
+
+#[test]
+fn an_edit_that_starts_or_ends_inside_a_g0_is_an_error() {
+    let text = "G1 X10 F600\nG0 X20\nG1 X30\n";
+    assert_refused(text, vec![rapid((0, 0.5), (1, 0.5))]);
+    assert_refused(text, vec![any_relink((1, 0.5), (2, 1.0))]);
+    assert_refused(text, vec![any_relink((0, 0.0), (1, 0.5))]);
+    assert_refused("G0 X10 F3000\n", vec![any_relink((0, 0.5), (0, 1.0))]);
 }
 
 #[test]
@@ -2914,24 +2925,6 @@ fn new_g0_lines_have_no_f_and_later_cuts_keep_theirs() {
     let text = "G1 X10 F600\nG1 X20\nG0 X30 F3000\nG0 X40\nG1 X50\n";
     let (out, moves) = moves_of(text, &[rapid((0, 0.0), (0, 1.0))], &community());
     assert_eq!(moves, [(true, 10.0, None), (false, 20.0, cut), (true, 30.0, own), (true, 40.0, None), (false, 50.0, cut)], "{out}");
-    // A part of a G0 with its own F keeps it, each line by itself.
-    let text = "G0 X10 F3000\nG1 X20 F600\n";
-    let edit = relink_at((0, 0.5), (1, 0.5), 5.0, 1.0);
-    let (out, moves) = moves_of(text, &[edit], &community());
-    assert_eq!(moves[0], (true, 5.0, own), "{out}");
-    assert_eq!(moves.last(), Some(&(false, 20.0, cut)), "{out}");
-    for line in out.lines().filter(|l| l.starts_with("G0") && !l.contains("X5")) {
-        assert!(!line.contains('F'), "{out}");
-    }
-}
-
-#[test]
-fn a_g0_whose_own_f_does_not_fit_its_line_is_not_split_from_it() {
-    let mut machine = community();
-    machine.dialect.max_line_length = Some(8);
-    let program = program_on("G0 X10 F3000\n", &machine);
-    let plan = Plan { stopped_at: None, edits: vec![relink_at((0, 0.5), (0, 1.0), 5.0, 1.0)] };
-    assert!(emit(&program, &plan, &machine).is_err());
 }
 
 #[test]
