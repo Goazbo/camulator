@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::gcode::{parse, Motion, Program};
-use camulator::geom::{Axes, Pose};
+use camulator::geom::{Axes, AxisSet, Pose};
 use camulator::gcode::{Feed, Dialect};
 use camulator::machine::Machine;
 use camulator::optimize::{
@@ -92,7 +92,7 @@ fn parsed(text: &str, start: Axes) -> Program {
 /// from a certain one. The rule itself is tested with `parsed`.
 fn program_from(text: &str, start: Axes) -> Program {
     let mut program = parsed(text, start);
-    program.moves.iter_mut().for_each(|m| m.certain = [true; 4]);
+    program.moves.iter_mut().for_each(|m| m.certain = AxisSet::ALL);
     program
 }
 
@@ -1672,7 +1672,7 @@ fn relinked_dropping(text: &str, classes: &[&str]) -> Plan {
     let mut machine = dogleg();
     machine.dialect.drop_turns = Some("G92.4 A0 S0".to_string());
     let mut program = parse(text, ZERO, &machine.dialect).unwrap_or_else(|e| panic!("{e}"));
-    program.moves.iter_mut().for_each(|m| m.certain = [true; 4]);
+    program.moves.iter_mut().for_each(|m| m.certain = AxisSet::ALL);
     plan_on(&program, classes, &machine, &stock(), &settings())
 }
 

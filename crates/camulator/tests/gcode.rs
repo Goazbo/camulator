@@ -1382,7 +1382,7 @@ fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
 
 /// The stated axes of the last move, as letters.
 fn stated(text: &str) -> String {
-    letters(last_move(&run(text)).stated)
+    letters(last_move(&run(text)).stated.0)
 }
 
 #[test]
@@ -1445,7 +1445,7 @@ fn a_unit_change_leaves_the_written_feed() {
 
 /// The axes that were certain when the last move started, as letters.
 fn certain(text: &str) -> String {
-    letters(last_move(&parse_with(text, START, &drop_turns_dialect("G92.4 A0 S0"))).certain)
+    letters(last_move(&parse_with(text, START, &drop_turns_dialect("G92.4 A0 S0"))).certain.0)
 }
 
 #[test]

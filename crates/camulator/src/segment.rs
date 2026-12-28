@@ -356,7 +356,7 @@ impl Splitter<'_> {
             // A move from an unknown place cuts nothing on its way.
             let path = if known {
                 fitted
-            } else if k + 1 == count && (0..3).all(|i| mv.certain[i] || mv.stated[i]) {
+            } else if k + 1 == count && mv.certain.or(mv.stated).has_xyz() {
                 // Wherever it came from, it gets here.
                 let end = self.pose(&mv.end);
                 Path::Straight { start: end, end }

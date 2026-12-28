@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::cut::CURVE_TOLERANCE;
-use crate::gcode::{Move, Program};
+use crate::gcode::Program;
 use crate::geom::{Error, Interval, LineId, Result, Vec3};
 use crate::machine::Machine;
 use crate::segment::Segment;
@@ -47,31 +47,19 @@ pub fn bounds(
     Ok(lines.into_iter().collect())
 }
 
-/// The lowest and highest of each axis among the places of the program that
-/// are certain.
+/// The lowest and highest of each axis among the places that the program
+/// surely goes to.
 fn ranges(program: &Program) -> [Interval; 4] {
     // Nothing yet: joined with anything, it is that.
     let mut ranges = [Interval { low: f64::INFINITY, high: f64::NEG_INFINITY }; 4];
     for m in &program.moves {
-        for (range, certain) in ranges.iter_mut().zip(certain_of(m)) {
-            if let Some(way) = certain {
+        for (range, surely) in ranges.iter_mut().zip(m.surely_goes()) {
+            if let Some(way) = surely {
                 *range = range.join(way);
             }
         }
     }
     ranges
-}
-
-/// Of each axis, the lowest and highest that the move certainly goes to.
-fn certain_of(m: &Move) -> [Option<Interval>; 4] {
-    let extent = m.extent();
-    std::array::from_fn(|k| {
-        if m.certain[k] {
-            Some(extent[k])
-        } else {
-            m.stated[k].then_some(Interval::new(m.end[k], m.end[k]))
-        }
-    })
 }
 
 /// Lines that certainly take an axis outside the original's range of it.
@@ -92,8 +80,7 @@ fn out_of_range(
         None => 1e-5,
     };
     for m in &output.moves {
-
-        let outside = certain_of(m).iter().zip(allowed).enumerate().any(|(k, (at, range))| {
+        let outside = m.surely_goes().iter().zip(allowed).enumerate().any(|(k, (at, range))| {
             let counts = k < 3 || limited_a;
             // An axis that the original never states has no range.
             counts

@@ -91,7 +91,7 @@ impl<'a> Planner<'a> {
                 continue;
             }
             let moves = self.moves(segment.move_id, segment.move_id)?;
-            if !self.is_certain(&moves[0]) {
+            if !self.program.starts_certain(&moves[0]) {
                 self.joinable[i..].fill(false);
                 return Ok(Some(segment.line));
             }
@@ -175,13 +175,6 @@ impl<'a> Planner<'a> {
         }
     }
 
-    /// Is the machine surely where the program is taken to be when this move
-    /// starts? If not, what counts as air may be a cut. An A that the program
-    /// never mentions is where the user said.
-    pub(super) fn is_certain(&self, m: &Move) -> bool {
-        m.certain[..3] == [true; 3] && (m.certain[3] || !self.program.mentions_a)
-    }
-
     /// G0 along the path, for each feed move of the run where that is possible
     /// and faster. Also the minutes this saves.
     fn in_place(&self, run: &[Segment]) -> Result<(Vec<Edit>, f64)> {
@@ -197,7 +190,7 @@ impl<'a> Planner<'a> {
             let (start, end) = (m.at(t0), m.at(t1));
             if m.motion != Motion::Linear
                 || !rapid_keeps_to_path(self.machine, &start, &end)
-                || !self.is_certain(m)
+                || !self.program.starts_certain(m)
             {
                 continue;
             }
@@ -220,7 +213,7 @@ impl<'a> Planner<'a> {
     fn relink(&self, run: &[Segment], before: f64) -> Result<Option<(Edit, f64)>> {
         let (first, last) = (&run[0], &run[run.len() - 1]);
         let moves = self.moves(first.move_id, last.move_id)?;
-        if !self.is_certain(&moves[0]) {
+        if !self.program.starts_certain(&moves[0]) {
             return Ok(None);
         }
         let start = moves[0].at(first.t0);
@@ -233,7 +226,7 @@ impl<'a> Planner<'a> {
         };
         let plunge_feed = self.settings.plunge_feed;
 
-        // Where A changes by whole turns, is_certain has asked for A.
+        // Where A changes by whole turns, starts_certain has asked for A.
         let wanted = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
         let turns = self.skipped.allowed(self.program, last.line as usize, wanted);
 

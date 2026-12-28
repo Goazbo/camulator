@@ -3,7 +3,7 @@ mod common;
 use std::f64::consts::PI;
 
 use camulator::gcode::{parse, Dialect, Motion, Program};
-use camulator::geom::{Axes, Pose, Vec3};
+use camulator::geom::{Axes, AxisSet, Pose, Vec3};
 use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::segment::{split, Path, Segment};
 use camulator::stock::{Stock, StockShape};
@@ -44,7 +44,7 @@ fn stock() -> Stock {
 /// The start position is taken as certain, except in `unsure`.
 fn program(text: &str, start: Axes) -> Program {
     let mut program = parse(text, start, &Dialect::default()).expect("valid gcode");
-    program.moves.iter_mut().for_each(|m| m.certain = [true; 4]);
+    program.moves.iter_mut().for_each(|m| m.certain = AxisSet::ALL);
     program
 }
 

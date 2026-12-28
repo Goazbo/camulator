@@ -23,13 +23,7 @@ pub struct Heights {
 /// The retract heights that a job on this program, machine and stock can have.
 pub fn heights(program: &Program, machine: &Machine, stock: &Stock) -> Heights {
     let lowest = machine.clearance_z(stock, MIN_GAP);
-    let moves = program.moves.iter().filter_map(|m| {
-        if m.certain[2] {
-            Some(m.extent()[2].high)
-        } else {
-            m.stated[2].then_some(m.end[2])
-        }
-    });
+    let moves = program.moves.iter().filter_map(|m| m.surely_goes()[2].map(|way| way.high));
     let highest = moves.chain(program.unmoved_z).reduce(f64::max);
     let recommended = highest.map_or(lowest, |original| original.max(lowest));
     Heights { lowest, recommended, highest }

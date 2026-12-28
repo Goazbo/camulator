@@ -21,7 +21,7 @@
 use std::borrow::Cow;
 
 use crate::gcode::{a_line, Line, LineContent, Modes, Move, OnA, Plane, Program};
-use crate::geom::{Axes, Error, LineId, MoveId, Result};
+use crate::geom::{Axes, AxisSet, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::optimize::{Cursor, Plan};
 
@@ -75,7 +75,7 @@ enum NextLine {
     MayRelyOnMotion,
 }
 
-const NONE: [bool; 4] = [false; 4];
+const NONE: AxisSet = AxisSet::NONE;
 
 /// The program with the plan's edits, as text. An empty plan returns the input
 /// byte for byte. Otherwise the program must be in mm. Coordinates are written

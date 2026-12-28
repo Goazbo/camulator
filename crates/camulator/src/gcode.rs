@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::geom::{Axes, Error, Interval, LineId, MoveId, Result, Vec3};
+use crate::geom::{Axes, AxisSet, Error, Interval, LineId, MoveId, Result, Vec3};
 
 mod arc;
 mod block;
@@ -75,9 +75,9 @@ pub struct Move {
     /// T number in the spindle.
     pub tool: u32,
     /// Axes the line states in G90. Their position is certain afterwards.
-    pub stated: [bool; 4],
+    pub stated: AxisSet,
     /// Axes whose position was certain when the move started, see section 6.1.
-    pub certain: [bool; 4],
+    pub certain: AxisSet,
     /// Whether the line has its own G0-G3, or relies on the one in effect.
     pub states_motion: bool,
 }
@@ -235,6 +235,20 @@ impl Move {
         extent
     }
 
+    /// The lowest and highest of each axis where the move surely goes: the
+    /// whole way if its start is certain, else only the end that the line
+    /// states, else nothing.
+    pub fn surely_goes(&self) -> [Option<Interval>; 4] {
+        let extent = self.extent();
+        std::array::from_fn(|k| {
+            if self.certain[k] {
+                Some(extent[k])
+            } else {
+                self.stated[k].then(|| Interval::new(self.end[k], self.end[k]))
+            }
+        })
+    }
+
     /// How far X, Y and Z travel, in mm, along the line or arc. Turning A does not
     /// count.
     pub fn path_mm(&self) -> f64 {
@@ -256,6 +270,12 @@ impl Move {
 }
 
 impl Program {
+    /// Whether the machine is surely where the program says when this move
+    /// starts. An A that the program never mentions is where the user said.
+    pub(crate) fn starts_certain(&self, m: &Move) -> bool {
+        m.certain.has_xyz() && (m.certain[3] || !self.mentions_a)
+    }
+
     /// The feed of a new G0 where the line `line` is. None while the program has
     /// given G0 no speed.
     pub(crate) fn new_rapid(&self, line: LineId) -> Option<Feed> {

@@ -6,6 +6,37 @@ pub type Vec3 = [f64; 3];
 /// X Y Z A, absolute, in program coordinates.
 pub type Axes = [f64; 4];
 
+/// Some of the four axes, asked and set by their place in Axes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisSet(pub [bool; 4]);
+
+impl AxisSet {
+    pub const NONE: AxisSet = AxisSet([false; 4]);
+    pub const ALL: AxisSet = AxisSet([true; 4]);
+
+    pub fn has_xyz(self) -> bool {
+        self.0[..3] == [true; 3]
+    }
+
+    /// Those in either set.
+    pub fn or(self, other: AxisSet) -> AxisSet {
+        AxisSet(std::array::from_fn(|k| self.0[k] || other.0[k]))
+    }
+}
+
+impl std::ops::Index<usize> for AxisSet {
+    type Output = bool;
+    fn index(&self, axis: usize) -> &bool {
+        &self.0[axis]
+    }
+}
+
+impl std::ops::IndexMut<usize> for AxisSet {
+    fn index_mut(&mut self, axis: usize) -> &mut bool {
+        &mut self.0[axis]
+    }
+}
+
 /// The lowest and highest value of something.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(into = "[f64; 2]")]

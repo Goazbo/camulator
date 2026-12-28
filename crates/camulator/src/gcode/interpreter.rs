@@ -31,7 +31,7 @@ use super::{
     after_drop_turns, after_return_a, ControllerState, FWord, Feed, Firmware, Line, LineContent,
     Modes, Motion, Move, Plane, Program, Warning, AXIS_LETTERS, SAME,
 };
-use crate::geom::{Axes, Error, LineId, MoveId, Result};
+use crate::geom::{Axes, AxisSet, Error, LineId, MoveId, Result};
 
 /// The most lines of one program. Each takes a few hundred bytes.
 const MAX_LINES: usize = 5_000_000;
@@ -71,9 +71,9 @@ pub(super) fn run(
 struct Interpreter {
     state: ControllerState,
     /// These three: see the top of the file.
-    mentioned: [bool; 4],
-    certain: [bool; 4],
-    lost: [bool; 4],
+    mentioned: AxisSet,
+    certain: AxisSet,
+    lost: AxisSet,
     commands: TurnsCommands,
     firmware: Firmware,
     /// M2 or M30 has run: the lines after it are only kept.
@@ -85,12 +85,7 @@ struct Interpreter {
 }
 
 impl Interpreter {
-    fn new(
-        start: Axes,
-        mentioned: [bool; 4],
-        commands: TurnsCommands,
-        firmware: Firmware,
-    ) -> Self {
+    fn new(start: Axes, mentioned: AxisSet, commands: TurnsCommands, firmware: Firmware) -> Self {
         Interpreter {
             state: ControllerState {
                 motion: None,
@@ -106,8 +101,8 @@ impl Interpreter {
                 shift: [0.0; 4],
             },
             mentioned,
-            certain: [false; 4],
-            lost: [false; 4],
+            certain: AxisSet::NONE,
+            lost: AxisSet::NONE,
             commands,
             firmware,
             ended: false,
@@ -163,7 +158,7 @@ impl Interpreter {
         self.ended = block.ends_program;
         self.check_machine_move(&block)?;
         if block.change_tool || block.unknown_m.is_some() {
-            self.lost = [true; 4];
+            self.lost = AxisSet::ALL;
         }
         self.lost[2] |= block.tool_length;
         if let Some(g92) = block.g92 {
@@ -177,8 +172,8 @@ impl Interpreter {
         if block.home {
             self.forget_position(&block);
         }
-        for (certain, lost) in self.certain.iter_mut().zip(self.lost) {
-            *certain &= !lost && !block.home;
+        for axis in 0..4 {
+            self.certain[axis] &= !self.lost[axis] && !block.home;
         }
         let move_id = if moves {
             self.run_motion(id, &block)?
@@ -386,7 +381,7 @@ impl Interpreter {
         let content = match ends {
             (Some(start), Some(end)) => {
                 let feed = self.rapid_speed(&start, &end)?;
-                let stated = [false, false, false, true];
+                let stated = AxisSet([false, false, false, true]);
                 let id =
                     self.push_move(line, Motion::Rapid, (start, end), feed, stated, states_motion);
                 LineContent::Move { id, has_other_commands: true }
@@ -405,7 +400,7 @@ impl Interpreter {
         motion: Motion,
         (start, end): (Axes, Axes),
         feed: Option<Feed>,
-        stated: [bool; 4],
+        stated: AxisSet,
         states_motion: bool,
     ) -> MoveId {
         let id = self.program.moves.len() as MoveId;
@@ -475,7 +470,7 @@ impl Interpreter {
             _ => arc::motion(block, &self.state, mode == 3, &start, &end)?,
         };
         let feed = self.move_feed(block, motion, &start, &end)?;
-        let stated = block.axes.map(|word| self.state.absolute && word.is_some());
+        let stated = AxisSet(block.axes.map(|word| self.state.absolute && word.is_some()));
         let states_motion = block.motion.is_some();
         let id = self.push_move(line, motion, (start, end), feed, stated, states_motion);
         self.state.position = target;
@@ -559,8 +554,8 @@ fn inverse_time(block: &Block) -> LineResult<Feed> {
 }
 
 /// The axes that some line moves, before the program ends.
-fn mentioned_axes(text: &str, commands: &TurnsCommands) -> [bool; 4] {
-    let mut mentioned = [false; 4];
+fn mentioned_axes(text: &str, commands: &TurnsCommands) -> AxisSet {
+    let mut mentioned = AxisSet::NONE;
     for raw in text.split_inclusive('\n') {
         // A line that cannot be read is reported by the main pass.
         let line = without_bom(raw);
@@ -575,7 +570,7 @@ fn mentioned_axes(text: &str, commands: &TurnsCommands) -> [bool; 4] {
             continue;
         };
         if block.axes_are_targets() {
-            for (seen, word) in mentioned.iter_mut().zip(block.axes) {
+            for (seen, word) in mentioned.0.iter_mut().zip(block.axes) {
                 *seen |= word.is_some();
             }
         }

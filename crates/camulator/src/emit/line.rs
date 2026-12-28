@@ -1,7 +1,7 @@
 //! The text of lines: numbers, motion words, line length and line endings.
 
 use crate::gcode::{plane_axes, Feed, Motion, Plane, AXIS_LETTERS, OFFSET_LETTERS};
-use crate::geom::Axes;
+use crate::geom::{Axes, AxisSet};
 use crate::machine::Machine;
 
 /// Decimals of new coordinates, unless the line gets too long. Enough to write
@@ -17,12 +17,12 @@ pub(super) struct MotionLine {
     pub(super) from: Axes,
     pub(super) to: Axes,
     /// Axes to write even if they do not change.
-    pub(super) stated: [bool; 4],
+    pub(super) stated: AxisSet,
     pub(super) feed: Option<Feed>,
 }
 
 impl MotionLine {
-    pub(super) fn rapid(from: Axes, to: Axes, stated: [bool; 4], feed: Option<Feed>) -> Self {
+    pub(super) fn rapid(from: Axes, to: Axes, stated: AxisSet, feed: Option<Feed>) -> Self {
         MotionLine {
             motion: Motion::Rapid,
             from,

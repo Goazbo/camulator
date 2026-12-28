@@ -4,7 +4,7 @@
 use super::line::MotionLine;
 use super::{Writer, NONE};
 use crate::gcode::{plane_axes, Feed, Line, LineContent, Motion, Move};
-use crate::geom::{Axes, Result};
+use crate::geom::{Axes, AxisSet, Result};
 use crate::optimize::{relink_path, Cursor, Edit, RelinkPath, Replacement};
 
 /// The community Makera firmware cuts an arc into pieces that are at most this
@@ -107,9 +107,9 @@ impl Writer<'_> {
         // The axes that a replaced line states are stated again, Z on the way up
         // and down, the others on the way over.
         let replaced = &self.program.moves[first.id as usize..=last.id as usize];
-        let stated: [bool; 4] = std::array::from_fn(|k| replaced.iter().any(|m| m.stated[k]));
-        let only_z = [false, false, stated[2], false];
-        let but_z = [stated[0], stated[1], false, stated[3]];
+        let stated = replaced.iter().fold(NONE, |so_far, m| so_far.or(m.stated));
+        let only_z = AxisSet([false, false, stated[2], false]);
+        let but_z = AxisSet([stated[0], stated[1], false, stated[3]]);
         let speed = self.program.new_rapid(first.line);
         self.motion_line(MotionLine::rapid(start, path.up, only_z, speed))?;
         self.motion_line(MotionLine::rapid(path.up, path.over, but_z, speed))?;
@@ -129,7 +129,7 @@ impl Writer<'_> {
     }
 
     /// The axes the move's line states, unless a new line has had them already.
-    fn stated_of(&self, m: &Move) -> [bool; 4] {
+    fn stated_of(&self, m: &Move) -> AxisSet {
         if self.stated_written == Some(m.id) {
             NONE
         } else {

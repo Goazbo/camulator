@@ -203,13 +203,7 @@ impl Job {
         self.stock.validate().ok()?;
         let mut moved: Option<Interval> = None;
         for m in program.moves.iter().filter(|m| m.motion != Motion::Rapid) {
-            // As the retract height: the way if the start is known, or only the
-            // end that the line states.
-            let way = if m.certain[0] {
-                m.extent()[0]
-            } else if m.stated[0] {
-                Interval::new(m.end[0], m.end[0])
-            } else {
+            let Some(way) = m.surely_goes()[0] else {
                 continue;
             };
             moved = Some(moved.map_or(way, |so_far| so_far.join(way)));
