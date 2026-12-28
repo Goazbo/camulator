@@ -197,8 +197,10 @@ export function createSetup(app) {
       return;
     }
     app.message(null);
-    job.gcode = text;
     localStorage.setItem("camulator.file", JSON.stringify({ name: file.name, length: text.length }));
+    // The same program again: its estimate and results stay.
+    if (text === job.gcode) return draw();
+    job.gcode = text;
     estimate = null;
     app.gcodeChanged(job);
     changed();

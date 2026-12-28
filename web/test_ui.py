@@ -1354,6 +1354,10 @@ def optimize_and_save(b, work):
         show_tab(b, name)
         b.shot(f"tab_{name}", "#side")
     assert "Verification passed." in text(b, "#report")
+    # The same file once more changes nothing.
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    b.sleep(1)
+    assert not disabled(b, "#simulate") and not disabled(b, "#save")
     b.js("document.querySelector('#gcode').scrollTop = 0")
     b.wait("document.querySelector('#line8.Deleted') && document.querySelector('#line19.Deleted')")
     b.shot("fates")
