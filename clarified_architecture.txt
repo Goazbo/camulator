@@ -461,6 +461,10 @@ restore their effect if their line is deleted.
 
 "Operation" means one gcode line.
 
+A program with feed moves of which none cuts or touches the stock, and no G0
+that cuts, is refused: the zero is wrong, all of it would be taken for air, and
+the verification would pass.
+
 A program that is in inches (G20) at any line is refused with an error that names
 the line. It can still be simulated.
 

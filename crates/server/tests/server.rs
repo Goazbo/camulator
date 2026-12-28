@@ -1220,7 +1220,7 @@ fn the_result_splits_the_time_and_the_histogram_weighs_it() {
     let result = server.fetch("/api/result");
     assert_keys(
         &result,
-        &["segments", "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
+        &["segments", "touches", "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
           "air_minutes", "rapid_cuts", "warnings"],
     );
     assert_eq!(result["segments"], 66);
@@ -1472,4 +1472,16 @@ fn optimize_removes_the_air_and_nothing_else() {
     let warnings = &server.fetch("/api/optimized")["warnings"];
     assert_eq!(warnings[0]["line"], 2, "{warnings}");
     assert!(warnings[0]["message"].as_str().unwrap().contains("never stated"), "{warnings}");
+}
+
+#[test]
+fn a_program_that_misses_the_stock_says_so_and_is_not_optimized() {
+    let server = Server::new();
+    server.simulate(&job(SLOT));
+    assert_eq!(server.fetch("/api/result")["touches"], true);
+    let mut events = server.simulate(&job("T1 M6\nG0 X100 Y0 Z5\nG1 X123 F600\n"));
+    assert_eq!(server.fetch("/api/result")["touches"], false);
+    server.start("optimize");
+    let failed = events.failed("optimize");
+    assert!(failed["message"].as_str().unwrap().contains("never touches the stock"), "{failed}");
 }

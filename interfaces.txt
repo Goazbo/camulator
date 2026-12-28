@@ -237,6 +237,9 @@ Results of the simulation: 409 while there is none.
 
   GET /api/result
       200 {"segments": count,   segment ids are 1..=segments
+           "touches": bool,     false if there are feed moves but neither they
+                                nor a G0 come near the stock, as with a wrong
+                                zero. Optimize then fails.
            "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
            "air_minutes",       the last three are feed moves only, and with
                                 rapid_minutes add up to minutes
@@ -329,7 +332,8 @@ The wording is free, but each value has its own line, with its key word, and
 stands directly before its unit: "total 0.35 min". Minutes have two decimals.
 
 analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
-           The lines whose G0 cuts material, if any. --histogram: 10 rows
+           The lines whose G0 cuts material, if any. A warning if the program
+           never touches the stock, which optimize refuses. --histogram: 10 rows
            "T1 FROM to TO mm3/min: MINUTES min" for each tool that cuts.
 optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.

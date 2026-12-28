@@ -1592,7 +1592,7 @@ fn the_recommended_retract_height_is_the_highest_the_original_states() {
 
 #[test]
 fn relinks_go_up_to_the_retract_height_of_the_job() {
-    let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\n");
+    let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\nG1 X15\n");
     for (given, used) in [(None, "G0 Z12\n"), (Some(3.0), "G0 Z3\n"), (Some(14.0), "G0 Z14\n")] {
         job.optimize.retract_z = given;
         let (_, optimized) = optimize(&job);
@@ -1704,13 +1704,17 @@ fn what_the_optimizer_makes_stays_in_bounds() {
     }
 }
 
+/// Into a cylinder of diameter 10 on the centerline and out again, so that a
+/// program that is otherwise all air is optimized.
+const CUT: &str = "G0 X-15 Y0 Z4\nG1 X2\nG0 Z30\n";
+
 /// After a return_a or drop_turns line the turns that were skipped before it are
 /// still on the table, which the program no longer sees.
 #[test]
 fn a_table_that_is_not_endless_has_no_turns_left_after_a_reset_of_the_count() {
     for reset in ["G92.4 A0 R0\n", "G92.4 A0 S0\n"] {
         let mut job = job(&format!(
-            "T1 M6\nF2000\nG0 X-15 Y0 Z30 A0\nG1 A2434.55\n{reset}G1 A-1800\n"
+            "T1 M6\nF2000\n{CUT}G0 X-15 Y0 Z30 A0\nG1 A2434.55\n{reset}G1 A-1800\n"
         ));
         job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
         job.machine = rotary_machine();
@@ -1730,7 +1734,7 @@ fn a_table_that_is_not_endless_has_no_turns_left_after_a_reset_of_the_count() {
 #[test]
 fn turns_are_not_left_skipped_where_a_is_homed() {
     for home in ["G28 A0\n", "G28\n", "G53 G0 A0\n"] {
-        let mut job = job(&format!("T1 M6\nF2000\nG0 X-15 Y0 Z30 A0\nG1 A1450\n{home}"));
+        let mut job = job(&format!("T1 M6\nF2000\n{CUT}G0 X-15 Y0 Z30 A0\nG1 A1450\n{home}"));
         job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
         job.machine = rotary_machine();
         let (_, optimized) = optimize(&job);
@@ -1907,4 +1911,29 @@ fn a_run_stops_with_the_first_problem_of_its_kind() {
     let error = job.simulate(&Watch::default()).unwrap_err();
     assert!(error.message.contains("voxel size"), "{error}");
     assert_eq!(job.optimize(&before, &Watch::default()).unwrap_err(), error);
+}
+
+// a program that never touches the stock
+
+#[test]
+fn a_program_whose_feed_moves_all_miss_the_stock_is_not_optimized() {
+    for (gcode, misses) in [
+        // As with a zero 100 mm off.
+        ("T1 M6\nG0 X100 Y0 Z5\nG0 Z-1\nG1 X123 F600\nG0 Z5\n", true),
+        // Only G0, which may be all a program does.
+        ("G0 X100 Y0 Z5\n", false),
+        ("", false),
+        // A G0 that cuts, and a feed move that does not.
+        ("T1 M6\nG0 X-3 Y0 Z-1\nG0 X23\nG0 Z5\nG1 Z8 F600\n", false),
+        // Contact only: 0.2 mm above the top.
+        ("T1 M6\nG0 X-3 Y0 Z0.2\nG1 X23 F600\n", false),
+        (AIR_IN_A_LINE, false),
+    ] {
+        let job = job(gcode);
+        let before = simulate(&job);
+        assert_eq!(before.misses_stock(), misses, "{gcode:?}");
+        let refusal = job.optimize(&before, &Watch::default()).err().map(|e| e.message);
+        let wanted = "the program never touches the stock: check the X, Y and Z zero";
+        assert_eq!(refusal.as_deref(), misses.then_some(wanted), "{gcode:?}");
+    }
 }

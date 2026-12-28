@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{Analysis, Settings};
+use crate::analysis::{Analysis, Class, Settings};
 use crate::emit::emit;
 use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::{parse, Program};
@@ -26,6 +26,10 @@ pub use pipeline::{estimate_bytes, Limits};
 
 /// The most threads of a run, whatever the job states.
 const MAX_WORKERS: usize = 64;
+
+/// Why a program for which Simulation::misses_stock holds is not optimized: all
+/// of it would go, and that would pass the verification.
+pub const MISSES_STOCK: &str = "the program never touches the stock: check the X, Y and Z zero";
 
 /// Everything the user enters. Saved as one file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +55,15 @@ pub struct Simulation {
     /// many, one of each block of n x n x n.
     pub grid: VoxelGrid,
     pub analysis: Analysis,
+}
+
+impl Simulation {
+    /// Whether there are feed moves, and neither they nor a G0 come near the
+    /// stock, as with a wrong zero.
+    pub fn misses_stock(&self) -> bool {
+        self.segments.iter().any(|s| !s.rapid)
+            && self.analysis.results.iter().all(|r| r.class == Class::Air)
+    }
 }
 
 #[derive(Debug)]
@@ -111,6 +124,9 @@ impl Job {
     ) -> Result<Optimized> {
         if let Some(problem) = self.check().problems.first() {
             return Err(problem.error());
+        }
+        if before.misses_stock() {
+            return Err(Error::new(MISSES_STOCK));
         }
         let tools = self.cutters();
         let plan = plan_checked(

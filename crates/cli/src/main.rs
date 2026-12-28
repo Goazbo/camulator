@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use camulator::analysis::{highest_loads, histogram, rapid_cut_lines, totals};
 use camulator::geom::LineId;
-use camulator::job::{save_gcode, Job, Optimized, Simulation};
+use camulator::job::{save_gcode, Job, Optimized, Simulation, MISSES_STOCK};
 use camulator::optimize::Replacement;
 use camulator::sim::Progress;
 use camulator::verify::Report;
@@ -113,6 +113,9 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
         Command::Analyze { input, histogram } => {
             let job = load(&input)?;
             let simulation = simulate(&job, err)?;
+            if simulation.misses_stock() {
+                let _ = writeln!(err, "warning: {MISSES_STOCK}");
+            }
             report_analysis(&simulation, histogram, out)?;
         }
         Command::Optimize { input, out: path, override_check } => {

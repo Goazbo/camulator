@@ -714,3 +714,13 @@ fn a_link_to_an_input_is_that_input() {
         assert_refused(&dir, &["optimize", "a.job", "--gcode", "in.nc", "-o", out]);
     }
 }
+
+#[test]
+fn a_program_that_misses_the_stock_is_a_warning_of_analyze_and_an_error_of_optimize() {
+    let dir = setup("T1 M6\nG0 X100 Y0 Z5\nG1 X123 F60\n");
+    let run = dir.run(&["analyze", "a.job"]).ok();
+    assert!(run.stderr.contains("warning: the program never touches the stock"), "{run:?}");
+    let error = dir.run(&["optimize", "a.job", "-o", "out.nc"]).failed();
+    assert!(error.contains("never touches the stock: check the X, Y and Z zero"), "{error}");
+    assert_eq!(dir.names(), ["a.job"]);
+}

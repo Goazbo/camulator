@@ -19,6 +19,7 @@ pub(crate) fn summary(s: &Simulation) -> Value {
         .collect();
     json!({
         "segments": s.segments.len(),
+        "touches": !s.misses_stock(),
         "minutes": t.minutes(),
         "rapid_minutes": t.rapid_minutes,
         "cutting_minutes": t.cutting_minutes,
