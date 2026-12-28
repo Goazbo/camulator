@@ -104,9 +104,9 @@ far apart to describe its path.
 The machine's position before the program, and after M6, G28, G30 or G53, is not
 known. The start position the user sets gives those moves a time, and G91 moves
 and arcs a place: what they cut from there is simulated, although it is a guess,
-and the optimizer makes nothing faster after it (6.1). When a line states in G90 where an axis goes, and no line had
-stated where it was (it is not "certain", see 6.1), the way there is unknown:
-its segments cut nothing, except that the end of the move counts if X, Y and Z
+and the optimizer makes nothing faster after it (6.1). When a line states in G90
+where an axis goes, and no line had stated where it was (it is not "certain", see
+6.1), the way there is unknown: its segments cut nothing, except that the end of the move counts if X, Y and Z
 are certain there. So such a way is not cut or reported on the strength of a
 guess, and a G0 or plunge that ends in the stock is still seen. Arcs are taken as
 they are.
@@ -500,9 +500,9 @@ machine. After G43 or G49 Z is not: where the tip is then depends on the tool
 table of the controller. Normally the first positioning lines take care of this.
 What counts as air was judged from these positions, so X, Y and Z must all be
 certain at the start of a relink's first move and of each move made a G0 or
-slowed, whatever the move changes, and A too if the program ever turns it.
+slowed, whatever the move changes, and A too if any line says where it goes.
 
-A feed move that is not certain in this way and cuts was simulated at a guessed
+A move, also a G0, that is not certain in this way and cuts was simulated at a guessed
 place, and what it removed there may make later moves look like air. So from the
 first such segment on nothing is made a G0 or relinked, and the plan names its
 line, which is shown as a warning. Slowing may go on.

@@ -26,8 +26,6 @@ pub(super) struct Planner<'a> {
     blocked_before: Vec<usize>,
     /// The retract height.
     clear_z: f64,
-    /// Whether the program ever turns A, or states it.
-    uses_a: bool,
     /// The turns of A that the relinks so far leave out.
     skipped: SkippedTurns,
 }
@@ -49,7 +47,6 @@ impl<'a> Planner<'a> {
             joinable: joinable(program, segments, analysis),
             blocked_before: blocked_before(program),
             clear_z,
-            uses_a: program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]),
             skipped: SkippedTurns::new(program, machine),
         }
     }
@@ -85,11 +82,12 @@ impl<'a> Planner<'a> {
         Ok(edits)
     }
 
-    /// Ends all runs before the first feed segment that cuts from a guessed
-    /// place, and gives its line.
+    /// Ends all runs before the first segment that cuts from a guessed place, G0
+    /// or not, and gives its line: what it removes in the simulation may still be
+    /// there on the machine.
     pub(super) fn stop_at_a_guessed_cut(&mut self, analysis: &Analysis) -> Result<Option<LineId>> {
         for (i, (segment, result)) in self.segments.iter().zip(&analysis.results).enumerate() {
-            if segment.rapid || result.class != Class::Cutting {
+            if result.class != Class::Cutting {
                 continue;
             }
             let moves = self.moves(segment.move_id, segment.move_id)?;
@@ -179,9 +177,9 @@ impl<'a> Planner<'a> {
 
     /// Is the machine surely where the program is taken to be when this move
     /// starts? If not, what counts as air may be a cut. An A that the program
-    /// never turns is where the user said.
+    /// never mentions is where the user said.
     pub(super) fn is_certain(&self, m: &Move) -> bool {
-        m.certain[..3] == [true; 3] && (m.certain[3] || !self.uses_a)
+        m.certain[..3] == [true; 3] && (m.certain[3] || !self.program.mentions_a)
     }
 
     /// G0 along the path, for each feed move of the run where that is possible

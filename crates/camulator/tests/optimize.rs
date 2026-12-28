@@ -1540,10 +1540,10 @@ fn assert_slow_sound(program: &Program, plan: &Plan, without: &Plan, slow_down: 
     }
 }
 
-/// A counts if the program has any.
+/// A counts if the program has any A word.
 fn from_certain(program: &Program, m: &camulator::gcode::Move) -> bool {
-    let turns = program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]);
-    (0..3).all(|k| m.certain[k]) && (m.certain[3] || !turns)
+    let mentions_a = program.lines.iter().any(|line| line.text.contains('A'));
+    (0..3).all(|k| m.certain[k]) && (m.certain[3] || !mentions_a)
 }
 
 /// What every plan must satisfy, whatever the program and the analysis.

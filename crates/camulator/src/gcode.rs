@@ -29,6 +29,8 @@ pub struct Program {
     /// The optimizer may not skip turns of A in this program, see
     /// clarified_architecture.txt section 6.2.1.
     pub keeps_turns: bool,
+    /// Some line says where A goes. If none does, A stays where the user said.
+    pub mentions_a: bool,
     /// The highest Z stated in G90 by a line that is no move, as the machine
     /// came from an unknown place.
     pub unmoved_z: Option<f64>,

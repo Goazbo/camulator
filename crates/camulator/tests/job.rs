@@ -1421,6 +1421,41 @@ fn after_a_cut_from_a_guessed_place_nothing_is_made_faster() {
     }
 }
 
+/// After the tool change Z is taken to be -3 still, so the G0 of T2 seem to cut a
+/// slot. If the machine really stands higher, T3 is the first to cut there.
+#[test]
+fn after_a_g0_that_cuts_from_a_guessed_place_nothing_is_made_faster() {
+    let t3 = "T3 M6\nG0 X5 Y5 Z5\nG1 Z-1 F200\nG1 X50\nG0 Z5\nM30\n";
+    let mut job = job(&format!(
+        "G21 G90\nT1 M6\nG0 X5 Y-8 Z5\nG1 Z-3 F200\nG1 X8\n\
+         T2 M6\nG0 X2 Y5\nG0 X55\nG0 Z5\n{t3}"
+    ));
+    job.stock = box_stock(60.0, 30.0, 10.0, [0.0, 0.0]);
+    job.tools = BTreeMap::from([(1, flat(4.0)), (2, flat(8.0)), (3, flat(2.0))]);
+    let (_, done) = optimize(&job);
+    assert_eq!(done.plan.stopped_at, Some(7));
+    assert!(done.gcode.ends_with(t3), "{}", done.gcode);
+}
+
+/// The only A of the program is on a G0 from an unknown place, which is no move.
+/// The tool change may turn A, so what T1 cut may be on another side by then.
+#[test]
+fn an_a_stated_only_from_an_unknown_place_counts_after_a_tool_change() {
+    let t2 = "T2 M6\nG0 X-5 Y0 Z30\nG1 Z-1 F600\nG1 X65\nG0 Z30\nM30\n";
+    let mut job = job(&format!(
+        "G21 G90\nG28\nT1 M6\nG0 X-5 Y0 Z30 A90\nG1 Z-2 F600\nG1 X65\nG0 Z30\n{t2}"
+    ));
+    job.stock = box_stock(60.0, 30.0, 10.0, [0.0, 0.0]);
+    job.tools = BTreeMap::from([(1, flat(8.0)), (2, flat(2.0))]);
+    job.start = [0.0, 0.0, 30.0, 0.0];
+    let (_, done) = optimize(&job);
+    assert!(done.gcode.ends_with(t2), "{}", done.gcode);
+    // With A stated again, T2 does cut air.
+    job.gcode = job.gcode.replacen("G0 X-5 Y0 Z30\n", "G0 X-5 Y0 Z30 A90\n", 1);
+    let (_, done) = optimize(&job);
+    assert!(!done.gcode.contains("G1 Z-1 F600\nG1 X65"), "{}", done.gcode);
+}
+
 // limits
 
 /// Threads are not counted here: hundreds of them need more address space

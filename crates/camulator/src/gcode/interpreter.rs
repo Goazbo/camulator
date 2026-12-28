@@ -117,6 +117,7 @@ impl Interpreter {
                 moves: Vec::new(),
                 warnings: Vec::new(),
                 keeps_turns: false,
+                mentions_a: mentioned[3],
                 unmoved_z: None,
                 fastest_rapid: None,
             },
