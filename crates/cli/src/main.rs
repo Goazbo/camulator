@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use camulator::analysis::{highest_loads, histogram, rapid_cut_lines, totals};
 use camulator::geom::LineId;
 use camulator::job::{save_gcode, Job, Optimized, Simulation, MISSES_STOCK};
-use camulator::optimize::Replacement;
+use camulator::optimize::{Replacement, STOPPED};
 use camulator::sim::Progress;
 use camulator::verify::Report;
 use camulator_server::ServerConfig;
@@ -21,11 +21,20 @@ const USAGE: &str = "usage:
   camulator analyze  JOB [--gcode FILE] [--histogram]
   camulator optimize JOB [--gcode FILE] -o OUT [--override]
   camulator serve    [--address ADDR]
-  camulator --help";
+  camulator --help, -h
 
-/// After the number of the line in Plan::stopped_at.
-const STOPPED: &str =
-    "cuts where X, Y, Z or A was never stated, so nothing after it was made faster";
+analyze   simulates the program: times, stock removed, G0 that cuts
+optimize  writes the program with less air cutting to OUT
+serve     starts the web page and prints its address, to open in a browser
+
+JOB is a JSON file that holds the program, stock, machine, tools and settings.
+The web page keeps its own as job.json in the data directory of camulator.
+
+--gcode FILE    use this program instead of the one in JOB
+--histogram     also how long each tool cuts at which load
+-o OUT          where the optimized program is written
+--override      write OUT even if the verification fails
+--address ADDR  IP address or localhost, and port; 127.0.0.1:8137 if not given";
 
 const DEFAULT_ADDRESS: &str = "127.0.0.1:8137";
 
@@ -44,57 +53,70 @@ enum Command {
     Serve { address: SocketAddr },
 }
 
-/// None is wrong usage.
-fn parse_args(args: &[OsString]) -> Option<Command> {
-    if args.iter().any(|a| a == "--help") {
-        return Some(Command::Help);
+/// The error is what is wrong with the usage, in one line.
+fn parse_args(args: &[OsString]) -> std::result::Result<Command, String> {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return Ok(Command::Help);
     }
-    let (command, rest) = args.split_first()?;
-    let command = command.to_str()?;
+    let (command, rest) = args.split_first().ok_or("no command given")?;
+    let command = command.to_string_lossy();
+    let command = command.as_ref();
+    if !["analyze", "optimize", "serve"].contains(&command) {
+        let kind = if command.starts_with('-') { "option" } else { "command" };
+        return Err(format!("unknown {kind} {command}"));
+    }
     let (mut job, mut gcode, mut out, mut address) = (None, None, None, None);
     let (mut histogram, mut override_check) = (false, false);
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
+        let name = arg.to_string_lossy();
+        let mut value = || rest.next().ok_or_else(|| format!("{name} needs a value"));
         // An option given twice is wrong usage, not silently the last one.
         let repeated = match (command, arg.to_str()) {
-            ("analyze" | "optimize", Some("--gcode")) => gcode.replace(rest.next()?).is_some(),
+            ("analyze" | "optimize", Some("--gcode")) => gcode.replace(value()?).is_some(),
             ("analyze", Some("--histogram")) => std::mem::replace(&mut histogram, true),
-            ("optimize", Some("-o")) => out.replace(rest.next()?).is_some(),
+            ("optimize", Some("-o")) => out.replace(value()?).is_some(),
             ("optimize", Some("--override")) => std::mem::replace(&mut override_check, true),
-            ("serve", Some("--address")) => address.replace(rest.next()?).is_some(),
-            ("analyze" | "optimize", _) if !arg.to_string_lossy().starts_with('-') => {
-                job.replace(arg).is_some()
-            }
-            _ => return None,
+            ("serve", Some("--address")) => address.replace(value()?).is_some(),
+            _ if name.starts_with('-') => return Err(format!("unknown option {name}")),
+            ("serve", _) => return Err(format!("serve takes no {name}")),
+            _ if job.is_some() => return Err(format!("one JOB only, not also {name}")),
+            _ => job.replace(arg).is_some(),
         };
         if repeated {
-            return None;
+            return Err(format!("{name} is given twice"));
         }
     }
-    let input = || Some(Input { job: job?.into(), gcode: gcode.map(PathBuf::from) });
-    match command {
-        "analyze" => Some(Command::Analyze { input: input()?, histogram }),
-        "optimize" => {
-            Some(Command::Optimize { input: input()?, out: out?.into(), override_check })
-        }
-        "serve" => {
-            let address = match address {
-                Some(a) => a.to_str()?,
-                None => DEFAULT_ADDRESS,
-            };
-            Some(Command::Serve { address: address.parse().ok()? })
-        }
-        _ => None,
+    if command == "serve" {
+        let address = address.map_or(DEFAULT_ADDRESS.into(), |a| a.to_string_lossy());
+        // Not looked up: it may not be 127.0.0.1 alone.
+        let numeric = match address.strip_prefix("localhost:") {
+            Some(port) => format!("127.0.0.1:{port}"),
+            None => address.to_string(),
+        };
+        let wrong = |_| format!("not an address: {address}");
+        return Ok(Command::Serve { address: numeric.parse().map_err(wrong)? });
     }
+    let job = job.ok_or_else(|| format!("{command} needs a JOB"))?;
+    let input = Input { job: job.into(), gcode: gcode.map(PathBuf::from) };
+    Ok(if command == "analyze" {
+        Command::Analyze { input, histogram }
+    } else {
+        let out = out.ok_or("optimize needs -o OUT")?.into();
+        Command::Optimize { input, out, override_check }
+    })
 }
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Not println, which panics when the reader has gone.
     let mut err = io::stderr();
-    let Some(command) = parse_args(&args) else {
-        let _ = writeln!(err, "{USAGE}");
-        return ExitCode::from(2);
+    let command = match parse_args(&args) {
+        Ok(command) => command,
+        Err(problem) => {
+            let _ = writeln!(err, "{problem}\nfor the usage: camulator --help");
+            return ExitCode::from(2);
+        }
     };
     match run(command, &mut io::stdout(), &mut err) {
         Ok(()) => ExitCode::SUCCESS,
@@ -151,12 +173,27 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
 }
 
 fn load(input: &Input) -> Outcome<Job> {
-    let mut job = Job::load(&input.job)?;
+    let mut job = Job::load(&input.job)
+        .map_err(|e| gcode_as_job(&input.job).unwrap_or_else(|| e.to_string()))?;
     if let Some(path) = &input.gcode {
         job.gcode = std::fs::read_to_string(path)
             .map_err(|e| format!("cannot read gcode file {}: {e}", path.display()))?;
     }
     Ok(job)
+}
+
+/// What to say of a JOB that does not load and is named like a gcode file.
+fn gcode_as_job(path: &Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    let named = ["nc", "gcode", "ngc", "gc", "tap", "cnc"].contains(&extension.as_str());
+    let there = path.is_file();
+    let path = path.display();
+    (named && there).then(|| {
+        format!(
+            "{path} is not a job file but looks like gcode: give a job file as JOB and \
+             the program with --gcode {path}"
+        )
+    })
 }
 
 /// Canonical paths, so that links and other spellings are found.
@@ -235,12 +272,15 @@ fn finish(
     if edits.is_empty() {
         writeln!(out, "nothing to improve: the output is the input, unchanged")?;
     } else {
-        writeln!(out, "rapid edits: {}", count(|r| matches!(r, Replacement::Rapid)))?;
-        writeln!(out, "relink edits: {}", count(|r| matches!(r, Replacement::Relink { .. })))?;
+        let rapids = count(|r| matches!(r, Replacement::Rapid));
+        writeln!(out, "feed moves in air made G0: {rapids}")?;
+        let relinks = count(|r| matches!(r, Replacement::Relink { .. }));
+        writeln!(out, "detours through the air: {relinks}")?;
     }
     if let Some(loads_before) = loads_before {
         let after = &optimized.simulation;
-        writeln!(out, "slow edits: {}", count(|r| matches!(r, Replacement::Slow { .. })))?;
+        let slowed = count(|r| matches!(r, Replacement::Slow { .. }));
+        writeln!(out, "cuts slowed down: {slowed}")?;
         let loads_after = highest_loads(&after.analysis, &after.segments);
         for (tool, before) in loads_before {
             let after = loads_after.get(&tool).copied().unwrap_or(0.0);

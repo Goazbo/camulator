@@ -3,7 +3,7 @@
 use camulator::analysis::{highest_loads, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
 use camulator::job::{Optimized, Simulation};
 use camulator::mesh::Mesh;
-use camulator::optimize::{line_fates, LineFate};
+use camulator::optimize::{line_fates, LineFate, STOPPED};
 use camulator::segment::Path;
 use serde_json::{json, Value};
 
@@ -128,12 +128,11 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
         "highest_loads_before": highest_loads(&before.analysis, &before.segments),
         "highest_loads_after": highest_loads(&after.simulation.analysis, &after.simulation.segments),
     });
-    let stopped = "cuts where X, Y, Z or A was never stated, so nothing after it was made faster";
     let warnings: Vec<Value> = after
         .plan
         .stopped_at
         .iter()
-        .map(|line| json!({"line": line, "message": stopped}))
+        .map(|line| json!({"line": line, "message": STOPPED}))
         .collect();
     json!({"report": report, "fates": fates, "warnings": warnings})
 }

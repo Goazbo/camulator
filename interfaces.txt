@@ -329,17 +329,20 @@ Files
   camulator analyze  JOB [--gcode FILE] [--histogram]
   camulator optimize JOB [--gcode FILE] -o OUT [--override]
   camulator serve    [--address ADDR]
-  camulator --help
+  camulator --help, -h
 
 JOB is a saved job file. --gcode uses the text of FILE (UTF-8) instead of the one
 in the job, so that one job serves as the settings for many programs. ADDR is an
-IP address and port. Options may come before or after JOB.
+IP address, or localhost for 127.0.0.1, and port. Options may come before or
+after JOB. A JOB that does not load and is named like gcode (.nc, .gcode, ...)
+is an error that says to give it with --gcode. --help says what these are.
 
 Results go to stdout; warnings, errors and progress to stderr. Progress is shown
 only when stderr is a terminal. Exit codes:
   0  done
   1  "error: message", with the line counted from 1 when there is one
-  2  wrong usage, with the usage on stderr
+  2  wrong usage: a line that names the problem and one that points to --help,
+     on stderr
 
 The wording is free, but each value has its own line, with its key word, and
 stands directly before its unit: "total 0.35 min". Minutes have two decimals.
@@ -348,11 +351,12 @@ analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
            The lines whose G0 cuts material, if any. A warning if the program
            never touches the stock, which optimize refuses. --histogram: 10 rows
            "T1 FROM to TO mm3/min: MINUTES min" for each tool that cuts.
-optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
+optimize   before, after: minutes. "feed moves in air made G0: N",
+           "detours through the air: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.
            "retract height H mm", the one used, and "the original never goes
            this high (highest Z H mm)" if it is above that.
-           With slow_down also "slow edits: N", and for each tool that cuts
+           With slow_down also "cuts slowed down: N", and for each tool that cuts
            "highest load of T1 before X mm3/min",
            "highest load of T1 after X mm3/min", one decimal.
            A warning if nothing was made faster after some line, as it cuts where

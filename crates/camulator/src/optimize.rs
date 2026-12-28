@@ -128,6 +128,10 @@ pub struct Edit {
     pub replacement: Replacement,
 }
 
+/// Of the line in Plan::stopped_at, to follow its number.
+pub const STOPPED: &str =
+    "cuts where X, Y, Z or A was never stated, so nothing after it was made faster";
+
 /// In program order, never overlapping. Empty means change nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {

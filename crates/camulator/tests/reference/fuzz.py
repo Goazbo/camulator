@@ -983,8 +983,10 @@ def check(tools, args, job, jobtext, name="case"):
         result.seen["programs with G93"] += 1
         if output != job["gcode"]:
             result.seen["programs with G93, edited"] += 1
-    for what in ("rapid", "relink", "slow"):
-        m = re.search(what + r" edits: (\d+)", p.stdout)
+    counted = {"rapid": "feed moves in air made G0", "relink": "detours through the air",
+               "slow": "cuts slowed down"}
+    for what, label in counted.items():
+        m = re.search(label + r": (\d+)", p.stdout)
         if m and int(m[1]):
             result.seen[what + " edits"] += 1
     if output == job["gcode"]:
