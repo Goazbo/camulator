@@ -2,7 +2,7 @@
 
 use super::line::{fitted, inverse_time, number, MotionLine, COORDINATE_DECIMALS};
 use super::Writer;
-use crate::gcode::{Feed, Motion, AXIS_LETTERS};
+use crate::gcode::{FWord, Feed, Motion, AXIS_LETTERS};
 use crate::geom::{Error, Result};
 
 /// Of each line that states drifted axes in G93: too short to matter, yet not
@@ -126,7 +126,7 @@ impl Writer<'_> {
     }
 
     /// What the controller has for the speed of G0, or of the other moves.
-    fn current_feed(&mut self, code: u8) -> &mut Option<f64> {
+    fn current_feed(&mut self, code: u8) -> &mut Option<FWord> {
         if code == 0 && self.machine.dialect.firmware.own_rapid_feed() {
             &mut self.modes.rapid_feed
         } else {
@@ -155,12 +155,12 @@ impl Writer<'_> {
         };
         let text = self.number(speed);
         let current = *self.current_feed(code);
-        if current.is_some_and(|old_speed| self.number(old_speed) == text) {
+        if current.is_some_and(|old| self.number(old.mm) == text) {
             return Ok(None);
         }
         match text.parse::<f64>() {
             Ok(value) if value > 0.0 => {
-                *self.current_feed(code) = Some(value);
+                *self.current_feed(code) = Some(FWord::in_mm(value));
                 Ok(Some(format!("F{text}")))
             }
             _ => Err(Error::at(self.source, "a feed rate rounds to zero")),

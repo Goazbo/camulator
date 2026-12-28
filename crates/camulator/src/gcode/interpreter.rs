@@ -28,7 +28,7 @@ use super::arc;
 use super::block::{check_smoothieware, without_bom, Block, LineResult, G92};
 use super::turns::TurnsCommands;
 use super::{
-    after_drop_turns, after_return_a, ControllerState, FWord, Feed, Firmware, Line, LineContent,
+    after_drop_turns, after_return_a, ControllerState, Feed, Firmware, Line, LineContent,
     Modes, Motion, Move, Plane, Program, Warning, AXIS_LETTERS, SAME,
 };
 use crate::geom::{Axes, AxisSet, Error, LineId, MoveId, Result};
@@ -255,33 +255,23 @@ impl Interpreter {
     /// Everything on a line that takes effect before its motion.
     fn apply_modes(&mut self, block: &Block) {
         let state = &mut self.state;
-        // The feeds go in unset, so that only an F of this line comes out: it
-        // alone is converted, by the units that hold on this line.
+        state.inches = block.inches.unwrap_or(state.inches);
         let mut modes = Modes {
             motion: state.motion,
             plane: state.plane,
             absolute: state.absolute,
             inverse_time: state.inverse_time,
-            feed: None,
-            rapid_feed: None,
+            feed: state.feed,
+            rapid_feed: state.rapid_feed,
         };
-        modes.apply(block, self.firmware.own_rapid_feed());
-        // An F from before G93 or G94 means something else after it. `modes`
-        // could not forget it, as it went in unset.
-        if state.inverse_time != modes.inverse_time {
-            state.inverse_time = modes.inverse_time;
-            state.feed = None;
-        }
+        modes.apply(block, self.firmware.own_rapid_feed(), state.inches);
         state.motion = modes.motion;
         state.plane = modes.plane;
         state.absolute = modes.absolute;
-        state.inches = block.inches.unwrap_or(state.inches);
-        let both = |written| FWord { mm: state.mm(written), written };
-        let feed = modes.feed.map(both);
+        state.inverse_time = modes.inverse_time;
+        state.feed = modes.feed;
         // The F of G0 is not kept where it counts for its line only.
-        let rapid_feed = modes.rapid_feed.filter(|_| !self.firmware.rapid_f_per_line()).map(both);
-        state.feed = feed.or(state.feed);
-        state.rapid_feed = rapid_feed.or(state.rapid_feed);
+        state.rapid_feed = modes.rapid_feed.filter(|_| !self.firmware.rapid_f_per_line());
         state.selected_tool = block.tool.unwrap_or(state.selected_tool);
         if block.change_tool {
             state.loaded_tool = state.selected_tool;

@@ -2,7 +2,7 @@
 
 use super::line::{fitted, number, plane_code};
 use super::{NextLine, Writer};
-use crate::gcode::ControllerState;
+use crate::gcode::{ControllerState, FWord};
 use crate::geom::Result;
 
 impl Writer<'_> {
@@ -20,10 +20,10 @@ impl Writer<'_> {
         self.restore_rapid_feed(target)?;
 
         // The kept lines get the very feed they had.
-        let speed = target.feed.map(|f| f.mm).filter(|&f| self.modes.feed != Some(f));
+        let speed = target.feed.map(|f| f.mm).filter(|&f| self.modes.feed.map(|g| g.mm) != Some(f));
         let f_word = speed.map(|speed| {
             let text = number(speed, 6);
-            self.modes.feed = text.parse().ok();
+            self.modes.feed = text.parse().ok().map(FWord::in_mm);
             format!("F{text}")
         });
         // With a G0, G2 or G3 to come, F goes on a line of its own. A machine
@@ -60,9 +60,9 @@ impl Writer<'_> {
     fn restore_rapid_feed(&mut self, target: &ControllerState) -> Result<()> {
         // Known wherever a new G0 has set it.
         let rapid_feed = target.rapid_feed.map(|f| f.mm);
-        if let Some(speed) = rapid_feed.filter(|&f| self.modes.rapid_feed != Some(f)) {
+        if let Some(speed) = rapid_feed.filter(|&f| self.modes.rapid_feed.map(|g| g.mm) != Some(f)) {
             let text = number(speed, 6);
-            self.modes.rapid_feed = text.parse().ok();
+            self.modes.rapid_feed = text.parse().ok().map(FWord::in_mm);
             self.push_words(&["G0".to_string(), format!("F{text}")])?;
             self.modes.motion = Some(0);
         }
