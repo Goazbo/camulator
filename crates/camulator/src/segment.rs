@@ -10,8 +10,10 @@
 //! sweep. Such a segment keeps the exact poses at 5 evenly spaced places, and
 //! stands for the curve of degree 4 through them in each coordinate:
 //!
-//!     pose 0      1       2       3       4
-//!     t    0     1/4     1/2     3/4      1
+//! ```text
+//! pose 0      1       2       3       4
+//! t    0     1/4     1/2     3/4      1
+//! ```
 //!
 //! t says how far along the segment, as the machine moves from its start to its
 //! end; it is not minutes and not mm. The curve stays close to the real one as

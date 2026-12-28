@@ -263,6 +263,10 @@ def main():
         if not run("cargo", "test", "--offline", "-q", "-p", "camulator", "--no-fail-fast", *only):
             print("\nShort tests failed; long tests were not run.")
             return 1
+    # A drawing in a comment is taken for code unless marked as text. The builds
+    # on GitHub run these too.
+    if not run("cargo", "test", "--offline", "-q", "-p", "camulator", "--doc"):
+        return 1
     for program in args.modules or ["cli", "server"]:
         if program in ("cli", "server"):
             if not run("cargo", "test", "--offline", "-q", "-p", f"camulator-{program}"):

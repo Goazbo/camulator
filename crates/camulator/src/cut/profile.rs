@@ -8,10 +8,12 @@ use crate::tool::{half_angle, tangent_point, CutterShape};
 /// Flat up to `flat`, a sphere up to `join`, a cone up to `radius`, each part
 /// only where the shape has it.
 ///
-///        |                 |
-///         \               /     cone, from join to radius
-///           '.__       __.'       sphere, from flat to join
-///               '-----'           flat
+/// ```text
+///    |                 |
+///     \               /     cone, from join to radius
+///       '.__       __.'       sphere, from flat to join
+///           '-----'           flat
+/// ```
 ///
 /// All of it lies ON_SURFACE outside the cutter, outward and downward.
 pub(super) struct Profile {

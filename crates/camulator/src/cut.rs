@@ -17,12 +17,14 @@
 //! tool upright, what a piece sweeps in a column is everything from some height
 //! up, the floor of the column:
 //!
-//!       |     |                the cutter, which goes on upward
-//!       |     |  ---> feed
-//!        \___/
-//!     . . . . . . . . .        voxels, seen from the side
-//!     . . . . . . . . .
-//!             ^ this column: the voxels at and above the floor are cut
+//! ```text
+//!   |     |                the cutter, which goes on upward
+//!   |     |  ---> feed
+//!    \___/
+//! . . . . . . . . .        voxels, seen from the side
+//! . . . . . . . . .
+//!         ^ this column: the voxels at and above the floor are cut
+//! ```
 //!
 //! So one run of voxels is cut, and no voxel has to be tested by itself. With the
 //! tool leaning, the same at both ends of a piece, what is swept in a column is
