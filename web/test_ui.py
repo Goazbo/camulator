@@ -1957,6 +1957,118 @@ def job_files(b, work):
     looks(b, "job")
 
 
+def listed_lines(b):
+    """The lines of the gcode list that are drawn, by their number."""
+    return dict(b.js("""[...document.querySelectorAll('#gcode .row')]
+        .map((row) => [Number(row.dataset.line), row.querySelector('span').textContent])"""))
+
+
+def shows(b, lines):
+    """Waits until the list shows this program."""
+    b.wait(f"""(() => {{ const lines = {json.dumps(lines)};
+        const rows = [...document.querySelectorAll('#gcode .row')];
+        return rows.length && rows.every((row) => row.querySelector('span').textContent === lines[row.dataset.line])
+            && document.querySelector('#gcode > div').style.height === `${{18 * lines.length}}px`; }})()""", 10)
+
+
+def pressed_which(b):
+    return b.js("document.querySelector('#which [aria-pressed=true]').id")
+
+
+def new_program(b, work):
+    """With "After" the list shows the optimized program."""
+    open_page(b, work, pocket)
+    simulate(b)
+    # The server finds neither here, so the page is told.
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
+        const answer = await real(url, options);
+        if (url !== "/api/optimized") return answer;
+        const body = await answer.json();
+        body.report.new_rapid_cuts = [3];
+        body.report.out_of_bounds = [30];
+        return new Response(JSON.stringify(body)); }; })()""")
+    run(b, "#optimize", "Optimized")
+    b.wait("document.querySelector('#line8.Deleted')")
+    old = program("gen_3axis_pocket_air.nc").splitlines()
+    new = b.js("fetch('/api/optimized/gcode?override=true').then((r) => r.text())").splitlines()
+    assert old != new
+    shows(b, old)
+
+    b.click("#after")
+    shows(b, new)
+    assert not b.js("!!document.querySelector('#gcode :is(.Deleted, .MadeRapid, .Split, .marked)')")
+    assert not any(b.js("[...document.querySelectorAll('#gcode .row i')].map((e) => e.textContent)"))
+    b.js("document.querySelector('#gcode').focus()")
+    b.key("End", 35)
+    b.wait(f"document.querySelector('#line{len(new) - 1}.selected')")
+    b.key("Home", 36)
+    b.click("#line2")
+    b.wait("document.querySelector('#line2.selected')")
+    looks(b, "after")
+    b.click("#before")
+    shows(b, old)
+    assert b.js("!!document.querySelector('#line8.Deleted')")
+
+    # About the same place.
+    share = "(() => { const list = document.querySelector('#gcode'); return list.scrollTop / list.scrollHeight; })()"
+    b.js("document.querySelector('#gcode').scrollTop = 600")
+    at = b.js(share)
+    b.click("#after")
+    shows(b, new)
+    assert abs(b.js(share) - at) < 0.05, (b.js(share), at)
+
+    # A line of the new file: its link goes to After, one of the original to Before.
+    b.click("#before")
+    show_tab(b, "optimization")
+    for line in (3, 30):
+        links = f"[...document.querySelectorAll('#report .link')].find((e) => e.textContent === 'line {line + 1}')"
+        b.click("#before")
+        b.js(f"{links}.click()")
+        b.wait(f"document.querySelector('#line{line}.selected')")
+        assert pressed_which(b) == "after" and listed_lines(b)[line] == new[line]
+    show_tab(b, "load")
+    b.click("#histogram button:last-child")
+    b.wait("document.querySelector('.row.marked')")
+    assert pressed_which(b) == "before"
+    shows(b, old)
+    b.click("#after")
+    shows(b, new)
+    b.click("#histLines button")
+    shows(b, old)
+    assert pressed_which(b) == "before" and b.js("!!document.querySelector('.row.selected')")
+
+    # Another file while After is shown.
+    b.click("#after")
+    shows(b, new)
+    one = work / "one.nc"
+    one.write_text("G0 X1\n")
+    b.files("#file", one)
+    shows(b, ["G0 X1"])
+    b.wait("document.querySelector('#after').disabled && document.querySelector('#after').ariaPressed === 'false'")
+
+    # 200000 lines of a new program, which the page is given.
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    b.wait("document.querySelector('#fileInfo').textContent.includes('pocket_air')")
+    run(b, "#simulate", "Simulated")
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) =>
+        url.startsWith("/api/optimized/gcode")
+            ? new Response(Array.from({length: 200000}, (_, i) => `G1 X${i} F600`).join("\\n"))
+            : real(url, options); })()""")
+    run(b, "#optimize", "Optimized")
+    b.wait("!document.querySelector('#after').disabled")
+    took = b.js("""new Promise((done) => { const start = performance.now();
+        document.querySelector('#after').click();
+        const look = () => document.querySelector('#gcode').scrollHeight === 3600000 || performance.now() - start > 10000
+            ? done(performance.now() - start) : setTimeout(look, 5);
+        look(); })""")
+    print(f"200000 new lines shown after {took:.0f} ms")
+    assert took < 2000, took
+    b.click("#line3")
+    b.key("End", 35)
+    b.wait("document.querySelector('#line199999.selected')")
+    assert b.js("document.querySelectorAll('.row').length") < 100
+
+
 def gcode_colors(b, work):
     open_page(b, work, pocket)
     tokens(b, work)
@@ -2089,7 +2201,7 @@ def restart(b, work):
 
 STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
          library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change, cancel_and_memory,
-         bad_files, problems_at_fields, wrong_setup, job_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
+         bad_files, problems_at_fields, wrong_setup, job_files, new_program, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
 
 

@@ -34,6 +34,7 @@ export function createResults(app) {
   let warnings = [];  // of the optimization
   let after = false;
   let lastOwner = 0;  // of the mesh shown, for the optimized stock
+  let optimizedText = null; // the promise of the optimized program, once asked for
   let dragging = false;
   let simulation = 0;   // generations, so that late answers are dropped
   let optimization = 0;
@@ -239,15 +240,32 @@ export function createResults(app) {
 
   const gcode = createGcode(follow);
 
+  /// Selects a line of the program, which is then the one listed.
+  function select(line, scroll) {
+    if (after) setWhich(false);
+    gcode.select(line, scroll);
+  }
+
   function setGcode(text, opened = false) {
+    if (after && opened) setWhich(false);
     gcode.setText(text, opened);
     $("#pickInfo").textContent = "";
   }
 
   // Lists of lines, summary, histogram, report
 
-  const lineButton = (line, text = `line ${line + 1}`) =>
-    el("button", { className: "link", onclick: () => gcode.choose(line) }, text);
+  const linkButton = (text, onclick) => el("button", { className: "link", onclick }, text);
+  /// A link to a line of the program.
+  const lineButton = (line, text = `line ${line + 1}`) => linkButton(text, () => {
+    if (after) setWhich(false);
+    gcode.choose(line);
+  });
+  /// Links to lines of the optimized program.
+  const optimizedButtons = (numbers) => numbers.slice(0, LISTED).map((line) =>
+    linkButton(`line ${line + 1}`, async () => {
+      await setWhich(true);
+      gcode.choose(line);
+    }));
 
   const table = (rows) => el("table", {}, ...rows.map(([name, value]) => el("tr", {}, el("th", {}, name), el("td", {}, value))));
 
@@ -372,15 +390,14 @@ export function createResults(app) {
       $("#histLines").replaceChildren(
         el("p", {}, `${text}. ${counted(count, "line")}${count > LISTED ? `, the ${LISTED} highest listed` : ""}.`),
         ...answer.lines.slice(0, LISTED).map((l) => lineButton(l.line, `${l.line + 1}: ${fixed(l.load, 0)}`)));
+      // The lines are of the program.
+      if (after) setWhich(false);
       if (count) gcode.scrollTo(answer.lines[0].line);
       gcode.mark(answer.lines.map((l) => l.line));
     } catch (error) {
       app.message(error.message);
     }
   }
-
-  const newLines = (numbers) => `line${numbers.length > 1 ? "s" : ""} of the new file: ` +
-    numbers.slice(0, LISTED).map((l) => l + 1).join(", ");
 
   function drawReport() {
     drawSerious();
@@ -405,12 +422,13 @@ export function createResults(app) {
     for (const warning of warnings) {
       parts.push(el("p", { className: "warn" }, "Warning: ", lineButton(warning.line), ` ${warning.message}`));
     }
-    // These lines are of the new program, so they are not links.
     if (report.new_rapid_cuts.length) {
-      parts.push(el("p", { className: "bad" }, `New G0 moves cut material, at ${newLines(report.new_rapid_cuts)}`));
+      parts.push(el("p", { className: "bad" }, "New G0 moves cut material, in the new file at: ",
+        ...optimizedButtons(report.new_rapid_cuts)));
     }
     if (report.out_of_bounds.length) {
-      parts.push(el("p", { className: "bad" }, `The new file goes where the original never went: ${newLines(report.out_of_bounds)}`));
+      parts.push(el("p", { className: "bad" }, "The new file goes where the original never went, at: ",
+        ...optimizedButtons(report.out_of_bounds)));
     }
     $("#report").replaceChildren(...parts);
   }
@@ -454,16 +472,33 @@ export function createResults(app) {
     gcode.setFates(answer.fates);
   }
 
+  async function showOptimizedText() {
+    const number = optimization;
+    try {
+      // override: it is only looked at here, also when it failed verification.
+      optimizedText ??= request("GET", "/api/optimized/gcode?override=true").then((response) => response.text());
+      const text = await optimizedText;
+      if (number === optimization && after) gcode.showOptimized(text);
+    } catch (error) {
+      optimizedText = null;
+      if (error.status !== 409) app.message(error.message);
+    }
+  }
+
+  /// Shows the stock and the program before or after optimizing. Resolves when
+  /// the list has the program.
   function setWhich(value) {
     after = value;
     $("#before").ariaPressed = String(!after);
     $("#after").ariaPressed = String(after);
     highlight(0, 0);
     $("#pickInfo").textContent = after ? "The optimized stock has no slider, load colors or links." : "";
+    if (!after) gcode.showOptimized(null);
     sliderText();
     colors();
     mesh();
     paths();
+    return after ? showOptimizedText() : Promise.resolve();
   }
 
   /// Brings the display to what the server has; loads only what is new.
@@ -472,7 +507,7 @@ export function createResults(app) {
     if (!optimized && haveOptimized) {
       haveOptimized = false;
       optimization++;
-      report = null;
+      report = optimizedText = null;
       $("#before").disabled = $("#after").disabled = true;
       drawReport();
       gcode.setFates([]);
@@ -517,5 +552,5 @@ export function createResults(app) {
   }));
   $("#fit").onclick = () => view?.fit();
 
-  return { show, touches, openTab, flag, setGcode, select: gcode.select, drawReport, passed: () => report?.passed === true };
+  return { show, touches, openTab, flag, setGcode, select, drawReport, passed: () => report?.passed === true };
 }
