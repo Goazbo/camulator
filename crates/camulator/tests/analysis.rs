@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use camulator::analysis::{
-    analyze, highest_loads, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
+    highest_loads, histogram, lines_in_range, rapid_cut_lines, totals, Analysis, Bin, Class,
     SegmentResult, Settings, Tally, Totals,
 };
 use camulator::geom::{LineId, SegmentId, Vec3};
@@ -72,6 +72,19 @@ fn some_rapid(id: SegmentId) -> Segment {
 /// Along the whole stock in X, running out at both ends.
 fn along_x(id: SegmentId, tool: u32, y: f64, z: f64) -> Segment {
     feed(id, tool, [-6.0, y, z], [14.0, y, z])
+}
+
+/// The analysis of a whole grid at once.
+fn analyze(
+    grid: &VoxelGrid,
+    segments: &[Segment],
+    tools: &ToolMap,
+    settings: &Settings,
+    progress: &dyn Progress,
+) -> camulator::geom::Result<Analysis> {
+    let mut tally = Tally::new(segments.len());
+    tally.add(grid, 0..grid.dims()[0], segments, tools, settings, progress)?;
+    Ok(tally.finish(segments, grid.size()))
 }
 
 /// T1, T2, T3, T4: flat cutters 2, 8, 4 and 1 mm across. T5: 2.2 mm.

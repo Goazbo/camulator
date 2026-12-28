@@ -2,13 +2,12 @@ mod common;
 
 use std::ops::Range;
 
-use camulator::analysis::{Analysis, Class, SegmentResult};
-use camulator::geom::{LineId, Pose, SegmentId};
+use camulator::geom::{LineId, Pose};
 use camulator::segment::{Path, Segment};
 use camulator::sim::{Progress, ToolMap};
 use camulator::stock::StockShape;
 use camulator::tool::CutterShape;
-use camulator::verify::{compare, Comparison, Report, Simulated, HALO};
+use camulator::verify::{Comparison, Report, HALO};
 use camulator::voxel::{blank, create_layers, VoxelGrid, MATERIAL};
 
 use common::{every_voxel, surface_grid, surface_stock, Random, EPS};
@@ -51,7 +50,6 @@ fn rapid(line: LineId) -> Segment {
 struct Run {
     grid: VoxelGrid,
     segments: Vec<Segment>,
-    analysis: Analysis,
 }
 
 /// Each segment cuts the voxels listed with it, in program order.
@@ -63,8 +61,7 @@ fn run(grid: VoxelGrid, program: &[(Segment, &[Voxel])]) -> Run {
         }
         segments.push(Segment { id, move_id: id - 1, ..segment.clone() });
     }
-    let analysis = analysis_of(&grid, &segments);
-    Run { grid, segments, analysis }
+    Run { grid, segments }
 }
 
 /// One feed segment that cuts the voxels.
@@ -72,31 +69,22 @@ fn one_cut(grid: VoxelGrid, voxels: &[Voxel]) -> Run {
     run(grid, &[(feed(0), voxels)])
 }
 
-fn analysis_of(grid: &VoxelGrid, segments: &[Segment]) -> Analysis {
-    let owned = |id: SegmentId| {
-        every_voxel(grid).into_iter().filter(|&[x, y, z]| grid.get(x, y, z) == id).count()
-    };
-    let mut analysis = Analysis { results: vec![], rapid_cuts: vec![] };
-    for segment in segments {
-        let volume = owned(segment.id) as f64 * grid.size().powi(3);
-        let class = if volume > 0.0 { Class::Cutting } else { Class::Air };
-        let load = if segment.rapid { 0.0 } else { volume / segment.minutes };
-        analysis.results.push(SegmentResult { class, volume, load });
-        if segment.rapid && volume > 0.0 {
-            analysis.rapid_cuts.push(segment.id);
-        }
-    }
-    analysis
-}
-
-impl Run {
-    fn simulated(&self) -> Simulated<'_> {
-        Simulated { grid: &self.grid, segments: &self.segments, analysis: &self.analysis }
-    }
+/// The comparison of two runs, their whole grids at once.
+fn compare(
+    before: &Run,
+    after: &Run,
+    tools: &ToolMap,
+    progress: &dyn Progress,
+) -> camulator::geom::Result<Report> {
+    let mut comparison = Comparison::default();
+    let layers = 0..before.grid.dims()[0];
+    let (a, b) = (&before.segments, &after.segments);
+    comparison.add(&before.grid, &after.grid, layers, a, b, tools, progress)?;
+    Ok(comparison.report(a, b, vec![]))
 }
 
 fn report(before: &Run, after: &Run) -> Report {
-    compare(&before.simulated(), &after.simulated(), &ToolMap::new(), &common::recorder()).expect("a report")
+    compare(&before, &after, &ToolMap::new(), &common::recorder()).expect("a report")
 }
 
 /// The voxels in a box of indices.
@@ -158,7 +146,7 @@ fn left_in_the_middle(off: f64) -> Report {
     let before = run(cube(8), &[(segment.clone(), &block)]);
     let after = run(grid, &[(segment, &rest)]);
     let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 2.0 })]);
-    compare(&before.simulated(), &after.simulated(), &tools, &common::recorder()).unwrap()
+    compare(&before, &after, &tools, &common::recorder()).unwrap()
 }
 
 #[test]
@@ -183,7 +171,7 @@ fn first_by_a_g0(off: f64) -> Report {
     let before = run(cube(8), &[(segment.clone(), &[middle]), (g0.clone(), &[])]);
     let after = run(grid, &[(segment, &[]), (g0, &[middle])]);
     let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 2.0 })]);
-    compare(&before.simulated(), &after.simulated(), &tools, &common::recorder()).unwrap()
+    compare(&before, &after, &tools, &common::recorder()).unwrap()
 }
 
 #[test]
@@ -471,14 +459,14 @@ fn grids_that_do_not_match_are_an_error() {
         ("only the voxel size", blank(2.0, [4, 4, 4], [0.5, -1.5, -1.5]).unwrap()),
     ] {
         let (a, b) = (one_cut(cube(4), &[]), one_cut(other, &[]));
-        assert!(compare(&a.simulated(), &b.simulated(), &ToolMap::new(), &common::recorder()).is_err(), "{name}");
-        assert!(compare(&b.simulated(), &a.simulated(), &ToolMap::new(), &common::recorder()).is_err(), "{name}, swapped");
+        assert!(compare(&a, &b, &ToolMap::new(), &common::recorder()).is_err(), "{name}");
+        assert!(compare(&b, &a, &ToolMap::new(), &common::recorder()).is_err(), "{name}, swapped");
     }
 }
 
 // slabs
 
-/// compare, but slab by slab, with `layers` layers to a slab.
+/// `compare`, but slab by slab, with `layers` layers to a slab.
 fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
     let [nx, ny, nz] = before.grid.dims();
     let shape = StockShape::Box { x: nx as f64, y: ny as f64, z: nz as f64 };
@@ -499,7 +487,7 @@ fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
             .add(&a, &b, local, &before.segments, &after.segments, &ToolMap::new(), &common::recorder())
             .unwrap();
     }
-    comparison.report(&before.segments, &after.segments)
+    comparison.report(&before.segments, &after.segments, vec![])
 }
 
 #[track_caller]
@@ -550,7 +538,7 @@ fn the_looks_at_the_segments_can_be_cancelled() {
     let after = run(cube(9), &[(feed(0), &[[4, 4, 4]])]);
     let tools = ToolMap::from([(1, CutterShape::Flat { diameter: 1.0 })]);
     let compared = |progress: &dyn Progress| {
-        compare(&before.simulated(), &after.simulated(), &tools, progress).map(|_| ())
+        compare(&before, &after, &tools, progress).map(|_| ())
     };
     compared(&common::recorder()).expect("a report");
     assert!(compared(&common::Limited::new(0)).is_err());

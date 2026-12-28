@@ -32,7 +32,10 @@ pub(super) fn run(
         }
         interpreter.run_line(index as LineId, line)?;
     }
-    Ok(interpreter.program)
+    let mut program = interpreter.program;
+    let speeds = program.lines.iter().filter_map(|line| line.state_after.rapid_feed);
+    program.fastest_rapid = speeds.reduce(f64::max);
+    Ok(program)
 }
 
 struct Interpreter {
@@ -89,6 +92,7 @@ impl Interpreter {
                 warnings: Vec::new(),
                 keeps_turns: false,
                 unmoved_z: None,
+                fastest_rapid: None,
             },
         }
     }

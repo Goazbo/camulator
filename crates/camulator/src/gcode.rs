@@ -152,6 +152,8 @@ pub struct Program {
     /// The highest Z stated in G90 by a line that is no move, as the machine
     /// came from an unknown place.
     pub unmoved_z: Option<f64>,
+    /// The highest speed that the program gives G0.
+    pub(crate) fastest_rapid: Option<f64>,
 }
 
 pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
@@ -226,10 +228,11 @@ impl Move {
 }
 
 impl Program {
-    /// The highest speed that the program gives G0.
-    pub(crate) fn fastest_rapid(&self) -> Option<f64> {
-        let speeds = self.lines.iter().filter_map(|line| line.state_after.rapid_feed);
-        speeds.reduce(f64::max)
+    /// The feed of a new G0 where the line `line` is. None while the program has
+    /// given G0 no speed.
+    pub(crate) fn new_rapid(&self, line: LineId) -> Option<Feed> {
+        let known = self.lines.get(line as usize)?.state_after.rapid_feed;
+        known.and(self.fastest_rapid).map(Feed::Speed)
     }
 
     /// Tools with at least one feed move, ascending.

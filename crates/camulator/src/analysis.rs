@@ -68,21 +68,7 @@ impl Totals {
     }
 }
 
-/// Every feed segment must have a cutter in `tools`, as `sim::run` checks:
-/// panics otherwise.
-pub fn analyze(
-    grid: &VoxelGrid,
-    segments: &[Segment],
-    tools: &ToolMap,
-    settings: &Settings,
-    progress: &dyn Progress,
-) -> Result<Analysis> {
-    let mut tally = Tally::new(segments.len());
-    tally.add(grid, 0..grid.dims()[0], segments, tools, settings, progress)?;
-    Ok(tally.finish(segments, grid.size()))
-}
-
-/// What `analyze` finds, gathered from the slabs of a grid one at a time.
+/// The analysis of a simulated grid, gathered from its slabs one at a time.
 pub struct Tally {
     /// Voxels each segment was the first to cut.
     owned: Vec<AtomicU64>,
@@ -100,7 +86,9 @@ impl Tally {
     }
 
     /// Takes in the X layers `layers` of `grid`. Each layer of the whole grid
-    /// must be added exactly once, though a grid may hold more than those.
+    /// must be added exactly once, though a grid may hold more than those. Every
+    /// feed segment must have a cutter in `tools`, as `sim::run` checks: panics
+    /// otherwise.
     pub fn add(
         &mut self,
         grid: &VoxelGrid,

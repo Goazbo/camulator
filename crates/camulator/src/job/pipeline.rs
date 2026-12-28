@@ -7,7 +7,7 @@ use super::{Job, Simulation};
 use crate::analysis::Tally;
 use crate::gcode::Program;
 use crate::geom::{Error, Result};
-use crate::segment::{split_checked, Segment};
+use crate::segment::{split, Segment};
 use crate::sim::{self, Progress, ToolMap};
 use crate::stock::Stock;
 use crate::verify::{Comparison, HALO};
@@ -61,7 +61,7 @@ impl Job {
     ) -> Result<(Simulation, Comparison)> {
         let cancelled = || progress.cancelled();
         let (machine, stock) = (&self.machine, &self.stock);
-        let segments = split_checked(&program, machine, stock, self.granularity, &cancelled)?;
+        let segments = split(&program, machine, stock, self.granularity, &cancelled)?;
         let slabs = slabs(&self.stock, self.voxel, limits.slab_bytes)?;
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };

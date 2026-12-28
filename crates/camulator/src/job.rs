@@ -13,7 +13,7 @@ use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::{parse, Program};
 use crate::geom::{Axes, Error, Result};
 use crate::machine::Machine;
-use crate::optimize::{heights, plan_checked, Heights, OptimizeSettings, Plan};
+use crate::optimize::{heights, plan, Heights, OptimizeSettings, Plan};
 use crate::segment::Segment;
 use crate::sim::{Progress, ToolMap};
 use crate::stock::Stock;
@@ -130,7 +130,7 @@ impl Job {
             return Err(Error::new(MISSES_STOCK));
         }
         let tools = self.cutters();
-        let plan = plan_checked(
+        let plan = plan(
             &before.program,
             &before.segments,
             &before.analysis,
@@ -143,10 +143,9 @@ impl Job {
         let program = parse(&gcode, self.start, &self.machine.dialect)?;
         let (simulation, comparison) =
             self.run_pipeline(program, original, &tools, limits, progress)?;
-        let mut report = comparison.report(&before.segments, &simulation.segments);
         let heights = heights(&before.program, &self.machine, &self.stock);
         let retract_z = self.optimize.retract_z.unwrap_or(heights.recommended);
-        report.out_of_bounds = bounds(
+        let out_of_bounds = bounds(
             Side { program: &before.program, segments: &before.segments },
             Side { program: &simulation.program, segments: &simulation.segments },
             &self.machine,
@@ -156,7 +155,7 @@ impl Job {
             self.used_analysis().workers,
             progress,
         )?;
-        report.passed &= report.out_of_bounds.is_empty();
+        let report = comparison.report(&before.segments, &simulation.segments, out_of_bounds);
         Ok(Optimized { gcode, plan, simulation, report, heights, retract_z })
     }
 

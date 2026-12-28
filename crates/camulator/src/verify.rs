@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::analysis::Analysis;
 use crate::cut::{touches, CURVE_TOLERANCE};
 use crate::geom::{Error, LineId, Result};
 use crate::segment::Segment;
@@ -32,16 +31,10 @@ pub struct Report {
     /// mapping between the two programs. Fails.
     pub new_rapid_cuts: Vec<LineId>,
     /// Lines in the new program that go or cut where the original never did:
-    /// see `bounds`. Fails. `compare` leaves it empty.
+    /// see `bounds`. Fails.
     pub out_of_bounds: Vec<LineId>,
     pub minutes_before: f64,
     pub minutes_after: f64,
-}
-
-pub struct Simulated<'a> {
-    pub grid: &'a VoxelGrid,
-    pub segments: &'a [Segment],
-    pub analysis: &'a Analysis,
 }
 
 const MAX_CLUSTER: u64 = 12;
@@ -57,24 +50,10 @@ const MAX_LOOKS: u32 = 100;
 /// How many segments are looked at between two checks for cancelling.
 const CANCEL_EVERY: usize = 4096;
 
-/// Grids of different size or position are an error.
-pub fn compare(
-    before: &Simulated,
-    after: &Simulated,
-    tools: &ToolMap,
-    progress: &dyn Progress,
-) -> Result<Report> {
-    let mut comparison = Comparison::default();
-    let layers = 0..before.grid.dims()[0];
-    let (a, b) = (before.segments, after.segments);
-    comparison.add(before.grid, after.grid, layers, a, b, tools, progress)?;
-    Ok(comparison.report(before.segments, after.segments))
-}
-
 /// Layers a slab needs beyond each of its ends, where the whole grid has them.
 pub const HALO: usize = REACH;
 
-/// What `compare` finds, gathered from slabs of the two grids.
+/// How the stock of the output differs, gathered from slabs of the two grids.
 #[derive(Default)]
 pub struct Comparison {
     surface_voxels: u64,
@@ -87,7 +66,8 @@ pub struct Comparison {
 
 impl Comparison {
     /// Takes in the X layers `layers` of the two grids, which hold `HALO` more
-    /// on each side unless the whole grid ends there. An error when cancelled.
+    /// on each side unless the whole grid ends there. An error when cancelled,
+    /// and for grids of different size or position.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
@@ -201,20 +181,27 @@ impl Comparison {
         Ok(false)
     }
 
-    pub fn report(self, before_segments: &[Segment], after_segments: &[Segment]) -> Report {
+    /// `out_of_bounds` is what `bounds` found.
+    pub fn report(
+        self,
+        before_segments: &[Segment],
+        after_segments: &[Segment],
+        out_of_bounds: Vec<LineId>,
+    ) -> Report {
         let new_rapid_cuts: Vec<LineId> = self.rapid_lines.into_iter().collect();
         let minutes = |segments: &[Segment]| segments.iter().map(|s| s.minutes).sum();
         Report {
             passed: self.deep_differences == 0
                 && self.surface_differences * 100 <= self.surface_voxels
                 && self.largest_cluster <= MAX_CLUSTER
-                && new_rapid_cuts.is_empty(),
+                && new_rapid_cuts.is_empty()
+                && out_of_bounds.is_empty(),
             surface_differences: self.surface_differences,
             surface_voxels: self.surface_voxels,
             deep_differences: self.deep_differences,
             largest_cluster: self.largest_cluster,
             new_rapid_cuts,
-            out_of_bounds: Vec::new(),
+            out_of_bounds,
             minutes_before: minutes(before_segments),
             minutes_after: minutes(after_segments),
         }

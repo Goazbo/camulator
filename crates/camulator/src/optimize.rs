@@ -193,18 +193,6 @@ pub fn plan(
         return Err(error);
     }
     check_retract(program, machine, stock, settings.retract_z)?;
-    plan_checked(program, segments, analysis, machine, stock, settings)
-}
-
-/// `plan` for a job that Job::check has passed.
-pub(crate) fn plan_checked(
-    program: &Program,
-    segments: &[Segment],
-    analysis: &Analysis,
-    machine: &Machine,
-    stock: &Stock,
-    settings: &OptimizeSettings,
-) -> Result<Plan> {
     let heights = heights(program, machine, stock);
     let retract_z = settings.retract_z.unwrap_or(heights.recommended);
     if analysis.results.len() != segments.len() {
@@ -220,7 +208,6 @@ pub(crate) fn plan_checked(
         clear_z: retract_z,
         turns: program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]),
         skipped: turns::Turns::new(program, machine),
-        fastest_rapid: program.fastest_rapid(),
     };
     let stopped_at = planner.stop_at_a_guessed_cut(analysis)?;
     let mut edits = Vec::new();
@@ -328,8 +315,6 @@ struct Planner<'a> {
     /// Whether the program ever turns A, or states it.
     turns: bool,
     skipped: turns::Turns,
-    /// See Program::fastest_rapid.
-    fastest_rapid: Option<f64>,
 }
 
 impl Planner<'_> {
@@ -347,13 +332,6 @@ impl Planner<'_> {
             }
         }
         Ok(None)
-    }
-
-    /// The speed a new G0 gets where the line `line` of the program is. None
-    /// while the program has given G0 none.
-    fn new_rapid(&self, line: LineId) -> Option<Feed> {
-        let known = self.program.lines.get(line as usize)?.state_after.rapid_feed;
-        known.and(self.fastest_rapid).map(Feed::Speed)
     }
 
     /// The minutes of a new G0.
@@ -456,7 +434,7 @@ impl Planner<'_> {
                 continue;
             }
             let minutes: f64 = part.iter().map(|s| s.minutes).sum();
-            let rapid = self.rapid_minutes(&start, &end, self.new_rapid(m.line));
+            let rapid = self.rapid_minutes(&start, &end, self.program.new_rapid(m.line));
             if rapid + SAME < minutes {
                 saved += minutes - rapid;
                 edits.push(Edit {
@@ -493,7 +471,7 @@ impl Planner<'_> {
         let turns = self.skipped.allowed(self.program, at.0, turns);
 
         let [up, over, down, end] = relink_path(start, end, turns, clear_z, plunge_from_z);
-        let speed = self.new_rapid(first.line);
+        let speed = self.program.new_rapid(first.line);
         let g0 = |from: &Axes, to: &Axes| self.rapid_minutes(from, to, speed);
         let plunge = plunge_from_z - end[2];
         let after = g0(&start, &up)

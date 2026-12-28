@@ -129,8 +129,6 @@ struct Writer<'a> {
     drift: Axes,
     /// The last new move, with the turns taken off.
     last: MotionLine,
-    /// See Program::fastest_rapid.
-    fastest_rapid: Option<f64>,
 }
 
 /// The whole turns of A by which the output is behind the input, after relinks
@@ -166,7 +164,6 @@ impl<'a> Writer<'a> {
             ended: false,
             drift: [0.0; 4],
             last: MotionLine::rapid([0.0; 4], [0.0; 4], NONE, None),
-            fastest_rapid: program.fastest_rapid(),
         }
     }
 
@@ -336,7 +333,7 @@ impl<'a> Writer<'a> {
         match edit.replacement {
             Replacement::Rapid => {
                 let stated = self.stated_of(first);
-                let speed = self.new_rapid(first.line);
+                let speed = self.program.new_rapid(first.line);
                 if self.motion_line(MotionLine::rapid(start, end, stated, speed))? {
                     self.stated_written = Some(first.id);
                 }
@@ -357,7 +354,7 @@ impl<'a> Writer<'a> {
                     relink_path(start, end, turns, clear_z, plunge_from_z);
                 let only_z = [false, false, stated[2], false];
                 let but_z = [stated[0], stated[1], false, stated[3]];
-                let speed = self.new_rapid(first.line);
+                let speed = self.program.new_rapid(first.line);
                 self.motion_line(MotionLine::rapid(start, up, only_z, speed))?;
                 self.motion_line(MotionLine::rapid(up, over, but_z, speed))?;
                 self.motion_line(MotionLine::rapid(over, down, NONE, speed))?;
@@ -374,12 +371,6 @@ impl<'a> Writer<'a> {
             }
         }
         Ok(())
-    }
-
-    /// The speed of a new G0 that replaces the line, as the planner timed it.
-    fn new_rapid(&self, line: LineId) -> Option<Feed> {
-        let known = self.program.lines[line as usize].state_after.rapid_feed;
-        known.and(self.fastest_rapid).map(Feed::Speed)
     }
 
     /// The axes the move's line states, unless a new line has had them already.
