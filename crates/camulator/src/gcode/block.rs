@@ -335,8 +335,8 @@ impl Block {
             b'M' => return self.add_m(value),
             b'N' => {}
             b'B' | b'C' => {
-                let letter = char::from(letter);
-                return Err(format!("{letter} words are not supported: the only rotary axis is A"));
+                let name = char::from(letter);
+                return Err(format!("{name} words are not supported: the only rotary axis is A"));
             }
             b'U' | b'V' | b'W' | b'E' => {
                 return Err(format!("{} words are not supported", char::from(letter)));

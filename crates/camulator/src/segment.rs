@@ -286,9 +286,9 @@ impl Splitter<'_> {
     ) -> Result<()> {
         let n = f64::from(count);
         let known = comes_from_known_place(mv);
-        for (k, (path, length, minutes)) in (0..count).zip(sections) {
+        for (k, (way, length, minutes)) in (0..count).zip(sections) {
             let path = if known {
-                path
+                way
             } else if k + 1 == count && (0..3).all(|i| mv.certain[i] || mv.stated[i]) {
                 // Wherever it came from, it gets here.
                 let end = self.pose(&mv.end);

@@ -87,13 +87,13 @@ impl<'a> Stop<'a> {
 /// Run `work` on this many threads, one of them the calling one. A panic in
 /// any of them stops the others and is passed on with its own message.
 pub(crate) fn in_parallel(threads: usize, stop: &Stop, work: impl Fn() + Sync) {
-    let work = || {
+    let guarded = || {
         let _guard = StopOnPanic(&stop.stop);
         work();
     };
     std::thread::scope(|scope| {
-        let others: Vec<_> = (1..threads).map(|_| scope.spawn(&work)).collect();
-        work();
+        let others: Vec<_> = (1..threads).map(|_| scope.spawn(&guarded)).collect();
+        guarded();
         for other in others {
             if let Err(panic) = other.join() {
                 std::panic::resume_unwind(panic);
@@ -120,9 +120,9 @@ pub(crate) fn for_each(
     stop: &Stop,
     work: impl Fn(usize) + Sync,
 ) -> Result<()> {
-    let workers = workers.max(1);
+    let threads = workers.max(1);
     // Small, as the cost of an item varies a lot.
-    let batch = (total / workers.saturating_mul(8)).clamp(1, MAX_BATCH);
+    let batch = (total / threads.saturating_mul(8)).clamp(1, MAX_BATCH);
     // First index nobody has taken.
     let next = AtomicUsize::new(0);
     let reports = Reports {
@@ -132,7 +132,7 @@ pub(crate) fn for_each(
         reported: Mutex::new(None),
     };
     stop.check()?;
-    in_parallel(workers.min(total.div_ceil(batch)), stop, || loop {
+    in_parallel(threads.min(total.div_ceil(batch)), stop, || loop {
         let start = next.fetch_add(batch, Ordering::Relaxed);
         if start >= total {
             return;

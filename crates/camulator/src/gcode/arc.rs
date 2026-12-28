@@ -79,8 +79,8 @@ fn center_from_radius(
         return Err("R is too short to reach the end point".into());
     }
     // Distance of the center from the chord, left of travel when positive.
-    let rise = (radius * radius - half * half).max(0.0).sqrt();
-    let rise = if ccw == (radius > 0.0) { rise } else { -rise };
+    let height = (radius * radius - half * half).max(0.0).sqrt();
+    let rise = if ccw == (radius > 0.0) { height } else { -height };
     Ok([
         from[0] + du / 2.0 - rise * dv / chord,
         from[1] + dv / 2.0 + rise * du / chord,

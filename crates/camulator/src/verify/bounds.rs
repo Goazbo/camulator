@@ -134,21 +134,20 @@ impl Block<'_> {
         };
         let smallest = used().map(|c| 2.0 * c.max_radius()).fold(f64::INFINITY, f64::min);
         let mut voxel = COARSEST_WANTED.min(smallest / 4.0);
-        let dims = loop {
+        let (shape, dims) = loop {
             let Some(shape) = self.shape(largest.max_radius(), voxel) else {
                 return Ok(());
             };
             // Whole voxels, whose centers stay half a voxel below the top.
-            let dims = [0, 1, 2].map(|i| {
+            let sides = [0, 1, 2].map(|i| {
                 (((shape.high[i] - shape.low[i]) / voxel).floor() as u64).max(1)
             });
-            let bytes = dims.iter().fold(BYTES_PER_VOXEL, |n, &d| n.saturating_mul(d));
+            let bytes = sides.iter().fold(BYTES_PER_VOXEL, |n, &d| n.saturating_mul(d));
             if bytes <= MOST_BYTES {
-                break (shape, dims.map(|d| d as usize));
+                break (shape, sides.map(|d| d as usize));
             }
             voxel *= (bytes as f64 / MOST_BYTES as f64).cbrt().max(1.01);
         };
-        let (shape, dims) = dims;
         let origin = shape.low.map(|low| low + voxel / 2.0);
         let quiet = Quiet(progress);
         let cut = |side: Side| {
@@ -230,9 +229,9 @@ fn compare(
                 let outside = shape.radius.is_some_and(|([cy, cz], r)| {
                     (at(1, y) - cy).hypot(at(2, z) - cz) > r
                 });
-                let original = near(x, nx).any(|x| {
+                let original = near(x, nx).any(|i| {
                     near(y, ny)
-                        .any(|y| near(z, nz).any(|z| before.get(x, y, z) != MATERIAL))
+                        .any(|j| near(z, nz).any(|k| before.get(i, j, k) != MATERIAL))
                 });
                 if !outside && !original {
                     // Segment ids start at 1.

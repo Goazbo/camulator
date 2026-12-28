@@ -34,8 +34,7 @@ impl Default for Limits {
 /// is unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
     let limits = Limits::default();
-    let dims = dims(stock, voxel);
-    let (Ok(dims), Ok(slabs)) = (dims, slabs(stock, voxel, limits.slab_bytes)) else {
+    let (Ok(dims), Ok(slabs)) = (dims(stock, voxel), slabs(stock, voxel, limits.slab_bytes)) else {
         return u64::MAX;
     };
     let [nx, ny, nz] = dims;
@@ -73,15 +72,15 @@ impl Job {
             started += 1;
             Stage { progress, before: started - 1, stages }
         };
-        let simulate = |loaded: Range<usize>, segments: &[Segment], progress: Stage| {
+        let simulate = |loaded: Range<usize>, of_program: &[Segment], report: Stage| {
             let grid = create_layers(&self.stock, self.voxel, loaded)?;
-            sim::run(&grid, segments, tools, settings.workers, &progress)?;
+            sim::run(&grid, of_program, tools, settings.workers, &report)?;
             Ok::<_, Error>(grid)
         };
 
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
-        let mut view = None;
+        let mut kept = None;
         for slab in slabs {
             let loaded = slab.start.saturating_sub(halo)..layers.min(slab.end + halo);
             let counted = slab.start - loaded.start..slab.end - loaded.start;
@@ -91,18 +90,18 @@ impl Job {
             };
             let grid = simulate(loaded.clone(), &segments, stage())?;
             tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
-            if let Some((original, beside)) = beside {
-                comparison.add(&beside, &grid, counted, original, &segments, tools, progress)?;
+            if let Some((original, grid_before)) = beside {
+                comparison.add(&grid_before, &grid, counted, original, &segments, tools, progress)?;
             }
             // The first slab starts where the whole grid does.
-            let view = match &mut view {
+            let view = match &mut kept {
                 Some(view) => view,
-                None => view.insert(View::new(&grid, layers, limits.view_voxels)?),
+                None => kept.insert(View::new(&grid, layers, limits.view_voxels)?),
             };
             view.copy(&grid, loaded.start, slab);
         }
         // There is at least one slab.
-        let view = view.ok_or_else(|| Error::new("the stock has no voxels"))?;
+        let view = kept.ok_or_else(|| Error::new("the stock has no voxels"))?;
         let analysis = tally.finish(&segments, view.voxel);
         Ok((Simulation { program, segments, grid: view.grid, analysis }, comparison))
     }

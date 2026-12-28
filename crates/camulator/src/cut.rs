@@ -231,7 +231,7 @@ impl<'a> Sweep<'a> {
                     .map(|piece| self.run(piece, px, py))
                     .filter(|run| !run.is_empty())
                     .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end));
-                if run.map_or(false, |run| visit(x, y, run)) {
+                if run.map_or(false, |swept| visit(x, y, swept)) {
                     return true;
                 }
             }
@@ -245,7 +245,7 @@ impl<'a> Sweep<'a> {
         if self.margin == 0.0 && upright(piece) {
             // Seen from height zero, the floor is a height in the grid.
             let floor = self.floor(motion(piece, [px, py, 0.0]));
-            return floor.map_or(0..0, |floor| self.span(2, [floor, f64::INFINITY]));
+            return floor.map_or(0..0, |height| self.span(2, [height, f64::INFINITY]));
         }
         // How near the axis comes in X, and so how wide the cutter is here.
         let [a, b] = piece.map(|pose| pose.tip[0] - px);
@@ -263,8 +263,8 @@ impl<'a> Sweep<'a> {
         });
         let mut z = [f64::NEG_INFINITY, f64::INFINITY];
         for i in 0..3 {
-            let [a, b] = [at_least_zero(ends[0][i]), at_least_zero(ends[1][i])];
-            z = [z[0].max(a[0].min(b[0])), z[1].min(a[1].max(b[1]))];
+            let [first, second] = [at_least_zero(ends[0][i]), at_least_zero(ends[1][i])];
+            z = [z[0].max(first[0].min(second[0])), z[1].min(first[1].max(second[1]))];
         }
         self.span(2, [z[0] - TINY, z[1] + TINY])
     }

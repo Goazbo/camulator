@@ -88,7 +88,7 @@ pub fn heights(program: &Program, machine: &Machine, stock: &Stock) -> Heights {
         }
     });
     let highest = moves.chain(program.unmoved_z).reduce(f64::max);
-    let recommended = highest.map_or(lowest, |highest| highest.max(lowest));
+    let recommended = highest.map_or(lowest, |original| original.max(lowest));
     Heights { lowest, recommended, highest }
 }
 
@@ -152,13 +152,13 @@ pub(crate) fn relink_path(
     clear_z: f64,
     plunge_from_z: f64,
 ) -> [Axes; 4] {
-    let end = [end[0], end[1], end[2], end[3] - 360.0 * f64::from(turns)];
+    let turned = [end[0], end[1], end[2], end[3] - 360.0 * f64::from(turns)];
     let at_height = |[x, y, _, a]: Axes, z: f64| [x, y, z, a];
     [
         at_height(start, clear_z),
-        at_height(end, clear_z),
-        at_height(end, plunge_from_z),
-        end,
+        at_height(turned, clear_z),
+        at_height(turned, plunge_from_z),
+        turned,
     ]
 }
 
@@ -368,13 +368,13 @@ impl Planner<'_> {
         if !self.segments.get(end).is_some_and(|next| !next.rapid) {
             return end;
         }
-        let mut end = end;
+        let mut kept = end;
         let mut length = 0.0;
-        while end > from && length + SAME < self.settings.lead_in && !self.segments[end - 1].rapid {
-            end -= 1;
-            length += tip_travel(&self.segments[end]);
+        while kept > from && length + SAME < self.settings.lead_in && !self.segments[kept - 1].rapid {
+            kept -= 1;
+            length += tip_travel(&self.segments[kept]);
         }
-        end
+        kept
     }
 
     /// The edits for the run of segments `from..end`: G0 in place or one
@@ -466,18 +466,18 @@ impl Planner<'_> {
         let plunge_feed = self.settings.plunge_feed;
 
         // Where A changes by whole turns, is_certain has asked for A.
-        let turns = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
+        let wanted = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
         let at = (last.line as usize, last.move_id as usize);
-        let turns = self.skipped.allowed(self.program, at.0, turns);
+        let turns = self.skipped.allowed(self.program, at.0, wanted);
 
-        let [up, over, down, end] = relink_path(start, end, turns, clear_z, plunge_from_z);
+        let [up, over, down, turned] = relink_path(start, end, turns, clear_z, plunge_from_z);
         let speed = self.program.new_rapid(first.line);
         let g0 = |from: &Axes, to: &Axes| self.rapid_minutes(from, to, speed);
-        let plunge = plunge_from_z - end[2];
+        let plunge = plunge_from_z - turned[2];
         let after = g0(&start, &up)
             + g0(&up, &over)
             + g0(&over, &down)
-            + self.machine.duration(&down, &end, plunge, Some(Feed::Speed(plunge_feed)));
+            + self.machine.duration(&down, &turned, plunge, Some(Feed::Speed(plunge_feed)));
         let edit = Edit {
             from: Cursor { move_id: first.move_id, t: first.t0 },
             to: Cursor { move_id: last.move_id, t: last.t1 },
@@ -576,7 +576,7 @@ fn editable(program: &Program, line: LineId) -> bool {
     program
         .lines
         .get(line as usize)
-        .is_some_and(|line| !line.content.is_blocking())
+        .is_some_and(|found| !found.content.is_blocking())
 }
 
 /// Does the tool tip go below the stock, where there may be a spoilboard? Not

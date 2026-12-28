@@ -116,8 +116,8 @@ impl Comparison {
                             self.surface_differences += 1;
                         } else {
                             // By the program that left it.
-                            let other = if material { before_segments } else { after_segments };
-                            if !self.reaches(a, [x, y, z], other, tools, progress)? {
+                            let left_by = if material { before_segments } else { after_segments };
+                            if !self.reaches(a, [x, y, z], left_by, tools, progress)? {
                                 self.deep_differences += 1;
                             }
                         }
@@ -280,7 +280,7 @@ fn largest_cluster(a: &VoxelGrid, b: &VoxelGrid, layers: Range<usize>) -> u64 {
         for (i, _) in slices[center % WIDTH].iter().enumerate().filter(|(_, &d)| d != 0) {
             let (y, z) = (i / nz, i % nz);
             let count = (y.saturating_sub(REACH)..ny.min(y + REACH + 1))
-                .flat_map(|y| &sums[y * nz..][z.saturating_sub(REACH)..nz.min(z + REACH + 1)])
+                .flat_map(|row| &sums[row * nz..][z.saturating_sub(REACH)..nz.min(z + REACH + 1)])
                 .map(|&n| u64::from(n))
                 .sum();
             largest = largest.max(count);

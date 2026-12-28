@@ -94,8 +94,8 @@ impl MotionLine {
                 offsets.push(format!("{}{text}", char::from(OFFSET_LETTERS[k])));
             }
             // Ends closer than the controller resolves would read as one.
-            let [u, v] = plane.map(|k| self.to[k] - self.from[k]);
-            if u.hypot(v) < 10.0_f64.powi(-i32::from(machine.decimals)) {
+            let [chord_u, chord_v] = plane.map(|k| self.to[k] - self.from[k]);
+            if chord_u.hypot(chord_v) < 10.0_f64.powi(-i32::from(machine.decimals)) {
                 if sweep.abs() < 180.0 {
                     // It would be read as a full circle.
                     code = 1;
@@ -128,7 +128,7 @@ impl MotionLine {
 /// The words joined into a line within the limit, without spaces if needed.
 pub(super) fn fitted(words: &[String], machine: &Machine) -> Option<String> {
     let limit = machine.dialect.max_line_length;
-    let fits = |line: &String| limit.map_or(true, |limit| line.len() <= limit);
+    let fits = |line: &String| limit.map_or(true, |most| line.len() <= most);
     Some(words.join(" "))
         .filter(fits)
         .or_else(|| Some(words.concat()).filter(fits))
@@ -158,13 +158,13 @@ fn code_position(text: &str) -> usize {
 pub(super) fn with_code(text: &str, code: u8, machine: &Machine) -> Option<String> {
     let (before, after) = text.split_at(code_position(text));
     let length = text.trim_end_matches(['\r', '\n']).len();
-    let code = format!("G{code}");
+    let word = format!("G{code}");
     let limit = machine.dialect.max_line_length;
-    let fits = |added: usize| limit.map_or(true, |limit| length + added <= limit);
-    if fits(code.len() + 1) {
-        Some(format!("{before}{code} {after}"))
-    } else if fits(code.len()) {
-        Some(format!("{before}{code}{after}"))
+    let fits = |added: usize| limit.map_or(true, |most| length + added <= most);
+    if fits(word.len() + 1) {
+        Some(format!("{before}{word} {after}"))
+    } else if fits(word.len()) {
+        Some(format!("{before}{word}{after}"))
     } else {
         None
     }

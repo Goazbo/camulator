@@ -261,8 +261,7 @@ impl Program {
             if !line.text.bytes().any(|b| b.eq_ignore_ascii_case(&b'a')) {
                 return false;
             }
-            let words = Words::read(without_bom(&line.text));
-            words.is_ok_and(|(words, _)| words.has(b'A'))
+            Words::read(without_bom(&line.text)).is_ok_and(|(words, _)| words.has(b'A'))
         };
         self.lines.iter().find(has_a).map(|line| line.id)
     }

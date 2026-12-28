@@ -83,7 +83,7 @@ fn steps(planner: &Planner, analysis: &Analysis, max_load: &BTreeMap<u32, f64>) 
             ahead.pop_front();
         }
         let limit = max_load.get(&segment.tool);
-        let own = limit.map_or(0, |&limit| steps_for(analysis.results[i].load, limit));
+        let own = limit.map_or(0, |&most| steps_for(analysis.results[i].load, most));
         steps[i] = ahead.front().map_or(own, |&(_, most)| most.max(own));
         walked += segment.length;
         while ahead.back().is_some_and(|&(_, other)| other <= own) {
@@ -96,13 +96,13 @@ fn steps(planner: &Planner, analysis: &Analysis, max_load: &BTreeMap<u32, f64>) 
 
 /// Per segment: it is part of one of these edits, which are in program order.
 fn covered(segments: &[Segment], edits: &[Edit]) -> Vec<bool> {
-    let mut edits = edits.iter().peekable();
+    let mut ahead = edits.iter().peekable();
     segments
         .iter()
         .map(|s| {
             let start = (s.move_id, s.t0);
-            while edits.next_if(|e| (e.to.move_id, e.to.t) <= start).is_some() {}
-            edits.peek().is_some_and(|e| (e.from.move_id, e.from.t) <= start)
+            while ahead.next_if(|e| (e.to.move_id, e.to.t) <= start).is_some() {}
+            ahead.peek().is_some_and(|e| (e.from.move_id, e.from.t) <= start)
         })
         .collect()
 }

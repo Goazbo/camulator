@@ -46,20 +46,20 @@ pub(crate) fn histogram(s: &Simulation) -> Value {
 }
 
 /// One array for each property, all as long as there are segments.
-pub(crate) fn segments(s: &Simulation) -> Value {
-    let results = &s.analysis.results;
+pub(crate) fn segments(simulation: &Simulation) -> Value {
+    let results = &simulation.analysis.results;
     let class = |class| match class {
         Class::Cutting => "Cutting",
         Class::Contact => "Contact",
         Class::Air => "Air",
     };
     json!({
-        "line": s.segments.iter().map(|s| s.line).collect::<Vec<_>>(),
+        "line": simulation.segments.iter().map(|s| s.line).collect::<Vec<_>>(),
         "load": results.iter().map(|r| r.load).collect::<Vec<_>>(),
         "class": results.iter().map(|r| class(r.class)).collect::<Vec<_>>(),
-        "rapid": s.segments.iter().map(|s| s.rapid).collect::<Vec<_>>(),
-        "tool": s.segments.iter().map(|s| s.tool).collect::<Vec<_>>(),
-        "minutes": s.segments.iter().map(|s| s.minutes).collect::<Vec<_>>(),
+        "rapid": simulation.segments.iter().map(|s| s.rapid).collect::<Vec<_>>(),
+        "tool": simulation.segments.iter().map(|s| s.tool).collect::<Vec<_>>(),
+        "minutes": simulation.segments.iter().map(|s| s.minutes).collect::<Vec<_>>(),
     })
 }
 
@@ -87,9 +87,9 @@ pub(crate) fn mesh(mesh: &Mesh) -> Vec<u8> {
 }
 
 /// The moves that cut, in the binary format of interfaces.txt.
-pub(crate) fn paths(s: &Simulation) -> Vec<u8> {
+pub(crate) fn paths(simulation: &Simulation) -> Vec<u8> {
     let cutting = || {
-        let all = s.segments.iter().zip(&s.analysis.results);
+        let all = simulation.segments.iter().zip(&simulation.analysis.results);
         all.filter(|(s, r)| r.class == Class::Cutting && s.path != Path::Unknown).map(|(s, _)| s)
     };
     let count = cutting().count();

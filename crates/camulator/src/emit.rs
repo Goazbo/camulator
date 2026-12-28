@@ -236,7 +236,7 @@ impl<'a> Writer<'a> {
             return Ok(Cow::Borrowed(text));
         };
         let turned = with_turns(text, span, self.turns.program);
-        let length = |text: &str| text.trim_end_matches(['\r', '\n']).len();
+        let length = |written: &str| written.trim_end_matches(['\r', '\n']).len();
         let limit = self.machine.dialect.max_line_length.unwrap_or(usize::MAX);
         if length(&turned) > limit && length(&turned) > length(text) {
             return self.too_long(line.id);
@@ -251,10 +251,10 @@ impl<'a> Writer<'a> {
     /// apart after it.
     fn return_a(&mut self, line: &Line) -> Result<()> {
         let skipped = std::mem::take(&mut self.turns);
-        let Some(before) = (line.id as usize).checked_sub(1) else {
+        let Some(previous) = (line.id as usize).checked_sub(1) else {
             return Ok(());
         };
-        let before = &self.program.lines[before].state_after;
+        let before = &self.program.lines[previous].state_after;
         // Where A is unknown it has been homed, see Program::keeps_turns.
         let Some(seen) = before.position[3].map(|a| a - before.shift[3]) else {
             return Ok(());
@@ -279,7 +279,7 @@ impl<'a> Writer<'a> {
         // homed and not apart, see Program::keeps_turns.
         let before = self.program.lines[..line as usize].iter().rev();
         let seen = before
-            .map(|line| &line.state_after)
+            .map(|earlier| &earlier.state_after)
             .find_map(|state| state.position[3].map(|a| a - state.shift[3]));
         let Some(seen) = seen else {
             return;
@@ -350,7 +350,7 @@ impl<'a> Writer<'a> {
                 let replaced = &self.program.moves[first.id as usize..=last.id as usize];
                 let stated: [bool; 4] =
                     std::array::from_fn(|k| replaced.iter().any(|m| m.stated[k]));
-                let [up, over, down, end] =
+                let [up, over, down, turned] =
                     relink_path(start, end, turns, clear_z, plunge_from_z);
                 let only_z = [false, false, stated[2], false];
                 let but_z = [stated[0], stated[1], false, stated[3]];
@@ -361,7 +361,7 @@ impl<'a> Writer<'a> {
                 self.motion_line(MotionLine {
                     motion: Motion::Linear,
                     from: down,
-                    to: end,
+                    to: turned,
                     stated: NONE,
                     feed: Some(Feed::Speed(plunge_feed)),
                 })?;
@@ -501,9 +501,9 @@ impl<'a> Writer<'a> {
                 format!("{}{value}", char::from(AXIS_LETTERS[k]))
             })
             .collect();
-        let with_code = |words: &[String]| {
+        let with_code = |axes: &[String]| {
             let mut line = vec![format!("G{code}")];
-            line.extend_from_slice(words);
+            line.extend_from_slice(axes);
             line
         };
         // In G93 the time of so short a way is all but nothing.
@@ -524,9 +524,9 @@ impl<'a> Writer<'a> {
         // Also after a kept line that went back to G91.
         for line in lines {
             self.begin_wrap()?;
-            let feed = self.feed_word(feed, own_f.clone(), code)?;
+            let word = self.feed_word(feed, own_f.clone(), code)?;
             self.modes.motion = Some(code);
-            self.push_with_feed(line, feed)?;
+            self.push_with_feed(line, word)?;
         }
         self.drift = [0.0; 4];
         Ok(())
@@ -578,7 +578,7 @@ impl<'a> Writer<'a> {
         };
         let text = self.number(speed);
         let current = *self.current_feed(code);
-        if current.is_some_and(|current| self.number(current) == text) {
+        if current.is_some_and(|had| self.number(had) == text) {
             return Ok(None);
         }
         match text.parse::<f64>() {
@@ -644,11 +644,11 @@ impl<'a> Writer<'a> {
             let own = self.modes.inverse_time
                 || self.modes.motion == Some(0) && self.machine.dialect.firmware.rapid_f_per_line();
             if !own && fitted(&words, self.machine).is_none() {
-                let mut feed = words.split_off(words.len() - 1);
+                let mut alone = words.split_off(words.len() - 1);
                 if self.modes.motion == Some(0) && self.machine.dialect.firmware.own_rapid_feed() {
-                    feed.insert(0, "G0".to_string());
+                    alone.insert(0, "G0".to_string());
                 }
-                self.push_words(&feed)?;
+                self.push_words(&alone)?;
             }
         }
         self.push_words(&words)
@@ -712,8 +712,8 @@ impl<'a> Writer<'a> {
         // With more words behind it, a line that begins with F is refused.
         let own = self.machine.dialect.firmware.own_rapid_feed();
         if own && words.len() > 1 && words[0].starts_with('F') {
-            let feed = words.remove(0);
-            self.push_words(&[feed])?;
+            let first = words.remove(0);
+            self.push_words(&[first])?;
             self.modes.motion = None;
         }
         if words.is_empty() {

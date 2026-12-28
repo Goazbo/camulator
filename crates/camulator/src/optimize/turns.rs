@@ -39,7 +39,7 @@ impl Turns {
             } else {
                 (a.loses || a.homes || a.renames || a.ends).then_some(Next::Stays)
             };
-            following = kind.map(|kind| (i, kind)).or(following);
+            following = kind.map(|found| (i, found)).or(following);
             next[i] = following;
         }
         let endless = machine.rotary.as_ref().is_some_and(|a| a.endless);
@@ -89,14 +89,14 @@ impl Turns {
             .and_then(|l| l.state_after.position[3].map(|a| a - l.state_after.shift[3]));
         // The return_a and drop_turns lines must leave the same of both.
         let same = |left: fn(f64) -> f64| {
-            seen.is_some_and(|seen| (left(seen) - left(seen - less)).abs() < 1.0)
+            seen.is_some_and(|a| (left(a) - left(a - less)).abs() < 1.0)
         };
         match kind {
             Next::Stays => false,
             // It goes by A on the machine, which has an offset that is not known
             // here. A turn that stays keeps the sign, and so the way, the same.
             Next::Return => {
-                same(after_return_a) && seen.is_some_and(|seen| (seen - less).abs() >= 360.0)
+                same(after_return_a) && seen.is_some_and(|a| (a - less).abs() >= 360.0)
             }
             Next::Drop => same(after_drop_turns),
         }

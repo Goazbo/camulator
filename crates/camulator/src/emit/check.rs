@@ -19,7 +19,7 @@ pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> R
         if !is_before(from, to) {
             return Err(Error::at(line, "an edit does not end after it starts"));
         }
-        if done.is_some_and(|done| is_before(from, done)) {
+        if done.is_some_and(|previous_end| is_before(from, previous_end)) {
             return Err(Error::at(line, "edits overlap or are out of order"));
         }
         done = Some(to);

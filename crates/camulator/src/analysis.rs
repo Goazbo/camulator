@@ -120,8 +120,8 @@ impl Tally {
         let voxel_volume = voxel_size.powi(3);
         let mut results = Vec::with_capacity(segments.len());
         let mut rapid_cuts = Vec::new();
-        for ((segment, voxels), contact) in segments.iter().zip(self.owned).zip(self.contact) {
-            let voxels = voxels.into_inner();
+        for ((segment, owned), contact) in segments.iter().zip(self.owned).zip(self.contact) {
+            let voxels = owned.into_inner();
             let volume = voxels as f64 * voxel_volume;
             let timed = !segment.rapid && segment.minutes > 0.0;
             let load = if timed { volume / segment.minutes } else { 0.0 };

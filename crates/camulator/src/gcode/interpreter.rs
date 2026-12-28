@@ -141,8 +141,8 @@ impl Interpreter {
         if self.firmware.halts_at_g20_and_f0() {
             check_community(&block)?;
         }
-        if let Some(code) = block.unknown_m {
-            self.warn(id, format!("unknown code M{code} is kept as it is"));
+        if let Some(number) = block.unknown_m {
+            self.warn(id, format!("unknown code M{number} is kept as it is"));
         }
         if block.unclosed_comment {
             self.warn(id, "unclosed comment".into());
@@ -187,8 +187,8 @@ impl Interpreter {
 
         let other = block.other || block.home || (block.has_center() && !(moves && arc_mode));
         Ok(match move_id {
-            Some(id) => LineContent::Move {
-                id,
+            Some(moved) => LineContent::Move {
+                id: moved,
                 has_other_commands: other,
             },
             // `moves` without an id is a G0 from an unknown position.
@@ -444,7 +444,7 @@ impl Interpreter {
             _ => (state.feed, state.written_feed),
         };
         match if only_rotary { written } else { feed } {
-            Some(feed) if feed > 0.0 => Ok(feed),
+            Some(used) if used > 0.0 => Ok(used),
             _ if motion == Motion::Rapid => Err("G0 at F0".into()),
             _ => Err("feed move without a feed rate".into()),
         }
@@ -481,9 +481,9 @@ fn mentioned_axes(
     return_a: Option<&DropTurns>,
 ) -> [bool; 4] {
     let mut mentioned = [false; 4];
-    for line in text.split_inclusive('\n') {
+    for raw in text.split_inclusive('\n') {
         // A line that cannot be read is reported by the main pass.
-        let line = without_bom(line);
+        let line = without_bom(raw);
         if drop_turns.is_some_and(|d| d.matches(line).is_some()) {
             continue;
         }

@@ -122,10 +122,9 @@ impl Machine {
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
-        let feed = feed.or(self.dialect.firmware.seek_rate().map(Feed::Rapid));
         let fastest = self.limit_minutes(from, to);
-        match feed {
-            Some(feed) => fastest.max(self.feed_minutes(from, to, path_mm, feed)),
+        match feed.or(self.dialect.firmware.seek_rate().map(Feed::Rapid)) {
+            Some(word) => fastest.max(self.feed_minutes(from, to, path_mm, word)),
             None => fastest,
         }
     }

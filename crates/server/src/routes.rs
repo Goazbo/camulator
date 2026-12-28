@@ -46,7 +46,7 @@ pub(crate) fn serve(server: &Arc<Server>, stream: TcpStream) {
         Ok((head, body))
     });
     let (head, body) = match request {
-        Ok(request) => request,
+        Ok(read) => read,
         Err(failure) => return connection.answer(&failure.response()),
     };
     // Not in `route`: a stream of events is not one response.
@@ -185,17 +185,16 @@ fn estimate(server: &Server) -> Answer {
     };
     let problems: Vec<Problem> =
         checked.problems.into_iter().filter(|p| !missing(&p.setting)).collect();
-    let bytes = estimate_bytes(&job.stock, job.voxel);
-    let bytes = (bytes != u64::MAX).then_some(bytes);
+    let bytes = Some(estimate_bytes(&job.stock, job.voxel)).filter(|&n| n != u64::MAX);
     let program = checked.program;
     let tools_used = program.as_ref().map(Program::tools_used);
     // Heights above a stock that cannot be mean nothing.
     let of_stock = program.as_ref().filter(|_| job.stock.validate().is_ok());
-    let retract = of_stock.map(|program| {
-        let Heights { lowest, recommended, highest } = heights(program, &job.machine, &job.stock);
+    let retract = of_stock.map(|parsed| {
+        let Heights { lowest, recommended, highest } = heights(parsed, &job.machine, &job.stock);
         json!({"lowest": lowest, "recommended": recommended, "highest": highest})
     });
-    let ranges = program.as_ref().and_then(|program| job.ranges(program));
+    let ranges = program.as_ref().and_then(|parsed| job.ranges(parsed));
     ok(json!({
         "bytes": bytes,
         "tools_used": tools_used,
@@ -292,8 +291,9 @@ fn delete_machine(server: &Server, segment: &str) -> Answer {
 /// The name in a path such as /api/machines/My%20mill, and the file of that
 /// name if there is one. A name that could lead out of the directory is refused.
 fn find_machine(server: &Server, segment: &str) -> Result<(String, Option<PathBuf>), Failure> {
-    let name = percent_decode(segment).filter(|name| is_harmless_name(name));
-    let name = name.ok_or_else(|| Failure::new(400, "this is not a name for a machine file"))?;
+    let name = percent_decode(segment)
+        .filter(|decoded| is_harmless_name(decoded))
+        .ok_or_else(|| Failure::new(400, "this is not a name for a machine file"))?;
     let files = list_machines(&server.data_dir.join("machines"))?;
     let listed = files.into_iter().find(|(file, _)| *file == name).map(|(_, path)| path);
     Ok((name, listed))
@@ -410,8 +410,10 @@ fn lines(server: &Server, head: &Head) -> Answer {
         let message = format!("\"{name}\" must be a load in mm3/min");
         value.filter(|v| !v.is_nan()).ok_or_else(|| Failure::new(400, message))
     };
-    let tool = head.query("tool").and_then(|v| v.parse::<u32>().ok());
-    let tool = tool.ok_or_else(|| Failure::new(400, "\"tool\" must be a tool number"))?;
+    let tool = head
+        .query("tool")
+        .and_then(|v| v.parse::<u32>().ok())
+        .ok_or_else(|| Failure::new(400, "\"tool\" must be a tool number"))?;
     let (from, to) = (load("from")?, load("to")?);
     ok(results::lines(&*simulation(server)?, tool, from, to))
 }

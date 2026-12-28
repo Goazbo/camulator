@@ -56,7 +56,7 @@ pub fn data_dir() -> Result<std::path::PathBuf> {
     } else {
         var("XDG_DATA_HOME").or_else(|| var("HOME").map(|home| home.join(".local/share")))
     };
-    base.map(|base| base.join("camulator"))
+    base.map(|dir| dir.join("camulator"))
         .ok_or_else(|| Error::new("cannot find the user's data directory".to_string()))
 }
 
@@ -68,7 +68,7 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
         .map_err(|e| fail(format!("create {}", data_dir.display()), e))?;
     let listener =
         TcpListener::bind(address).map_err(|e| fail(format!("listen on {address}"), e))?;
-    let address = listener.local_addr().map_err(|e| fail("find the port".to_string(), e))?;
+    let real = listener.local_addr().map_err(|e| fail("find the port".to_string(), e))?;
 
     let machines = data_dir.join("machines");
     if !machines.exists() {
@@ -83,7 +83,7 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
     std::thread::Builder::new()
         .spawn(move || accept(&listener, &server))
         .map_err(|e| fail("start a thread".to_string(), e))?;
-    Ok(address)
+    Ok(real)
 }
 
 fn accept(listener: &TcpListener, server: &Arc<Server>) {
@@ -93,9 +93,9 @@ fn accept(listener: &TcpListener, server: &Arc<Server>) {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let server = Arc::clone(server);
+        let shared = Arc::clone(server);
         // Without a thread the connection is just closed.
-        let _ = std::thread::Builder::new().spawn(move || routes::serve(&server, stream));
+        let _ = std::thread::Builder::new().spawn(move || routes::serve(&shared, stream));
     }
 }
 
@@ -311,17 +311,16 @@ fn begin(server: &Arc<Server>, state: &mut State, task: Task) -> Reporter {
 /// Does the work of a run and ends it, however it goes: the server is free and
 /// the results are there when "done" or "failed" is sent.
 fn run(reporter: &Reporter, work: impl FnOnce(&Reporter) -> Result<Outcome>) {
-    let result = catch_unwind(AssertUnwindSafe(|| work(reporter)));
-    let result = result.unwrap_or_else(|panic| {
+    let ended = catch_unwind(AssertUnwindSafe(|| work(reporter))).unwrap_or_else(|panic| {
         let message = format!("internal error: {}", panic_message(panic.as_ref()));
         Err(Error::new(message))
     });
     let mut state = reporter.server.state();
     state.running = None;
     // A cancel that came too late to stop the work still counts.
-    let result = match result {
+    let result = match ended {
         Ok(_) if reporter.cancelled() => Err(Error::new("cancelled")),
-        result => result,
+        kept => kept,
     };
     let task = reporter.task.name();
     let message = match result {

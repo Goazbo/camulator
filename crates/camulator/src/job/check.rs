@@ -87,8 +87,7 @@ impl Job {
         let machine_fine = machine.is_ok();
         found.add(Simulate, "machine", machine);
         for (number, tool) in &self.tools {
-            let valid = tool.shape.validate();
-            let valid = valid.map_err(|e| Error::new(format!("tool T{number}: {}", e.message)));
+            let valid = tool.shape.validate().map_err(|e| Error::new(format!("tool T{number}: {}", e.message)));
             found.add(Simulate, format!("tools.{number}"), valid);
         }
         if !self.start.iter().all(|&v| sane(v)) {
