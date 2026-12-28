@@ -1,22 +1,41 @@
 // What a tool is called, and the dialog of the tool library.
+//
+// setup.js uses both: it lists the tools by `describe`, lends the dialog the
+// library and takes it back once saved.
+//
+// A tool is {id, name, shape}; shape is one of {Flat: {diameter}}, {Ball:
+// {diameter}}, {V: {angle, tip_diameter, diameter}} and {TaperedBall: {angle,
+// tip_radius, diameter}}, in mm, the angle in degrees and the full one.
 
 import { $, ask, el, request } from "./api.js";
 
-const SHAPES = { Flat: ["diameter"], Ball: ["diameter"], V: ["angle", "tip_diameter", "diameter"], TaperedBall: ["angle", "tip_radius", "diameter"] };
+// The values that each shape has, and what a new one starts with.
+const SHAPES = {
+  Flat: ["diameter"],
+  Ball: ["diameter"],
+  V: ["angle", "tip_diameter", "diameter"],
+  TaperedBall: ["angle", "tip_radius", "diameter"],
+};
 const DEFAULTS = { angle: 90, tip_diameter: 0, tip_radius: 0.5, diameter: 6 };
 
-const sizes = (shape) => {
-  const [kind, value] = Object.entries(shape)[0];
-  const number = (n) => Number.isFinite(n) ? n : "?";
-  return `${kind === "TaperedBall" ? "tapered ball" : kind.toLowerCase()} ${number(value.diameter)} mm` +
-    (value.angle === undefined ? "" : ` ${number(value.angle)}°`);
-};
+/// A shape in words, such as "tapered ball 3 mm 8°"; "?" for a value without a
+/// number.
+function sizeText(shape) {
+  const [kind, values] = Object.entries(shape)[0];
+  const number = (value) => Number.isFinite(value) ? value : "?";
+  const what = kind === "TaperedBall" ? "tapered ball" : kind.toLowerCase();
+  const angle = values.angle === undefined ? "" : ` ${number(values.angle)}°`;
+  return `${what} ${number(values.diameter)} mm${angle}`;
+}
+
 /// Its name, and its size where the name does not say it.
 export function describe(tool) {
   const name = tool.name || tool.id;
   const [kind, { diameter }] = Object.entries(tool.shape)[0];
-  const says = new RegExp(`(^|[^\\d./])${diameter} mm ${kind === "TaperedBall" ? "tapered ball" : kind}\\b`, "i");
-  return says.test(name) ? name : `${name} (${sizes(tool.shape)})`;
+  // Such as "6 mm flat", but not as the end of "1/6 mm flat" or "0.6 mm flat".
+  const kindWords = kind === "TaperedBall" ? "tapered ball" : kind;
+  const says = new RegExp(`(^|[^\\d./])${diameter} mm ${kindWords}\\b`, "i");
+  return says.test(name) ? name : `${name} (${sizeText(tool.shape)})`;
 }
 
 /// What keeps the tool from being saved, as [field, why], or null. The rules
@@ -37,25 +56,31 @@ function wrong(tool, tools) {
   return null;
 }
 
-/// Edits a copy of the library, and sends it as a whole.
+/// Sets up the dialog that the button #editTools opens. `current()` is the
+/// library, and `savedAs(tools)` takes the one that the server now has.
 export function libraryDialog(current, savedAs) {
   const dialog = $("#library");
   const list = $("#libList");
   const form = $("#libForm");
-  let tools = [];
-  let index = -1;
-  let untouched = "";
+  let tools = [];    // the copy that is edited, sent as a whole on Save
+  let index = -1;    // of the tool in the form, -1 for none
+  let unedited = ""; // the copy as JSON when the dialog was opened, to see edits
 
+  /// Puts the chosen tool into the form, with the fields of its shape.
   function showForm() {
     const tool = tools[index];
     for (const element of form.elements) element.disabled = !tool;
     $("#libDelete").disabled = !tool;
+
     const [kind, values] = tool ? Object.entries(tool.shape)[0] : ["Flat", {}];
     form.elements.id.value = tool?.id ?? "";
     form.elements.name.value = tool?.name ?? "";
     form.elements.shape.value = kind;
     for (const name of Object.keys(DEFAULTS)) form.elements[name].value = values[name] ?? "";
-    for (const label of form.querySelectorAll("[data-for]")) label.hidden = !label.dataset.for.split(" ").includes(kind);
+    // data-for names the shapes that have the field.
+    for (const label of form.querySelectorAll("[data-for]")) {
+      label.hidden = !label.dataset.for.split(" ").includes(kind);
+    }
   }
 
   function showList() {
@@ -64,16 +89,23 @@ export function libraryDialog(current, savedAs) {
     showForm();
   }
 
+  // Enter in a field must not send the form.
   form.onsubmit = (event) => event.preventDefault();
   form.oninput = (event) => {
     const tool = tools[index];
     const field = event.target.name;
-    if (field === "id" || field === "name") tool[field] = event.target.value;
-    else {
+    if (field === "id" || field === "name") {
+      tool[field] = event.target.value;
+    } else {
+      // The shape anew, with the values of its kind.
       const kind = form.elements.shape.value;
       const old = Object.values(tool.shape)[0];
-      const value = (name) => name === field ? Number(event.target.value || NaN) : old[name] ?? DEFAULTS[name];
+      const value = (name) => {
+        if (name === field) return Number(event.target.value || NaN); // "" is no number, not 0
+        return old[name] ?? DEFAULTS[name];
+      };
       tool.shape = { [kind]: Object.fromEntries(SHAPES[kind].map((name) => [name, value(name)])) };
+      // Another shape has other fields.
       if (field === "shape") showForm();
     }
     list.options[index].textContent = describe(tool);
@@ -81,7 +113,7 @@ export function libraryDialog(current, savedAs) {
 
   list.onchange = () => { index = Number(list.value); showForm(); };
   $("#libAdd").onclick = () => {
-    let n = 1;
+    let n = 1; // for the first free id
     while (tools.some((tool) => tool.id === `tool${n}`)) n++;
     index = tools.push({ id: `tool${n}`, name: "New tool", shape: { Flat: { diameter: 6 } } }) - 1;
     showList();
@@ -94,15 +126,16 @@ export function libraryDialog(current, savedAs) {
   };
   $("#editTools").onclick = () => {
     tools = structuredClone(current());
-    untouched = JSON.stringify(tools);
+    unedited = JSON.stringify(tools);
     index = tools.length ? 0 : -1;
     $("#libError").textContent = "";
     showList();
     dialog.showModal();
   };
-  $("#libSave").onclick = async () => {
-    $("#libError").textContent = "";
-    // The first tool that is wrong is shown, and its field gets the focus.
+
+  /// Shows the first tool that is wrong, its field with the focus, and returns
+  /// whether there is one.
+  function showWrong() {
     for (const [i, tool] of tools.entries()) {
       const found = wrong(tool, tools);
       if (!found) continue;
@@ -112,8 +145,14 @@ export function libraryDialog(current, savedAs) {
       const input = form.elements[field];
       input.focus();
       $("#libError").textContent = `${input.closest("label").firstChild.textContent.trim()}: ${why}`;
-      return;
+      return true;
     }
+    return false;
+  }
+
+  $("#libSave").onclick = async () => {
+    $("#libError").textContent = "";
+    if (showWrong()) return;
     try {
       await request("PUT", "/api/tools", { tools });
       savedAs(tools);
@@ -122,9 +161,13 @@ export function libraryDialog(current, savedAs) {
       $("#libError").textContent = error.message;
     }
   };
-  const close = async () => {
-    if (JSON.stringify(tools) === untouched || await ask("Discard the changes to the tool library?", "Discard")) dialog.close();
+
+  /// Closes the dialog; asks first if edits would be lost.
+  const closeUnsaved = async () => {
+    if (JSON.stringify(tools) === unedited
+      || await ask("Discard the changes to the tool library?", "Discard")) dialog.close();
   };
-  $("#libClose").onclick = close;
-  dialog.oncancel = (event) => { event.preventDefault(); close(); };
+  $("#libClose").onclick = closeUnsaved;
+  // Escape: the dialog closes only after the question.
+  dialog.oncancel = (event) => { event.preventDefault(); closeUnsaved(); };
 }
