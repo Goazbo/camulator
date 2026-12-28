@@ -7,7 +7,7 @@ use super::{
     Warning, AXIS_LETTERS, SAME,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
-use crate::machine::Feed;
+use crate::machine::{Feed, Firmware};
 
 /// The most lines of one program. Each takes a few hundred bytes.
 const MAX_LINES: usize = 5_000_000;
@@ -18,17 +18,14 @@ pub(super) fn run(
     start: Axes,
     drop_turns: Option<DropTurns>,
     return_a: Option<DropTurns>,
-    rapid_has_own_feed: bool,
-    seek_rate: bool,
+    firmware: Firmware,
 ) -> Result<Program> {
     // Counted first: each line takes memory.
     if text.split_inclusive('\n').nth(MAX_LINES).is_some() {
         return Err(Error::new(format!("the program has more than {MAX_LINES} lines")));
     }
     let mentioned = mentioned_axes(text, drop_turns.as_ref(), return_a.as_ref());
-    let mut interpreter = Interpreter::new(start, mentioned, drop_turns, rapid_has_own_feed);
-    interpreter.return_a = return_a;
-    interpreter.seek_rate = seek_rate;
+    let mut interpreter = Interpreter::new(start, mentioned, drop_turns, return_a, firmware);
     for (index, line) in text.split_inclusive('\n').enumerate() {
         // Some controllers end a line there, others read on.
         if line.trim_end_matches(['\r', '\n']).contains('\r') {
@@ -48,10 +45,7 @@ struct Interpreter {
     lost: [bool; 4],
     drop_turns: Option<DropTurns>,
     return_a: Option<DropTurns>,
-    /// See Dialect.
-    rapid_has_own_feed: bool,
-    /// The dialect has one.
-    seek_rate: bool,
+    firmware: Firmware,
     ended: bool,
     /// A G92 has named A.
     renamed_a: bool,
@@ -63,7 +57,8 @@ impl Interpreter {
         start: Axes,
         mentioned: [bool; 4],
         drop_turns: Option<DropTurns>,
-        rapid_has_own_feed: bool,
+        return_a: Option<DropTurns>,
+        firmware: Firmware,
     ) -> Self {
         Interpreter {
             state: ControllerState {
@@ -85,9 +80,8 @@ impl Interpreter {
             certain: [false; 4],
             lost: [false; 4],
             drop_turns,
-            return_a: None,
-            rapid_has_own_feed,
-            seek_rate: false,
+            return_a,
+            firmware,
             ended: false,
             renamed_a: false,
             program: Program {
@@ -133,15 +127,15 @@ impl Interpreter {
             return self.return_a_to_zero(id);
         }
         let block = Block::read(code)?;
-        if self.rapid_has_own_feed {
+        if self.firmware.own_rapid_feed() {
             check_smoothieware(code)?;
-            if block.inverse_time == Some(true) && !self.seek_rate {
+            if block.inverse_time == Some(true) && self.firmware.ignores_g93() {
                 return Err("G93 is not supported on this machine: its firmware ignores it \
                     and would take F as mm/min"
                     .into());
             }
         }
-        if self.seek_rate {
+        if self.firmware.halts_at_g20_and_f0() {
             check_community(&block)?;
         }
         if let Some(code) = block.unknown_m {
@@ -219,7 +213,7 @@ impl Interpreter {
             feed: None,
             rapid_feed: None,
         };
-        modes.apply(block, self.rapid_has_own_feed);
+        modes.apply(block, self.firmware.own_rapid_feed());
         if state.inverse_time != modes.inverse_time {
             state.inverse_time = modes.inverse_time;
             state.feed = None;
@@ -233,8 +227,7 @@ impl Interpreter {
             state.written_feed = Some(feed);
             state.feed = Some(state.mm(feed));
         }
-        // With a seek rate, it holds for its line only.
-        if let Some(feed) = modes.rapid_feed.filter(|_| !self.seek_rate) {
+        if let Some(feed) = modes.rapid_feed.filter(|_| !self.firmware.rapid_f_per_line()) {
             state.written_rapid_feed = Some(feed);
             state.rapid_feed = Some(state.mm(feed));
         }
@@ -398,7 +391,7 @@ impl Interpreter {
             return Ok(None);
         };
         // Smoothieware reads the center from I, J and K alone.
-        if mode >= 2 && self.rapid_has_own_feed && block.radius.is_some() {
+        if mode >= 2 && self.firmware.own_rapid_feed() && block.radius.is_some() {
             return Err("this machine ignores R: give the center of the arc with I, J and K".into());
         }
         let motion = match mode {
@@ -407,7 +400,7 @@ impl Interpreter {
             _ => arc::motion(block, &self.state, mode == 3, &start, &end)?,
         };
         let feed = match motion {
-            Motion::Rapid if self.seek_rate => block.feed.map(Feed::Rapid),
+            Motion::Rapid if self.firmware.rapid_f_per_line() => block.feed.map(Feed::Rapid),
             Motion::Rapid => self.rapid_speed(&start, &end)?,
             _ if self.state.inverse_time => Some(inverse_time(block)?),
             _ => Some(Feed::Speed(self.speed(motion, &start, &end)?)),
@@ -455,8 +448,7 @@ impl Interpreter {
     }
 }
 
-/// What the community Makera firmware would not do as written: it halts at
-/// G20 and at F0.
+/// Refuses what halts the community Makera firmware: G20 and F0.
 fn check_community(block: &Block) -> LineResult<()> {
     if block.inches == Some(true) {
         return Err("G20 is not supported on this machine: its firmware halts at it".into());

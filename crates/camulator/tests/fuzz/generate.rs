@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use camulator::analysis::Settings;
 use camulator::job::Job;
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, FeedRule, Firmware, Machine, RotaryAxis};
 use camulator::optimize::{OptimizeSettings, SlowDown};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};
@@ -118,11 +118,14 @@ pub fn machine(r: &mut Random, rotary: bool) -> Machine {
                 45 + r.below(36)
             }
         }),
-        rapid_has_own_feed: r.chance(2),
-        seek_rate: None,
+        firmware: Firmware::Standard,
     };
-    if dialect.rapid_has_own_feed && r.chance(2) {
-        dialect.seek_rate = Some(r.between(500.0, 3000.0));
+    if r.chance(2) {
+        dialect.firmware = if r.chance(2) {
+            Firmware::MakeraCommunity { seek_rate: r.between(500.0, 3000.0) }
+        } else {
+            Firmware::Smoothieware
+        };
     }
     Machine {
         name: "fuzz".into(),
@@ -211,8 +214,8 @@ impl<'a> Writer<'a> {
             rotary: machine.rotary.is_some(),
             drop_turns: machine.dialect.drop_turns.is_some(),
             return_a: machine.dialect.return_a.is_some(),
-            own_feed: machine.dialect.rapid_has_own_feed,
-            community: machine.dialect.seek_rate.is_some(),
+            own_feed: machine.dialect.firmware.own_rapid_feed(),
+            community: machine.dialect.firmware.seek_rate().is_some(),
             inverse: false,
             low,
             high,

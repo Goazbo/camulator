@@ -15,7 +15,7 @@ use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::emit::emit;
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Feed, FeedRule, Firmware, Machine, RotaryAxis};
 use camulator::optimize::{plan, Edit, OptimizeSettings, Plan, Replacement, SlowDown};
 use camulator::segment::{Path as Cut, Segment};
 use camulator::stock::{Stock, StockShape};
@@ -1014,7 +1014,7 @@ fn an_f_that_kept_lines_rely_on_is_not_rounded_to_the_decimals_of_the_machine() 
 #[test]
 fn the_f_of_a_kept_g0_line_is_not_taken_for_the_feed_of_g1() {
     let mut machine = machine();
-    machine.dialect.rapid_has_own_feed = true;
+    machine.dialect.firmware = Firmware::Smoothieware;
     // X30 is a G0 line, and its F is the plunge feed. The plunge must still say it.
     let text = format!("G1 X10 F600\nG0 X20\nX30 F{PLUNGE_FEED}\nG1 X40\n");
     let out = check_on(&text, &[relink(&text, (3, 0.0), (3, 1.0))], &machine);
@@ -1715,7 +1715,7 @@ fn slow_edits_beside_a_relink_and_a_rapid() {
 #[test]
 fn slow_edits_where_g0_has_its_own_feed() {
     let mut smoothie = machine();
-    smoothie.dialect.rapid_has_own_feed = true;
+    smoothie.dialect.firmware = Firmware::Smoothieware;
     for text in ["G1 X10 F600\nG0 X20 F3000\nG1 X30\n", "G1 X10 F600\nG0 Z5\nX20\n"] {
         check_on(text, &[slow((0, 0.0), (0, 0.5), 100.0)], &smoothie);
         check_on(text, &[slow((0, 0.0), (0, 1.0), 100.0)], &smoothie);
@@ -2009,7 +2009,7 @@ fn random_program(random: &mut Random, machine: &Machine) -> String {
     for i in 0..30 {
         let state = program_on(&text, machine).lines.last().unwrap().state_after.clone();
         let mut line = random_line(random, &state);
-        let smoothie = machine.dialect.rapid_has_own_feed;
+        let smoothie = machine.dialect.firmware.own_rapid_feed();
         if !smoothie && random.chance(10) {
             line = if state.inverse_time {
                 format!("G94 F{}", 300 + random.below(600))
@@ -2893,8 +2893,7 @@ fn a_slow_edit_in_g93_needs_usable_minutes() {
 
 fn community() -> Machine {
     let mut machine = machine();
-    machine.dialect.rapid_has_own_feed = true;
-    machine.dialect.seek_rate = Some(2000.0);
+    machine.dialect.firmware = Firmware::MakeraCommunity { seek_rate: 2000.0 };
     machine
 }
 

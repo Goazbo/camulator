@@ -929,7 +929,7 @@ def machine_editor(b, work):
     save_machine(b)
     new = read("frase-2-i")
     assert new["name"] == "Fräse 2 / <i>" and new["rotary"]["feed_rule"] == "Path" and new["decimals"] == 3
-    assert new["dialect"] == {"drop_turns": None, "return_a": None, "max_line_length": None, "rapid_has_own_feed": False}
+    assert new["dialect"] == {"drop_turns": None, "return_a": None, "max_line_length": None, "firmware": "Standard"}
     # A second of the same name has a file of its own.
     b.click("#machNew")
     b.enter("#machName", "Fräse 2 / <i>")
@@ -966,7 +966,9 @@ def machine_editor(b, work):
     for field, text_ in (("machExtra", 20), ("machRadius", 2), ("machOnly", 180)):
         b.enter(f"#{field}", text_)
     assert not seen(b, "#machSeek")
-    for box in ("machStraight", "machReversed", "machEndless", "machOwnFeed"):
+    b.enter("#machFirmware", "Smoothieware")
+    assert not seen(b, "#machSeek")
+    for box in ("machStraight", "machReversed", "machEndless"):
         b.click(f"#{box}")
     save_machine(b)
     assert read("frase-2-i") == {
@@ -975,19 +977,24 @@ def machine_editor(b, work):
         "rotary": {"center": [1.5, -2], "reversed": True, "endless": True,
                    "feed_rule": {"extra": 20, "min_radius": 2, "rotary_only_max": 180}},
         "dialect": {"drop_turns": "G92.4 A0 S0", "return_a": "G92.4 A0 R0", "max_line_length": 80,
-                    "rapid_has_own_feed": True}}, read("frase-2-i")
+                    "firmware": "Smoothieware"}}, read("frase-2-i")
+    b.enter("#machFirmware", "MakeraCommunity")
+    # The seek rate has to be entered.
+    b.click("#machSave")
+    b.wait("document.querySelector('#machError').textContent.startsWith('Seek rate:')")
     b.enter("#machSeek", 2000)
     b.enter("#machRule", "SurfaceSpeed")
     save_machine(b)
     saved = read("frase-2-i")
-    assert saved["dialect"]["seek_rate"] == 2000 and saved["rotary"]["feed_rule"] == "SurfaceSpeed"
-    # Without a speed of its own for G0 there is no seek rate.
-    b.click("#machOwnFeed")
+    assert saved["dialect"]["firmware"] == {"MakeraCommunity": {"seek_rate": 2000}} and saved["rotary"]["feed_rule"] == "SurfaceSpeed"
+    # Other controllers have no seek rate, and it is kept.
+    b.enter("#machFirmware", "Standard")
     assert not seen(b, "#machSeek")
-    b.click("#machOwnFeed")
-    assert value(b, "#machSeek") == ""
+    b.enter("#machFirmware", "MakeraCommunity")
+    assert value(b, "#machSeek") == "2000"
+    b.enter("#machFirmware", "Standard")
     save_machine(b)
-    assert "seek_rate" not in read("frase-2-i")["dialect"]
+    assert read("frase-2-i")["dialect"]["firmware"] == "Standard"
     b.click("#machRotary")
     b.enter("#machDrop", "")
     b.enter("#machLength", "")
@@ -1068,7 +1075,7 @@ def machine_editor(b, work):
     order = b.js("""[...document.querySelectorAll('#machineEditor :is(select, input, textarea, button)')]
         .filter((e) => !e.disabled && e.getClientRects().length).map((e) => e.id)""")
     assert order[:4] == ["machList", "machNew", "machCopy", "machDelete"] and order[-2:] == ["machSave", "machClose"]
-    assert len(order) == 28, order
+    assert len(order) == 27, order
     b.js("document.querySelector('#machList').focus()")
     walk = ["machList"] + [b.tab() for _ in order[1:]]
     assert walk == order, (walk, order)

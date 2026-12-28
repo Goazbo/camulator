@@ -3,7 +3,7 @@ mod common;
 use std::f64::consts::PI;
 
 use camulator::geom::Axes;
-use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Feed, FeedRule, Firmware, Machine, RotaryAxis};
 use camulator::stock::{Stock, StockShape, ZZero};
 use common::{centerline_stock, table, TempDir, EPS, UP, ZERO};
 
@@ -272,21 +272,54 @@ fn a_machine_file_survives_a_round_trip() {
     let dir = TempDir::new();
     let mut m = machine(Some(table()));
     m.rotary = Some(RotaryAxis { feed_rule: TURN_LENGTH, ..table() });
-    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), return_a: Some("G92.4 A0 R0".to_string()), max_line_length: Some(63), rapid_has_own_feed: true, seek_rate: Some(2000.0) };
+    m.dialect = Dialect { drop_turns: Some("G92.4 A0 S0".to_string()), return_a: Some("G92.4 A0 R0".to_string()), max_line_length: Some(63), firmware: Firmware::MakeraCommunity { seek_rate: 2000.0 } };
     m.save(&dir.file("m.json")).unwrap();
     assert_eq!(Machine::load(&dir.file("m.json")).unwrap(), m);
 }
 
+/// The dialect's fields other than the command lines and the line length, and
+/// what they mean: None if the file is refused.
 #[test]
-fn a_file_from_before_rapid_has_own_feed_still_loads() {
+fn the_firmware_loads_in_every_old_form_and_the_new_one() {
+    use Firmware::{MakeraCommunity, Smoothieware, Standard};
+    let community = Some(MakeraCommunity { seek_rate: 2000.0 });
     let dir = TempDir::new();
     let path = dir.file("m.json");
-    machine(None).save(&path).unwrap();
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    json["dialect"].as_object_mut().unwrap().remove("rapid_has_own_feed").unwrap();
-    std::fs::write(&path, json.to_string()).unwrap();
-    assert!(!Machine::load(&path).unwrap().dialect.rapid_has_own_feed);
+    let good = serde_json::to_value(machine(None)).unwrap();
+    for (fields, expected) in [
+        ("", Some(Standard)),
+        (r#""rapid_has_own_feed": false"#, Some(Standard)),
+        (r#""rapid_has_own_feed": true"#, Some(Smoothieware)),
+        (r#""rapid_has_own_feed": false, "seek_rate": null"#, Some(Standard)),
+        (r#""rapid_has_own_feed": true, "seek_rate": null"#, Some(Smoothieware)),
+        (r#""rapid_has_own_feed": true, "seek_rate": 2000"#, community),
+        (r#""seek_rate": 2000"#, None),
+        (r#""rapid_has_own_feed": false, "seek_rate": 2000"#, None),
+        (r#""firmware": "Standard""#, Some(Standard)),
+        (r#""firmware": "Smoothieware""#, Some(Smoothieware)),
+        (r#""firmware": {"MakeraCommunity": {"seek_rate": 2000}}"#, community),
+        (r#""firmware": "MakeraCommunity""#, None),
+        (r#""firmware": {"MakeraCommunity": {"seek_rate": 2000, "x": 1}}"#, None),
+        (r#""firmware": {"MakeraCommunity": {"seek_rate": 0}}"#, None),
+        (r#""firmware": "Standard", "rapid_has_own_feed": false"#, None),
+        (r#""firmware": "Smoothieware", "seek_rate": 2000"#, None),
+        (r#""firmwar": "Standard""#, None),
+    ] {
+        let mut json = good.clone();
+        let dialect = format!(r#"{{"drop_turns": null, "max_line_length": null{}{fields}}}"#,
+            if fields.is_empty() { "" } else { ", " });
+        json["dialect"] = serde_json::from_str(&dialect).unwrap();
+        std::fs::write(&path, json.to_string()).unwrap();
+        let loaded = Machine::load(&path);
+        assert_eq!(loaded.as_ref().ok().map(|m| m.dialect.firmware), expected, "{fields}: {loaded:?}");
+        // Written in the new form, and read back as the same.
+        if let Ok(m) = loaded {
+            m.save(&path).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains("firmware") && !text.contains("rapid_has_own_feed"), "{text}");
+            assert_eq!(Machine::load(&path).unwrap(), m, "{fields}");
+        }
+    }
 }
 
 #[test]
@@ -496,8 +529,7 @@ fn an_inverse_time_move_takes_its_minutes_but_no_axis_goes_faster_than_its_limit
 fn community() -> Machine {
     let mut machine = with_rule(FeedRule::SurfaceSpeed);
     machine.max_rate = [1200.0, 1200.0, 600.0, 3600.0];
-    machine.dialect.rapid_has_own_feed = true;
-    machine.dialect.seek_rate = Some(2000.0);
+    machine.dialect.firmware = Firmware::MakeraCommunity { seek_rate: 2000.0 };
     machine
 }
 
@@ -564,23 +596,11 @@ fn surface_speed_has_a_name_in_a_machine_file() {
 }
 
 #[test]
-fn a_seek_rate_needs_an_own_feed_of_g0_and_must_be_positive() {
+fn a_seek_rate_must_be_positive() {
     let mut m = community();
     assert!(m.validate().is_ok());
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        m.dialect.seek_rate = Some(bad);
+        m.dialect.firmware = Firmware::MakeraCommunity { seek_rate: bad };
         assert!(m.validate().is_err(), "{bad}");
     }
-    m.dialect.seek_rate = Some(2000.0);
-    m.dialect.rapid_has_own_feed = false;
-    assert!(m.validate().is_err());
-}
-
-#[test]
-fn a_file_without_a_seek_rate_loads_and_is_written_as_before() {
-    let dir = TempDir::new();
-    let path = dir.file("m.json");
-    machine(None).save(&path).unwrap();
-    assert!(!std::fs::read_to_string(&path).unwrap().contains("seek_rate"));
-    assert_eq!(Machine::load(&path).unwrap().dialect.seek_rate, None);
 }

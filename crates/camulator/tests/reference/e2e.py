@@ -146,6 +146,17 @@ def camulator_job(job, gcode, machine, voxel):
 
 # ------------------------------------------------------- motion and its time
 
+def own_feed(dialect):
+    """Whether F on a G0 line sets the speed of G0 only."""
+    return dialect["firmware"] != "Standard"
+
+
+def seek_rate(dialect):
+    """The speed of a G0 without F in the community Makera firmware, else None."""
+    firmware = dialect["firmware"]
+    return firmware["MakeraCommunity"]["seek_rate"] if isinstance(firmware, dict) else None
+
+
 def feed_minutes(rule, p0, p1, path, feed, unit):
     """Time of a feed move by the machine's F rule, before the axis limits."""
     turn = abs(p1[3] - p0[3])
@@ -193,7 +204,7 @@ def seconds(canon, machine):
     the degrees if only A turns, over that rate."""
     rate, rule = machine["max_rate"], machine["rotary"]["feed_rule"]
     # With a seek rate G0 runs along the path, whatever the rule.
-    rapid_rule = "Path" if machine["dialect"].get("seek_rate") else rule
+    rapid_rule = "Path" if seek_rate(machine["dialect"]) else rule
     pos, feed, unit, plane, total, first = [0.0] * 4, 0.0, 1.0, (0, 1), 0.0, True
     inverse = False
     rapid = 0.0  # the speed of G0, where it has its own
@@ -315,8 +326,8 @@ class Checker:
         """rs274 and refsim on one program."""
         with open(program, newline="") as f:
             text = f.read()
-        if machine["dialect"]["rapid_has_own_feed"]:
-            text = own_rapid_feed(text, machine["dialect"].get("seek_rate"))
+        if own_feed(machine["dialect"]):
+            text = own_rapid_feed(text, seek_rate(machine["dialect"]))
         # rs274 assumes it starts at 0 0 0, which may be inside the stock. A
         # move before the program puts it where camulator was told it starts;
         # refsim takes the first move as positioning only.
@@ -382,12 +393,12 @@ def check_program(checker, name, program, jobfile, machine, args):
     if gcode[:1].islower() or re.search(r"(?im)^[^(;]*G0?[23](?!\d)[^(;]*R", gcode):
         # Smoothieware ignores such lines, or the R of an arc, so the program is
         # for another machine.
-        job["machine"]["dialect"]["rapid_has_own_feed"] = False
+        job["machine"]["dialect"]["firmware"] = "Standard"
     if re.search(r"(?im)^[^(;]*G93(?!\d)", gcode):
         # Smoothieware ignores G93: a controller like LinuxCNC.
         job["machine"]["rotary"]["feed_rule"] = "Path"
         job["machine"]["dialect"] = {"drop_turns": None, "max_line_length": None,
-                                     "rapid_has_own_feed": False}
+                                     "firmware": "Standard"}
     jobpath = os.path.join(out, name + ".job.json")
     with open(jobpath, "w") as f:
         json.dump(job, f, indent=1)

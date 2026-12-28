@@ -35,8 +35,7 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// Of a G0 the speed it was given, see Dialect::rapid_has_own_feed and
-    /// Dialect::seek_rate. None for a G0 at the machine's own.
+    /// Of a G0 the speed it was given, see Firmware::own_rapid_feed. None for a G0 at the machine's own.
     pub feed: Option<Feed>,
     /// T number in the spindle.
     pub tool: u32,
@@ -66,7 +65,7 @@ pub struct ControllerState {
     /// written in inches when it differs from `feed`.
     pub written_feed: Option<f64>,
     /// The speed of G0, where it has one of its own: mm/min, and as written.
-    /// None before the program sets it, see Dialect::rapid_has_own_feed.
+    /// None before the program sets it, see Firmware::own_rapid_feed.
     pub rapid_feed: Option<f64>,
     pub written_rapid_feed: Option<f64>,
     /// Set by T. Not in the spindle until M6.
@@ -160,8 +159,7 @@ pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
     let drop_turns = drop_turns.transpose().map_err(failed("drop_turns"))?;
     let return_a = dialect.return_a.as_deref().map(DropTurns::read_return);
     let return_a = return_a.transpose().map_err(failed("return_a"))?;
-    let seek_rate = dialect.seek_rate.is_some();
-    interpreter::run(text, start, drop_turns, return_a, dialect.rapid_has_own_feed, seek_rate)
+    interpreter::run(text, start, drop_turns, return_a, dialect.firmware)
 }
 
 impl Move {

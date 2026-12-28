@@ -285,8 +285,9 @@ firmware: G0 is straight, because it runs as a G1 does, only faster.
 
 Controllers differ in what F on a G0 line does. Usually F is one setting for all
 moves. In Smoothieware G0 has a speed of its own, which such an F sets, and a
-line with only an F means G1. "rapid_has_own_feed" says which it is. New lines
-are right for both: F is never written with G0 where G0 has no speed of its own.
+line with only an F means G1. The "firmware" of the dialect says which it is:
+"Standard", or "Smoothieware" or "MakeraCommunity" where G0 has its own. New
+lines are right for all: F is never written with G0 where G0 has no speed of its own.
 
 Where it has one, F on a G0 line, with or without axes, sets it for every later
 G0, by the same speed rule as for feed moves, up to the axis limits. Before the
@@ -301,10 +302,10 @@ begin with a line number and a code (read in GcodeDispatch.cpp). And it runs
 the commands of a line in the order written, except G90 and G91, which come
 first: "G1 X10 G20" moves in mm, "G2 X10 I5 G18" in the old plane, and
 "G1 X10 T2 M6" with the old tool. Of an arc it reads only I, J and K: one with R
-is run as a straight line. With this setting all such lines are refused.
+is run as a straight line. With such a firmware all such lines are refused.
 
 The community Makera firmware (Carvera-Community, Robot.cpp) differs, and
-"seek_rate" says so. It needs rapid_has_own_feed, and:
+"MakeraCommunity" says so:
   - A G0 without F moves at seek_rate, along the XYZ path, or in degrees per
     minute if only A turns, up to the axis limits. An F on a G0 line counts for
     that line only. New G0s get no F.
@@ -331,7 +332,7 @@ Conventions [ASSUMED]:
     rule about X, so the stock itself turns the other way. "reversed" flips the
     sign. The whole pose (tip and direction) turns about the center.
   - G0 time is the slowest axis at its speed limit, or longer where G0 has a
-    speed of its own or a seek_rate (4). Feed time follows the F
+    speed of its own or a seek rate (4). Feed time follows the F
     rule, but is never faster than any axis's limit allows.
   - Clearance on rotary jobs is measured from the rotary center, as the stock's
     largest radius plus the distance of that center from the stock centerline.
@@ -358,7 +359,7 @@ G93 and G94 are modes, one group; a program starts in G94.
     that moves nothing, as controllers refuse it. An F elsewhere means nothing.
   - After a change of mode, either way, no F is known.
   - They are not barriers.
-  - Where G0 has its own feed (below, Smoothieware) and no seek_rate, G93 is
+  - With the firmware "Smoothieware" (section 4) G93 is
     refused: Makera's own firmware ignores it and would take F as mm/min.
 
 G92 is supported. It moves nothing; it renames the current position, so that
@@ -670,7 +671,7 @@ Settings that are not finite, or not more than zero, are errors.
   - Where G0 has a speed of its own, a G0 line gets an F when the controller's
     G0 speed is not the one it should have: new G0, pieces of the original ones
     and correction lines. Where the F does not fit, a line "G0 F.." goes before
-    it, never a bare F, which is G1. With a seek_rate only pieces of an original
+    it, never a bare F, which is G1. With a seek rate only pieces of an original
     G0 that had an F get one, on each line.
   - After an edit, whatever the replaced lines had set and the new ones did not
     is restored: G93 or G94, then the speed of G0 with a line "G0 F..", then on

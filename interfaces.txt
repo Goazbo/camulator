@@ -33,8 +33,8 @@ errors, to catch typing mistakes.
     stock frame. start: where the machine is before the program, in program
     coordinates. granularity: the longest piece of a move that is judged as
     one. tools is a copy, so later changes of the library do not reach the job.
-    gcode may be in G93, inverse time feed, unless the machine's G0 has its own
-    feed and no seek_rate. plunge_feed and min_feed are speeds also then.
+    gcode may be in G93, inverse time feed, unless the machine's firmware is
+    Smoothieware. plunge_feed and min_feed are speeds also then.
     air_margin: less than one voxel is used as one voxel. voxel: at most half
     the thinnest side of the stock, and in practice at most half the thinnest
     pass. A program may have at most 5 million lines and 10 million segments.
@@ -92,16 +92,21 @@ errors, to catch typing mistakes.
                         "G92.4 A0 R0". May be left out: null
       max_line_length   null, or the longest line the controller reads, without
                         the line ending
-      rapid_has_own_feed  F on a G0 line sets the speed of G0 only, and a line
-                        with only an F means G1, as in Smoothieware. Lines of
-                        which Smoothieware ignores a part, or runs a part after
-                        the move, and arcs with R, are then refused. May be left
-                        out: false
-      seek_rate         only with rapid_has_own_feed, as in the community Makera
-                        firmware: a G0 without F moves at this speed (mm/min, or
-                        degrees/min when only A moves), an F on a G0 counts for
-                        its line only, G93 is accepted, and G20 is
-                        refused. More than 0. Left out when not set
+      firmware          how the controller reads F. May be left out:
+                        "Standard", as LinuxCNC, GRBL and Mach3.
+                        "Smoothieware", also Makera's own: F on a G0 line sets
+                        the speed of G0 only, and a line with only an F means
+                        G1. Lines of which Smoothieware ignores a part, or runs
+                        a part after the move, arcs with R and G93 are then
+                        refused.
+                        {"MakeraCommunity": {"seek_rate"}}: as Smoothieware,
+                        but a G0 without F moves at seek_rate (mm/min, or
+                        degrees/min when only A moves; more than 0), an F on a
+                        G0 counts for its line only, G93 is accepted, and G20
+                        and F0 are refused.
+    Files from before firmware still load: "rapid_has_own_feed": true is
+    Smoothieware, with "seek_rate" MakeraCommunity, else Standard. A seek_rate
+    without rapid_has_own_feed is refused.
 
 
 --- web API ---

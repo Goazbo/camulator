@@ -131,7 +131,7 @@ impl Step {
                 .map(|k| (to[k] - from[k]).abs() / machine.max_rate[k])
                 .fold(0.0, f64::max);
             // With a seek rate G0 runs along the path, the turn not counted.
-            if let (true, Some(seek)) = (self.rapid, machine.dialect.seek_rate) {
+            if let (true, Some(seek)) = (self.rapid, machine.dialect.firmware.seek_rate()) {
                 let speed = if self.feed > 0.0 { self.feed } else { seek };
                 let along = if self.path() > 1e-5 {
                     self.path() * (b - a) / pieces as f64
@@ -225,8 +225,8 @@ pub fn words(line: &str) -> Vec<(char, f64)> {
 }
 
 pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
-    let own_feed = job.machine.dialect.rapid_has_own_feed;
-    let per_line = job.machine.dialect.seek_rate.is_some();
+    let own_feed = job.machine.dialect.firmware.own_rapid_feed();
+    let per_line = job.machine.dialect.firmware.seek_rate().is_some();
     let drop_turns = job.machine.dialect.drop_turns.as_deref().map(words);
     let return_a = job.machine.dialect.return_a.as_deref().map(words);
     let mentions_a = text.lines().any(|l| words(l).iter().any(|w| w.0 == 'A'));

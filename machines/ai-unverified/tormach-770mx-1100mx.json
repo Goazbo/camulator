@@ -21,6 +21,6 @@
     "drop_turns": null,
     "return_a": null,
     "max_line_length": 255,
-    "rapid_has_own_feed": false
+    "firmware": "Standard"
   }
 }

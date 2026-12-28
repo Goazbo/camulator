@@ -355,7 +355,7 @@ fn machine() -> Value {
         "name": "test", "notes": "made up", "rotary": null,
         "max_rate": [1200.0, 1200.0, 1200.0, 36000.0],
         "rapid_is_straight": true, "decimals": 3,
-        "dialect": {"drop_turns": null, "return_a": null, "max_line_length": null, "rapid_has_own_feed": false}
+        "dialect": {"drop_turns": null, "return_a": null, "max_line_length": null, "firmware": "Standard"}
     })
 }
 

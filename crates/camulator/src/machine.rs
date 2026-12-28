@@ -12,28 +12,95 @@ use crate::stock::Stock;
 
 /// Where a controller's gcode differs from the usual.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "DialectFile")]
 pub struct Dialect {
     /// The line that drops whole turns of A without moving it.
     pub drop_turns: Option<String>,
     /// The line that drops whole turns of A, then turns A at G0 speed to zero
     /// by what is left, sign kept.
-    #[serde(default)]
     pub return_a: Option<String>,
     /// Longest line the controller reads, without the line ending.
     pub max_line_length: Option<usize>,
+    pub firmware: Firmware,
+}
+
+/// How the controller reads F, above all on G0, see the methods.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Firmware {
+    /// LinuxCNC, GRBL, Mach3.
+    #[default]
+    Standard,
+    /// Also Makera's own firmware.
+    Smoothieware,
+    /// Makera's community firmware. A G0 without F moves at seek_rate (mm/min,
+    /// or degrees/min when only A moves).
+    MakeraCommunity { seek_rate: f64 },
+}
+
+impl Firmware {
     /// F on a G0 line sets the speed of G0 only, and a line with only an F
-    /// means G1. So it is in Smoothieware, and lines of which that would drop
-    /// a part are refused.
-    #[serde(default)]
-    pub rapid_has_own_feed: bool,
-    /// A G0 without F moves at this speed (mm/min, or degrees/min when only A
-    /// moves), and an F on a G0 counts for that line only. So it is in the
-    /// community Makera firmware, which also follows G93 and halts at G20: G93
-    /// is accepted and G20 refused where this is set. Only with
-    /// rapid_has_own_feed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seek_rate: Option<f64>,
+    /// means G1. Lines of which that would drop a part are refused, and so are
+    /// arcs with R.
+    pub fn own_rapid_feed(self) -> bool {
+        self != Firmware::Standard
+    }
+
+    /// The speed of a G0 without F, where the machine has such a setting.
+    pub fn seek_rate(self) -> Option<f64> {
+        match self {
+            Firmware::MakeraCommunity { seek_rate } => Some(seek_rate),
+            _ => None,
+        }
+    }
+
+    /// An F on a G0 counts for that line only.
+    pub fn rapid_f_per_line(self) -> bool {
+        self.seek_rate().is_some()
+    }
+
+    /// G93 would be run as G94, so it is refused.
+    pub fn ignores_g93(self) -> bool {
+        self == Firmware::Smoothieware
+    }
+
+    pub fn halts_at_g20_and_f0(self) -> bool {
+        matches!(self, Firmware::MakeraCommunity { .. })
+    }
+
+    /// In G93, an arc shorter than the pieces that the firmware cuts it into.
+    pub fn stalls_on_short_arcs(self) -> bool {
+        matches!(self, Firmware::MakeraCommunity { .. })
+    }
+}
+
+/// A dialect as a file has it, also one from before `firmware`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DialectFile {
+    drop_turns: Option<String>,
+    return_a: Option<String>,
+    max_line_length: Option<usize>,
+    firmware: Option<Firmware>,
+    rapid_has_own_feed: Option<bool>,
+    seek_rate: Option<f64>,
+}
+
+impl TryFrom<DialectFile> for Dialect {
+    type Error = &'static str;
+
+    fn try_from(file: DialectFile) -> std::result::Result<Dialect, &'static str> {
+        let firmware = match (file.firmware, file.rapid_has_own_feed, file.seek_rate) {
+            (Some(firmware), None, None) => firmware,
+            (Some(_), ..) => return Err("firmware replaces rapid_has_own_feed and seek_rate"),
+            (None, Some(true), Some(seek_rate)) => Firmware::MakeraCommunity { seek_rate },
+            (None, _, Some(_)) => return Err("a seek rate needs rapid_has_own_feed"),
+            (None, Some(true), None) => Firmware::Smoothieware,
+            (None, _, None) => Firmware::Standard,
+        };
+        let DialectFile { drop_turns, return_a, max_line_length, .. } = file;
+        Ok(Dialect { drop_turns, return_a, max_line_length, firmware })
+    }
 }
 
 /// What an F word says about a move.
@@ -43,7 +110,7 @@ pub enum Feed {
     Speed(f64),
     /// The minutes that the whole move takes, G93.
     Minutes(f64),
-    /// The F of a G0 that counts for its line only, see Dialect::seek_rate:
+    /// The F of a G0 that counts for its line only, see Firmware::rapid_f_per_line:
     /// mm/min along XYZ, or degrees/min when only A moves.
     Rapid(f64),
 }
@@ -133,11 +200,8 @@ impl Machine {
             let letter = ['X', 'Y', 'Z', 'A'][index];
             positive(&format!("speed limit of axis {letter}"), self.max_rate[index])?;
         }
-        if let Some(rate) = self.dialect.seek_rate {
+        if let Some(rate) = self.dialect.firmware.seek_rate() {
             positive("seek rate", rate)?;
-            if !self.dialect.rapid_has_own_feed {
-                return Err(Error::new("a seek rate needs rapid_has_own_feed"));
-            }
         }
         if self.dialect.max_line_length == Some(0) {
             return Err(Error::new("maximum line length must be more than zero"));
@@ -163,7 +227,7 @@ impl Machine {
     /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
-        let feed = feed.or(self.dialect.seek_rate.map(Feed::Rapid));
+        let feed = feed.or(self.dialect.firmware.seek_rate().map(Feed::Rapid));
         let fastest = self.limit_minutes(from, to);
         match feed {
             Some(feed) => fastest.max(self.feed_minutes(from, to, path_mm, feed)),

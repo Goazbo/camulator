@@ -10,7 +10,7 @@ use camulator::gcode::{
     parse, ControllerState, LineContent, Motion, Move, Plane, Program, Warning,
 };
 use camulator::geom::Axes;
-use camulator::machine::{Dialect, Feed};
+use camulator::machine::{Dialect, Feed, Firmware};
 use common::{seeded, Random, ZERO};
 
 /// A start position with a different value on every axis.
@@ -1619,8 +1619,12 @@ fn much_random_and_damaged_input_does_not_panic() {
 
 // ---------------------------------------------------------------- F and G0
 
+fn smoothieware() -> Dialect {
+    Dialect { firmware: Firmware::Smoothieware, ..Dialect::default() }
+}
+
 fn feeds_if(text: &str, rapid_has_own_feed: bool) -> Vec<Option<f64>> {
-    let dialect = Dialect { rapid_has_own_feed, ..Dialect::default() };
+    let dialect = if rapid_has_own_feed { smoothieware() } else { Dialect::default() };
     let moves = parse_with(text, ZERO, &dialect).moves;
     moves.iter().map(|m| m.feed.map(|_| speed(m))).collect()
 }
@@ -1645,7 +1649,7 @@ fn a_line_with_only_f_means_g1_if_g0_has_its_own_feed() {
 
 #[test]
 fn a_cut_whose_only_f_was_on_a_g0_has_no_feed() {
-    let dialect = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    let dialect = smoothieware();
     assert_eq!(parse("G0 X1 F3000\nG1 X2\n", ZERO, &dialect).unwrap_err().line, Some(1));
 }
 
@@ -1653,7 +1657,7 @@ fn a_cut_whose_only_f_was_on_a_g0_has_no_feed() {
 /// follow one that has no use for them. Makera's sources were read for these.
 #[test]
 fn a_line_of_which_smoothieware_drops_a_part_is_refused() {
-    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    let smoothie = smoothieware();
     let with = |line: &str| parse(&format!("G90 G0 X0\nF100\n{line}\n"), ZERO, &smoothie);
     for line in [
         "G17 X10", "G1 G17 X10", "G90 X10", "G54 X10", "G21 F300", "G90 F300", "M8 X10", "M3 S100 X10",
@@ -1677,7 +1681,7 @@ fn a_line_of_which_smoothieware_drops_a_part_is_refused() {
 /// It reads the center from I, J and K alone, and without them goes straight.
 #[test]
 fn an_arc_with_r_is_refused_for_smoothieware() {
-    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    let smoothie = smoothieware();
     for (line, good) in [("G2 X10 R5", false), ("G3 X10 Y0 R-8", false), ("G2 X10 I5", true)] {
         let text = format!("G0 X0 Y0 Z0\nG1 F100\n{line}\n");
         assert_eq!(parse(&text, ZERO, &smoothie).is_ok(), good, "{line}");
@@ -1689,7 +1693,7 @@ fn an_arc_with_r_is_refused_for_smoothieware() {
 /// first. LinuxCNC has an order of its own, in which the move is last.
 #[test]
 fn what_smoothieware_would_do_after_the_move_is_refused() {
-    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    let smoothie = smoothieware();
     for line in [
         "G1 X10 F100 G20", "X10 G21", "G2 X10 Y0 I5 F100 G18", "G1 X10 G17", "G0 X10 T1 M6", "G1 X10 M6",
         "G1 X10 F100 G28", "G0 X10 G53", "G1 X10 G54", "G1 X10 G94", "G1 F100 G20", "F100 G20",
@@ -1850,7 +1854,7 @@ fn g93_and_g94_are_modes_not_barriers() {
 
 #[test]
 fn g93_is_refused_where_g0_has_its_own_feed() {
-    let smoothie = Dialect { rapid_has_own_feed: true, ..Dialect::default() };
+    let smoothie = smoothieware();
     for text in ["G93\n", "G0 X1\nG93 G1 X2 F2\n"] {
         let error = parse(text, ZERO, &smoothie).expect_err(text);
         assert!(error.message.contains("G93"), "{}", error.message);
@@ -1865,8 +1869,7 @@ fn g93_is_refused_where_g0_has_its_own_feed() {
 /// changes for longer than its line, G93 works and G20 halts.
 fn community() -> Dialect {
     Dialect {
-        rapid_has_own_feed: true,
-        seek_rate: Some(2000.0),
+        firmware: Firmware::MakeraCommunity { seek_rate: 2000.0 },
         drop_turns: Some("G92.4 A0 S0".to_string()),
         return_a: Some("G92.4 A0 R0".to_string()),
         ..Dialect::default()

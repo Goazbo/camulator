@@ -11,7 +11,7 @@ use camulator::geom::{Axes, LineId};
 use camulator::job::{
     estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation, Stops,
 };
-use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
+use camulator::machine::{Dialect, Feed, FeedRule, Firmware, Machine, RotaryAxis};
 use camulator::optimize::{
     heights, line_fates, Heights, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
 };
@@ -179,8 +179,7 @@ fn unusual_job() -> Job {
             drop_turns: Some("G92.4 A0 S0".to_string()),
             return_a: None,
             max_line_length: Some(63),
-            rapid_has_own_feed: true,
-            seek_rate: Some(2500.0),
+            firmware: Firmware::MakeraCommunity { seek_rate: 2500.0 },
         },
     };
     let v = CutterShape::V { angle: 90.0, tip_diameter: 0.2, diameter: 6.35 };
@@ -1301,7 +1300,7 @@ fn the_time_of_g0_counts_its_speed() {
     assert!((minutes(&simulate(&modal)) - slow).abs() < 1e-9);
     // Elsewhere F on a G0 line is the feed, and G0 runs at the limits.
     let mut usual = z1_job("G0 X0 Y0 Z15 A0\nG0 X30 F60\n");
-    usual.machine.dialect.rapid_has_own_feed = false;
+    usual.machine.dialect.firmware = Firmware::Standard;
     assert_eq!(minutes(&simulate(&usual)), fast);
     assert_eq!(g0_speeds(&usual.gcode, &usual), [None, None]);
 }
@@ -1790,7 +1789,7 @@ fn a_4_axis_program_is_optimized_on_each_makera_profile() {
         assert!(done.report.passed, "{profile}: {:?}", done.report);
         assert!(saved_minutes(&done) > 0.0, "{profile}: {}", done.gcode);
         assert!(!done.plan.edits.is_empty() && minutes(&before) > 0.0, "{profile}");
-        if job.machine.dialect.seek_rate.is_some() {
+        if job.machine.dialect.firmware.seek_rate().is_some() {
             let new = done.gcode.lines().filter(|l| l.starts_with("G0"));
             assert!(new.clone().count() > 0 && new.clone().all(|l| !l.contains('F')), "{}", done.gcode);
         }

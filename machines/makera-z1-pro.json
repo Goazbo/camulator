@@ -14,6 +14,6 @@
     "drop_turns": "G92.4 A0 S0",
     "return_a": "G92.4 A0 R0",
     "max_line_length": 63,
-    "rapid_has_own_feed": true
+    "firmware": "Smoothieware"
   }
 }

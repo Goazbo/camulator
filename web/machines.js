@@ -11,11 +11,11 @@ const NEW = {
   max_rate: [1000, 1000, 600, 3600],
   rapid_is_straight: false,
   decimals: 3,
-  dialect: { drop_turns: null, return_a: null, max_line_length: null, rapid_has_own_feed: false },
+  dialect: { drop_turns: null, return_a: null, max_line_length: null, firmware: "Standard" },
 };
 // The numbers of the Makera Z1 profile.
 const TURN = { extra: 30, min_radius: 1, rotary_only_max: 360 };
-const OPTIONAL = ["dialect.drop_turns", "dialect.return_a", "dialect.max_line_length", "dialect.seek_rate"]; // empty is null
+const OPTIONAL = ["dialect.drop_turns", "dialect.return_a", "dialect.max_line_length"]; // empty is null
 
 /// A file name that the server takes, and that no other profile has.
 function fileFor(name, taken) {
@@ -40,6 +40,7 @@ export function machineDialog({ presets, isChosen, listed }) {
   const fields = [...form.querySelectorAll("[data-key]")];
   const hasRotary = $("#machRotary");
   const rule = $("#machRule");
+  const firmware = $("#machFirmware");
   // What is listed: {file, machine}, {file, broken} or {builtin, machine}.
   let items = [];
   let item = null;     // the one that is shown; a new one has no file
@@ -47,6 +48,7 @@ export function machineDialog({ presets, isChosen, listed }) {
   let untouched = "";
   let rotary = null;   // kept while the axis is off
   let turn = null;     // kept while another rule is chosen
+  let community = null; // kept while another controller is chosen
   let saving = false;
 
   const dirty = () => Boolean(item && !item.builtin && !item.broken)
@@ -66,7 +68,7 @@ export function machineDialog({ presets, isChosen, listed }) {
     const has = Boolean(draft?.rotary);
     for (const part of form.querySelectorAll("[data-rotary]")) part.hidden = !has;
     for (const part of form.querySelectorAll("[data-turn]")) part.hidden = !has || rule.value !== "TurnLength";
-    for (const part of form.querySelectorAll("[data-own-feed]")) part.hidden = !draft?.dialect.rapid_has_own_feed;
+    for (const part of form.querySelectorAll("[data-community]")) part.hidden = !draft?.dialect.firmware.MakeraCommunity;
     $("#machCopy").disabled = !draft;
     $("#machDelete").disabled = !item || item.builtin || !item.file;
     $("#machSave").disabled = !draft || item.builtin || saving;
@@ -83,6 +85,8 @@ export function machineDialog({ presets, isChosen, listed }) {
     const feedRule = draft?.rotary?.feed_rule;
     hasRotary.checked = Boolean(draft?.rotary);
     rule.value = !feedRule ? "Path" : typeof feedRule === "string" ? feedRule : "TurnLength";
+    const own = draft?.dialect.firmware ?? "Standard";
+    firmware.value = typeof own === "string" ? own : "MakeraCommunity";
     // Built in ones can be read and copied, not changed.
     const fixed = !draft || item.builtin;
     for (const element of form.elements) {
@@ -112,6 +116,9 @@ export function machineDialog({ presets, isChosen, listed }) {
     untouched = JSON.stringify(draft);
     rotary = structuredClone(draft?.rotary ?? NEW.rotary);
     turn = structuredClone(typeof draft?.rotary?.feed_rule === "object" ? draft.rotary.feed_rule : TURN);
+    // No number is made up for the seek rate: it has to be entered.
+    community = structuredClone(draft?.dialect.firmware.MakeraCommunity
+      ? draft.dialect.firmware : { MakeraCommunity: { seek_rate: NaN } });
     fail(next?.broken ?? "");
     status("");
     showList();
@@ -156,15 +163,15 @@ export function machineDialog({ presets, isChosen, listed }) {
       draft.rotary.feed_rule = rule.value === "TurnLength" ? turn : rule.value;
       return showForm();
     }
+    if (target === firmware) {
+      if (draft.dialect.firmware.MakeraCommunity) community = draft.dialect.firmware;
+      draft.dialect.firmware = firmware.value === "MakeraCommunity" ? community : firmware.value;
+      return showForm();
+    }
     const [object, key] = lookup(target.dataset.key);
     if (target.type === "checkbox") object[key] = target.checked;
     else if (target.value === "" && OPTIONAL.includes(target.dataset.key)) object[key] = null;
     else object[key] = target.type === "number" ? Number(target.value || NaN) : target.value;
-    if (target.id === "machOwnFeed") {
-      // It means nothing without.
-      if (!target.checked) delete draft.dialect.seek_rate;
-      showForm();
-    }
     if (target.name === "name" && !item.file) showList();
   };
 

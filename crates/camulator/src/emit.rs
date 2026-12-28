@@ -210,7 +210,7 @@ impl<'a> Writer<'a> {
                 text = Cow::Owned(restored);
             }
         }
-        self.modes.read(&text, self.machine.dialect.rapid_has_own_feed);
+        self.modes.read(&text, self.machine.dialect.firmware.own_rapid_feed());
         self.out.push_str(&text);
         self.follow_ending(line);
         Ok(())
@@ -403,7 +403,7 @@ impl<'a> Writer<'a> {
         if let Motion::Arc { sweep, .. } = &mut motion {
             *sweep *= b - a;
         }
-        let tiny = matches!(feed, Some(Feed::Minutes(_))) && self.machine.dialect.seek_rate.is_some();
+        let tiny = matches!(feed, Some(Feed::Minutes(_))) && self.machine.dialect.firmware.stalls_on_short_arcs();
         if tiny && too_short_an_arc(m, b - a) {
             motion = Motion::Linear;
         }
@@ -558,7 +558,7 @@ impl<'a> Writer<'a> {
 
     /// What the controller has for the speed of G0, or of the other moves.
     fn current_feed(&mut self, code: u8) -> &mut Option<f64> {
-        if code == 0 && self.machine.dialect.rapid_has_own_feed {
+        if code == 0 && self.machine.dialect.firmware.own_rapid_feed() {
             &mut self.modes.rapid_feed
         } else {
             &mut self.modes.feed
@@ -650,10 +650,10 @@ impl<'a> Writer<'a> {
             words.push(feed);
             // An F that counts for its line only must stay on it.
             let own = self.modes.inverse_time
-                || self.modes.motion == Some(0) && self.machine.dialect.seek_rate.is_some();
+                || self.modes.motion == Some(0) && self.machine.dialect.firmware.rapid_f_per_line();
             if !own && fitted(&words, self.machine).is_none() {
                 let mut feed = words.split_off(words.len() - 1);
-                if self.modes.motion == Some(0) && self.machine.dialect.rapid_has_own_feed {
+                if self.modes.motion == Some(0) && self.machine.dialect.firmware.own_rapid_feed() {
                     feed.insert(0, "G0".to_string());
                 }
                 self.push_words(&feed)?;
@@ -675,7 +675,7 @@ impl<'a> Writer<'a> {
     /// Sets what the replaced lines had set. G2 and G3 are left to the next line
     /// that relies on them, and so is G1 in G93, where it may not stand without
     /// its own F. F is never on a line with G0, except to set the speed of G0
-    /// where that has its own, see Dialect. A kept line then finds the speed it
+    /// where that has its own, see Firmware. A kept line then finds the speed it
     /// had.
     fn restore(&mut self, target: &ControllerState, states_motion: bool) -> Result<()> {
         let mut words = Vec::new();
@@ -718,7 +718,7 @@ impl<'a> Writer<'a> {
             self.modes.absolute = target.absolute;
         }
         // With more words behind it, a line that begins with F is refused.
-        let own = self.machine.dialect.rapid_has_own_feed;
+        let own = self.machine.dialect.firmware.own_rapid_feed();
         if own && words.len() > 1 && words[0].starts_with('F') {
             let feed = words.remove(0);
             self.push_words(&[feed])?;

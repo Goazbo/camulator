@@ -248,8 +248,12 @@
           <div class="field wide"><label for="machDrop" data-tip="A line that drops whole turns of A without moving it, such as G92.4 A0 S0. Empty: there is none.">Line that drops turns</label><input id="machDrop" type="text" spellcheck="false" autocomplete="off" data-key="dialect.drop_turns"></div>
           <div class="field wide"><label for="machReturn" data-tip="A line that drops whole turns of A, then turns A to 0 by what is left at G0 speed, such as G92.4 A0 R0. Empty: there is none.">Line that returns A</label><input id="machReturn" type="text" spellcheck="false" autocomplete="off" data-key="dialect.return_a"></div>
           <div class="field"><label for="machLength" data-tip="The longest line that the controller reads, in characters, without the line ending. Empty: no limit.">Longest line</label><input id="machLength" type="number" step="1" data-key="dialect.max_line_length" min="1"></div>
-          <div class="field"><label for="machOwnFeed" data-tip="F on a G0 line sets the speed of G0 only, and a line with only an F means G1, as in Smoothieware. Lines of which that would drop a part are then refused.">F on G0 is separate</label><input id="machOwnFeed" type="checkbox" data-key="dialect.rapid_has_own_feed"></div>
-          <div class="field" data-own-feed><label for="machSeek" data-tip="For the community Makera firmware: the speed of a G0 without F, default_seek_rate in its settings. An F on a G0 then counts for that line only, G93 is accepted, and G20 is refused. Empty: another firmware.">Seek rate</label><input id="machSeek" type="number" step="any" data-key="dialect.seek_rate"><i>mm/min</i></div>
+          <div class="field wide"><label for="machFirmware" data-tip="How the controller reads F. Smoothieware: F on a G0 line sets the speed of G0 only, and a line with only an F means G1; lines of which that would drop a part are refused. Makera community: the same, but an F on a G0 counts for that line only, G93 is accepted, and G20 is refused.">Controller</label><select id="machFirmware">
+            <option value="Standard">Standard (LinuxCNC, GRBL, Mach3)</option>
+            <option value="Smoothieware">Smoothieware, Makera's own firmware</option>
+            <option value="MakeraCommunity">Makera community firmware</option>
+          </select></div>
+          <div class="field" data-community><label for="machSeek" data-tip="The speed of a G0 without F, default_seek_rate in the settings of the firmware.">Seek rate</label><input id="machSeek" type="number" step="any" required data-key="dialect.firmware.MakeraCommunity.seek_rate"><i>mm/min</i></div>
         </section>
       </div>
     </form>

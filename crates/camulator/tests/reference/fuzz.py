@@ -462,10 +462,11 @@ def random_machine(r, machine):
     machine["dialect"] = {"drop_turns": "G92.4 A0 S0" if r.random() < 0.3 else None,
                           "return_a": "G92.4 A0 R0" if r.random() < 0.3 else None,
                           "max_line_length": r.choice((None, None, 63, 48)),
-                          "rapid_has_own_feed": r.random() < 0.5}
+                          "firmware": "Smoothieware" if r.random() < 0.5 else "Standard"}
     # The community Makera firmware
-    if machine["dialect"]["rapid_has_own_feed"] and r.random() < 0.5:
-        machine["dialect"]["seek_rate"] = r.choice((800.0, 2000.0, 3000.0))
+    if machine["dialect"]["firmware"] == "Smoothieware" and r.random() < 0.5:
+        seek = r.choice((800.0, 2000.0, 3000.0))
+        machine["dialect"]["firmware"] = {"MakeraCommunity": {"seek_rate": seek}}
         if r.random() < 0.6:
             machine["rotary"]["feed_rule"] = "SurfaceSpeed"
 
@@ -512,7 +513,7 @@ def generate(seed, profiles):
     else:
         random_machine(r, machine)
     dialect = machine["dialect"]
-    own = dialect["rapid_has_own_feed"]
+    own, seek = e2e.own_feed(dialect), e2e.seek_rate(dialect)
     drop, back = [turning and dialect.get(k) for k in ("drop_turns", "return_a")]
 
     p = Program(r, box, safe, turning, own)
@@ -549,10 +550,10 @@ def generate(seed, profiles):
     if r.random() < 0.5:
         p.add("M2" if r.random() < 0.5 else "M30")
     # Makera's own firmware ignores G93. The community's knows it.
-    if not own and r.random() < 0.6 or dialect.get("seek_rate") and r.random() < 0.4:
+    if not own and r.random() < 0.6 or seek and r.random() < 0.4:
         p.lines = inverse_time(r, p.lines, header, alone=own)
     if own:
-        p.lines = tagged(p.lines, dialect["max_line_length"], dialect.get("seek_rate"))
+        p.lines = tagged(p.lines, dialect["max_line_length"], seek)
     ending = "\r\n" if r.random() < 0.15 else "\n"
     gcode = ending.join(p.lines) + (ending if r.random() < 0.9 else "")
 
@@ -591,7 +592,7 @@ def wrong_rapids(job, output):
     """The speed of G0, where it has its own: a G0 line that is kept runs at the
     input's, none is faster than the input's fastest, and the program leaves the
     input's behind. With a seek rate, a new G0 has no F and none is left."""
-    seek = job["machine"]["dialect"].get("seek_rate")
+    seek = e2e.seek_rate(job["machine"]["dialect"])
 
     def read(text):
         rows = list(e2e.rapid_lines(text.rstrip("\r\n"), seek))
@@ -1003,7 +1004,7 @@ def check(tools, args, job, jobtext, name="case"):
     if output == job["gcode"]:
         result.seen["output is the input"] += 1
         return result
-    if job["machine"]["dialect"]["rapid_has_own_feed"]:
+    if e2e.own_feed(job["machine"]["dialect"]):
         result.seen["edited with a speed of G0 of its own"] += 1
         wrong = wrong_rapids(job, output)
         if wrong:
