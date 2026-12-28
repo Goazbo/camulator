@@ -288,7 +288,10 @@ impl<'a> Writer<'a> {
         };
         let behind = 360.0 * self.turns.program as f64;
         let apart = after_drop_turns(seen) - after_drop_turns(seen - behind);
-        self.turns.program = (apart / 360.0).round() as i64;
+        let left = (apart / 360.0).round() as i64;
+        // The controller forgets as many on the machine as in the program.
+        self.turns.machine -= self.turns.program - left;
+        self.turns.program = left;
     }
 
     // ------------------------------------------------------------ edits

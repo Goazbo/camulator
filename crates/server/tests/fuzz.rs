@@ -30,7 +30,6 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use camulator::analysis::{highest_loads, histogram, lines_in_range, rapid_cut_lines, totals};
-use camulator::gcode::parse;
 use camulator::job::{estimate_bytes, Job, Optimized, Simulation};
 use camulator::optimize::heights;
 use camulator::mesh;
@@ -635,22 +634,31 @@ fn sequence(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
                 }
             },
             8 => {
-                let reply = case.expect("GET", "/api/job/estimate", b"", &[200, 400])?;
+                let estimate = case.expect("GET", "/api/job/estimate", b"", &[200])?.json()?;
                 let job: Job = serde_json::from_value(held.clone()).map_err(|e| e.to_string())?;
-                let program = parse(&job.gcode, job.start, &job.machine.dialect);
-                let want = program.map(|p| {
-                    {
-                        let h = heights(&p, &job.machine, &job.stock);
-                        let retract = json!({"lowest": h.lowest, "recommended": h.recommended,
-                                             "highest": h.highest});
-                        json!({"bytes": estimate_bytes(&job.stock, job.voxel),
-                               "tools_used": p.tools_used(), "retract": retract})
-                    }
+                let checked = job.check();
+                let tools_used = checked.program.as_ref().map(|p| p.tools_used());
+                let of_stock = checked.program.as_ref().filter(|_| job.stock.validate().is_ok());
+                let retract = of_stock.map(|p| {
+                    let h = heights(p, &job.machine, &job.stock);
+                    json!({"lowest": h.lowest, "recommended": h.recommended, "highest": h.highest})
                 });
-                match want {
-                    Ok(want) if reply.status == 200 && reply.json()? == want => {}
-                    Err(_) if reply.status == 400 => {}
-                    _ => return fail("results: estimate is not the library's".to_string()),
+                // Without the tool numbers that have no tool.
+                let problems: Vec<_> = checked
+                    .problems
+                    .iter()
+                    .filter(|p| {
+                        let number = p.setting.strip_prefix("tools.").and_then(|n| n.parse().ok());
+                        number.map_or(true, |n: u32| job.tools.contains_key(&n))
+                    })
+                    .collect();
+                if estimate["bytes"] != json!(estimate_bytes(&job.stock, job.voxel))
+                    || estimate["tools_used"] != json!(tools_used)
+                    || estimate["retract"] != json!(retract)
+                    || estimate["problems"] != json!(problems)
+                    || estimate["ranges"] != json!(checked.program.as_ref().and_then(|p| job.ranges(p)))
+                {
+                    return fail("results: estimate is not the library's".to_string());
                 }
             }
             9 => odd_query(case, simulated.is_some(), optimized.is_some())?,
@@ -1088,10 +1096,9 @@ fn broken_json(case: &mut Case) -> Check {
         if tools {
             continue;
         }
-        let estimate = case.expect("GET", "/api/job/estimate", b"", &[200, 400])?;
+        let estimate = case.expect("GET", "/api/job/estimate", b"", &[200])?;
         // Only what is small enough to be run here.
-        let small = estimate.status == 400
-            || estimate.json()?["bytes"].as_u64().map_or(true, |b| b < 50 << 20);
+        let small = estimate.json()?["bytes"].as_u64().map_or(true, |b| b < 50 << 20);
         let fine = held.0["granularity"].as_f64().is_some_and(|g| g > 0.0 && g < 0.01);
         if !small || fine {
             case.count("mutated job too big to run");
@@ -1145,7 +1152,7 @@ fn storm(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Check {
                             6 => ("GET", "/api/result/mesh?which=after&at=3", b"", &[200, 409]),
                             7 => ("GET", "/api/optimized", b"", &[200, 409]),
                             8 => ("GET", "/api/optimized/gcode", b"", &[200, 409]),
-                            9 => ("GET", "/api/job/estimate", b"", &[200, 400]),
+                            9 => ("GET", "/api/job/estimate", b"", &[200]),
                             10 => ("PUT", "/api/tools", br#"{"tools": []}"#, &[204]),
                             _ => ("GET", "/api/result/segments", b"", &[200, 409]),
                         };
@@ -1230,7 +1237,7 @@ fn files_in_place(server: &Server) -> Check {
     let outer = names(&server.dir.0);
     let data = names(&server.data());
     let good = outer == ["data", "secret.txt"]
-        && data.iter().all(|n| n == "machines" || n == "tools.json")
+        && data.iter().all(|n| ["job.json", "machines", "tools.json"].contains(&n.as_str()))
         && std::fs::read_to_string(server.dir.file("secret.txt")).ok().as_deref() == Some(SECRET);
     if good {
         Ok(())

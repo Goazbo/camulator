@@ -1,18 +1,19 @@
 //! All user settings, save/load, runs the whole pipeline.
 
+mod check;
 mod pipeline;
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{Analysis, Settings};
+use crate::analysis::{Analysis, Class, Settings};
 use crate::emit::emit;
 use crate::files::{file_error, read_json, replace_file};
-use crate::gcode::Program;
-use crate::geom::{sane, zero_or_more, Axes, Error, Result};
+use crate::gcode::{parse, Program};
+use crate::geom::{Axes, Error, Result};
 use crate::machine::Machine;
-use crate::optimize::{heights, plan, Heights, OptimizeSettings, Plan, MIN_GAP};
+use crate::optimize::{heights, plan_checked, Heights, OptimizeSettings, Plan};
 use crate::segment::Segment;
 use crate::sim::{Progress, ToolMap};
 use crate::stock::Stock;
@@ -20,10 +21,15 @@ use crate::tool::Tool;
 use crate::verify::{bounds, Report, Side};
 use crate::voxel::VoxelGrid;
 
+pub use check::{Checked, Problem, Range, Ranges, Stops};
 pub use pipeline::{estimate_bytes, Limits};
 
 /// The most threads of a run, whatever the job states.
 const MAX_WORKERS: usize = 64;
+
+/// Why a program for which Simulation::misses_stock holds is not optimized: all
+/// of it would go, and that would pass the verification.
+pub const MISSES_STOCK: &str = "the program never touches the stock: check the X, Y and Z zero";
 
 /// Everything the user enters. Saved as one file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +55,16 @@ pub struct Simulation {
     /// many, one of each block of n x n x n.
     pub grid: VoxelGrid,
     pub analysis: Analysis,
+}
+
+impl Simulation {
+    /// Whether there are feed moves, and neither they nor a G0 come near the
+    /// stock, as with a wrong zero.
+    pub fn misses_stock(&self) -> bool {
+        self.segments.iter().any(|s| !s.rapid)
+            && self.analysis.rapid_cuts.is_empty()
+            && self.analysis.results.iter().all(|r| r.class == Class::Air)
+    }
 }
 
 #[derive(Debug)]
@@ -86,8 +102,13 @@ impl Job {
 
     #[doc(hidden)]
     pub fn simulate_within(&self, limits: &Limits, progress: &dyn Progress) -> Result<Simulation> {
-        let tools = self.checked_tools()?;
-        Ok(self.run_pipeline(&self.gcode, None, &tools, limits, progress)?.0)
+        let checked = self.check();
+        if let Some(problem) = checked.problems.iter().find(|p| p.stops == Stops::Simulate) {
+            return Err(problem.error());
+        }
+        // Without a program there is such a problem.
+        let program = checked.program.ok_or_else(|| Error::new("the program does not parse"))?;
+        Ok(self.run_pipeline(program, None, &self.cutters(), limits, progress)?.0)
     }
 
     /// Plans, emits, simulates the output and compares.
@@ -102,9 +123,14 @@ impl Job {
         before: &Simulation,
         progress: &dyn Progress,
     ) -> Result<Optimized> {
-        self.check_gaps()?;
-        let tools = self.checked_tools()?;
-        let plan = plan(
+        if let Some(problem) = self.check().problems.first() {
+            return Err(problem.error());
+        }
+        if before.misses_stock() {
+            return Err(Error::new(MISSES_STOCK));
+        }
+        let tools = self.cutters();
+        let plan = plan_checked(
             &before.program,
             &before.segments,
             &before.analysis,
@@ -114,8 +140,9 @@ impl Job {
         )?;
         let gcode = emit(&before.program, &plan, &self.machine)?;
         let original = Some(before.segments.as_slice());
+        let program = parse(&gcode, self.start, &self.machine.dialect)?;
         let (simulation, comparison) =
-            self.run_pipeline(&gcode, original, &tools, limits, progress)?;
+            self.run_pipeline(program, original, &tools, limits, progress)?;
         let mut report = comparison.report(&before.segments, &simulation.segments);
         let heights = heights(&before.program, &self.machine, &self.stock);
         let retract_z = self.optimize.retract_z.unwrap_or(heights.recommended);
@@ -133,6 +160,10 @@ impl Job {
         Ok(Optimized { gcode, plan, simulation, report, heights, retract_z })
     }
 
+    fn cutters(&self) -> ToolMap {
+        self.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect()
+    }
+
     /// The analysis settings as used: the air margin is at least one voxel,
     /// whatever the job states. Voxel centers stand for material up to most of
     /// a voxel away, so less would call thin cuts air, which the check on the
@@ -142,53 +173,6 @@ impl Job {
         let air_margin = self.analysis.air_margin.max(self.voxel);
         let workers = self.analysis.workers.min(MAX_WORKERS);
         Settings { air_margin, workers }
-    }
-
-    /// Refuses gaps so small that a G0 could touch a stock that is a little off.
-    fn check_gaps(&self) -> Result<()> {
-        let OptimizeSettings { plunge_gap, lead_in, .. } = self.optimize;
-        for (name, gap) in [("plunge gap", plunge_gap), ("lead-in", lead_in)] {
-            if gap < MIN_GAP {
-                return Err(Error::new(format!(
-                    "a {name} of {gap} mm is risky: G0 would come too close to the stock; use at least {MIN_GAP} mm"
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// A stock thinner than 2 voxels has few or no voxel centers in it: all
-    /// would be air, and nothing verified.
-    fn check_voxel_fits(&self) -> Result<()> {
-        let bounds = self.stock.bounds();
-        let sides = (0..3).map(|i| bounds.max[i] - bounds.min[i]);
-        let thinnest = sides.fold(f64::INFINITY, f64::min);
-        // Rounding error must not refuse a voxel of exactly half.
-        if 2.0 * self.voxel > thinnest * (1.0 + 1e-9) {
-            return Err(Error::new(format!(
-                "the stock is only {thinnest} mm thick, less than 2 voxels; use a voxel size of at most {} mm",
-                thinnest / 2.0
-            )));
-        }
-        Ok(())
-    }
-
-    /// Checks every setting that no later stage would, or only too late, also
-    /// those of tools that no move uses.
-    fn checked_tools(&self) -> Result<ToolMap> {
-        self.stock.validate()?;
-        self.check_voxel_fits()?;
-        self.machine.validate()?;
-        for (number, tool) in &self.tools {
-            tool.shape
-                .validate()
-                .map_err(|e| Error::new(format!("tool T{number}: {}", e.message)))?;
-        }
-        if !self.start.iter().all(|&v| sane(v)) {
-            return Err(Error::new(format!("start position cannot be {:?}", self.start)));
-        }
-        zero_or_more("air margin", self.analysis.air_margin)?;
-        Ok(self.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect())
     }
 }
 

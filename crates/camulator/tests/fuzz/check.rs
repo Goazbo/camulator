@@ -2,7 +2,7 @@
 
 use camulator::analysis::{highest_loads, Class};
 use camulator::cut::cut;
-use camulator::job::{Job, Limits, Optimized, Simulation};
+use camulator::job::{Job, Limits, Optimized, Simulation, MISSES_STOCK};
 use camulator::machine::Feed;
 use camulator::optimize::{heights, Replacement};
 use camulator::segment::Segment;
@@ -55,7 +55,8 @@ pub fn check(job: &Job, extra: Extra, events: &mut Events) -> Result<bool, Strin
     };
     let done = match job.optimize(&before, &Quiet) {
         Ok(done) => done,
-        Err(e) if allowed(job, &e.message) => {
+        // Random programs may well be all air.
+        Err(e) if allowed(job, &e.message) || (e.message == MISSES_STOCK && before.misses_stock()) => {
             events.add(format!("refused: {}", reason(&e.message)));
             return Ok(false);
         }

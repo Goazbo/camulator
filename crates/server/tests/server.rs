@@ -568,7 +568,13 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     // makes a G0.
     // The program states Z5, above the 0.5 mm over the stock.
     let retract = json!({"lowest": 0.5, "recommended": 5.0, "highest": 5.0});
-    let wanted = json!({"bytes": 128000, "tools_used": [1, 3], "retract": retract});
+    let wanted = json!({
+        "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": [],
+        // Only X of G1 X2 and G1 X3: after M6 the machine may be anywhere. The
+        // stock of 20 x 10 x 5 has Z0 on top.
+        "ranges": {"program": [[2.0, 3.0], null, null],
+                   "stock": [[0.0, 20.0], [-5.0, 5.0], [-5.0, 0.0]]}
+    });
     assert_eq!(server.fetch("/api/job/estimate"), wanted);
     // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540
     // layers and two views of every third voxel.
@@ -582,12 +588,30 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
         assert_eq!(server.fetch("/api/job/estimate")["bytes"], Value::Null, "{voxel}");
     }
 
+    // All that is wrong at once; a tool that is only missing is not listed.
+    let mut wrong = job("G21 G90\nT7 M6\nG1 X2 F100\n");
+    wrong["optimize"]["lead_in"] = json!(0.1);
+    server.set_job(&wrong);
+    let estimate = server.fetch("/api/job/estimate");
+    assert_eq!(estimate["tools_used"], json!([7]));
+    let found = estimate["problems"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{estimate}");
+    assert_keys(&found[0], &["message", "line", "setting", "stops"]);
+    assert_eq!(found[0]["setting"], "optimize.lead_in");
+    assert_eq!(found[0]["stops"], "optimize");
+
     server.set_job(&job("G21 G90\nG0 X1 Y1 Z5\nG81 X2 Y2 Z-1 R1 F100\n"));
-    assert_eq!(server.get("/api/job/estimate").error(400)["line"], 2);
+    let estimate = server.fetch("/api/job/estimate");
+    assert_eq!(estimate["problems"][0]["line"], 2, "{estimate}");
+    assert_eq!(estimate["problems"][0]["stops"], "simulate");
+    assert_eq!(estimate["tools_used"], Value::Null);
+    assert_eq!(estimate["retract"], Value::Null);
     let mut flat_stock = job("");
     flat_stock["stock"]["shape"] = json!({"Box": {"x": 20.0, "y": 10.0, "z": 0.0}});
     server.set_job(&flat_stock);
-    server.get("/api/job/estimate").error(400);
+    let estimate = server.fetch("/api/job/estimate");
+    assert_eq!(estimate["problems"][0]["setting"], "stock", "{estimate}");
+    assert_eq!(estimate["retract"], Value::Null);
 }
 
 // tools and machines
@@ -1200,7 +1224,7 @@ fn the_result_splits_the_time_and_the_histogram_weighs_it() {
     let result = server.fetch("/api/result");
     assert_keys(
         &result,
-        &["segments", "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
+        &["segments", "touches", "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
           "air_minutes", "rapid_cuts", "warnings"],
     );
     assert_eq!(result["segments"], 66);
@@ -1452,4 +1476,82 @@ fn optimize_removes_the_air_and_nothing_else() {
     let warnings = &server.fetch("/api/optimized")["warnings"];
     assert_eq!(warnings[0]["line"], 2, "{warnings}");
     assert!(warnings[0]["message"].as_str().unwrap().contains("never stated"), "{warnings}");
+}
+
+#[test]
+fn a_program_that_misses_the_stock_says_so_and_is_not_optimized() {
+    let server = Server::new();
+    server.simulate(&job(SLOT));
+    assert_eq!(server.fetch("/api/result")["touches"], true);
+    let mut events = server.simulate(&job("T1 M6\nG0 X100 Y0 Z5\nG1 X123 F600\n"));
+    assert_eq!(server.fetch("/api/result")["touches"], false);
+    server.start("optimize");
+    let failed = events.failed("optimize");
+    assert!(failed["message"].as_str().unwrap().contains("never touches the stock"), "{failed}");
+}
+
+// the job is kept
+
+/// A second server on the data directory of `server`, as after a restart.
+fn restarted(server: Server) -> Server {
+    Server::in_dir(server.dir)
+}
+
+#[test]
+fn the_job_is_kept_over_a_restart() {
+    let server = Server::new();
+    let file = server.dir.data().join("job.json");
+    assert!(!file.exists());
+    server.set_job(&job(SLOT));
+    assert_eq!(Job::load(&file).unwrap(), serde_json::from_value(job(SLOT)).unwrap());
+    let server = restarted(server);
+    assert_eq!(server.fetch("/api/job"), job(SLOT));
+    // The results are gone.
+    server.get("/api/result").error(409);
+}
+
+#[test]
+fn an_unreadable_job_file_is_put_aside_and_the_first_job_used() {
+    let first = Server::new().fetch("/api/job");
+    for broken in ["", "{\"gcode\": ", "[1]"] {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.data()).unwrap();
+        std::fs::write(dir.data().join("job.json"), broken).unwrap();
+        let server = Server::in_dir(dir);
+        assert_eq!(server.fetch("/api/job"), first, "{broken:?}");
+        let aside = server.dir.data().join("job.unreadable.json");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), broken);
+        assert!(!server.dir.data().join("job.json").exists());
+    }
+}
+
+#[test]
+fn a_job_that_cannot_be_written_is_not_taken() {
+    let server = Server::new();
+    server.set_job(&job(SLOT));
+    let file = server.dir.data().join("job.json");
+    std::fs::remove_file(&file).unwrap();
+    // Nothing can be renamed over a directory.
+    std::fs::create_dir(&file).unwrap();
+    let message = server.put("/api/job", &job(AIR)).error(500)["message"].to_string();
+    assert!(message.contains("job.json"), "{message}");
+    assert_eq!(server.fetch("/api/job"), job(SLOT));
+}
+
+#[test]
+fn of_jobs_put_at_once_the_one_held_is_on_disk() {
+    let server = Server::new();
+    for round in 0..10 {
+        std::thread::scope(|scope| {
+            for client in 0..4 {
+                let server = &server;
+                // Some long, so that they take longer to write than others.
+                let comment = "(a line)\n".repeat(if client % 2 == 0 { 20_000 } else { 1 });
+                scope.spawn(move || server.set_job(&job(&format!("({round} {client})\n{comment}"))));
+            }
+        });
+        let held = server.fetch("/api/job");
+        let saved = Job::load(&server.dir.data().join("job.json")).unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), held);
+    }
 }

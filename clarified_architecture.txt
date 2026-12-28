@@ -88,6 +88,10 @@ program with more is refused, before any memory is taken. So are more than 5
 million lines. Segmenting can be cancelled. A job's worker count above 64
 counts as 64.
 
+Everything that is wrong with a job is found before a run, all of it at once
+(Job::check): the settings, the program and where they do not fit each other.
+Each problem names its setting, and stops the simulation or only optimize.
+
 A stock thinner than 2 voxels in any direction is refused: it would have few or
 no voxel centers, so all would be air and nothing verified.
 
@@ -457,6 +461,10 @@ restore their effect if their line is deleted.
 
 "Operation" means one gcode line.
 
+A program with feed moves of which none cuts or touches the stock, and no G0
+that cuts, is refused: the zero is wrong, all of it would be taken for air, and
+the verification would pass.
+
 A program that is in inches (G20) at any line is refused with an error that names
 the line. It can still be simulated.
 
@@ -559,8 +567,8 @@ To the part A0, A360 and A10800 are the same. The controller counts turns and
 runs through all of them.
 
 Turns are skipped only where they are never turned back: where a later
-return_a line, or a drop_turns line that leaves the same value with no homing of
-A after it, takes them for free. A must be the input's own value before every
+return_a line, or a drop_turns line that leaves the same value, takes them for
+free: the controller forgets them, so that homing later does not find them. A must be the input's own value before every
 line whose way depends on all of it (G28, G30 and G53 that move A), at M6, an
 unknown M code, G92 A and the end: so a program without a return_a or
 drop_turns line keeps its turns. The return_a line goes by A on the machine,

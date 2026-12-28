@@ -1,9 +1,9 @@
 //! HTTP API, also serves the web UI files. See interfaces.txt for the API.
 //!
-//! One job in memory. Every connection has a thread of its own and carries one
-//! request. A simulate or optimize runs on another thread. All of them share a
-//! state whose lock is only held to look or to swap, never while simulating,
-//! meshing or writing to a socket; results are in an Arc for that.
+//! One job, in memory and in job.json in the data directory. Every connection
+//! has a thread of its own and carries one request. A simulate or optimize runs
+//! on another thread. All of them share a state whose lock is only held to look or to swap, never while simulating,
+//! meshing or writing to a socket or a file; results are in an Arc for that.
 
 mod http;
 mod presets;
@@ -74,8 +74,9 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
             .map_err(|e| fail(format!("create {}", machines.display()), e))?;
         generic_machine().save(&machines.join("generic-3-axis.json"))?;
     }
-    let state = State::new(first_job(&machines));
-    let server = Arc::new(Server { data_dir, state: Mutex::new(state) });
+    let job = saved_job(&data_dir).unwrap_or_else(|| first_job(&machines));
+    let state = State::new(job);
+    let server = Arc::new(Server { data_dir, state: Mutex::new(state), changing: Mutex::new(()) });
 
     std::thread::Builder::new()
         .spawn(move || accept(&listener, &server))
@@ -106,6 +107,24 @@ fn generic_machine() -> Machine {
         decimals: 3,
         dialect: Dialect::default(),
     }
+}
+
+const JOB_FILE: &str = "job.json";
+
+/// The job of the last time. A file that cannot be read is put aside, so that
+/// it does not stop the start and the next job does not replace it.
+fn saved_job(data_dir: &Path) -> Option<Job> {
+    let path = data_dir.join(JOB_FILE);
+    if matches!(path.try_exists(), Ok(false)) {
+        return None;
+    }
+    Job::load(&path)
+        .map_err(|e| {
+            let aside = data_dir.join("job.unreadable.json");
+            let _ = std::fs::rename(&path, &aside);
+            eprintln!("warning: {e}; it is now {}", aside.display());
+        })
+        .ok()
 }
 
 /// Uses the first profile, by file name, that can be read.
@@ -144,6 +163,9 @@ fn first_job(machines: &Path) -> Job {
 struct Server {
     data_dir: std::path::PathBuf,
     state: Mutex<State>,
+    /// Held while the job is written and while a run starts, so that the job on
+    /// disk is the one in memory. Taken before `state`.
+    changing: Mutex<()>,
 }
 
 struct State {
@@ -208,6 +230,10 @@ impl Server {
     fn state(&self) -> MutexGuard<'_, State> {
         // Nothing that could panic half way is done with the lock held.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn changing(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A new event client, which starts with the current state.
@@ -320,7 +346,7 @@ mod tests {
 
     fn server() -> Server {
         let state = State::new(first_job(Path::new("")));
-        Server { data_dir: Default::default(), state: Mutex::new(state) }
+        Server { data_dir: Default::default(), state: Mutex::new(state), changing: Mutex::new(()) }
     }
 
     // Nothing sent over HTTP can make a run panic.

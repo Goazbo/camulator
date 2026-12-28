@@ -6,6 +6,7 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::io::BufRead;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -229,14 +230,21 @@ impl Run {
         assert!((found - expected).abs() < NEAR, "{word}: {found}, not {expected}\n{}", self.stdout);
     }
 
-    /// The count on the "rapid edits" or "relink edits" line.
+    /// The count after "feed moves in air made G0:" and the like.
     #[track_caller]
     fn edits(&self, kind: &str) -> f64 {
-        let lines: Vec<&str> =
-            self.stdout.lines().filter(|l| has_word(l, kind) && has_word(l, "edits")).collect();
-        assert_eq!(lines.len(), 1, "one line about {kind} edits:\n{}", self.stdout);
-        let found = numbers(lines[0]);
-        assert_eq!(found.len(), 1, "{}", lines[0]);
+        let label = match kind {
+            "rapid" => "feed moves in air made G0: ",
+            "relink" => "air passes replaced by a retract: ",
+            _ => "cuts slowed down: ",
+        };
+        let found: Vec<f64> = self
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix(label))
+            .map(|count| count.parse().unwrap())
+            .collect();
+        assert_eq!(found.len(), 1, "one line with {label:?}:\n{}", self.stdout);
         found[0]
     }
 
@@ -286,6 +294,16 @@ fn help_prints_the_usage_on_stdout() {
     for word in ["usage", "analyze", "optimize", "serve"] {
         assert!(has_word(&run.stdout, word), "{word}: {}", run.stdout);
     }
+    // What a JOB is, what serve does, and every option.
+    for text in [
+        "JOB is a JSON file", "program, stock, machine, tools and settings",
+        "web page and prints its address", "job.json", "--gcode FILE ", "--histogram ",
+        "-o OUT ", "--override ", "--address ADDR ",
+    ] {
+        assert!(run.stdout.contains(text), "{text}: {}", run.stdout);
+    }
+    assert_eq!(dir.run(&["-h"]).ok().stdout, run.stdout);
+    assert_eq!(dir.run(&["optimize", "-h"]).ok().stdout, run.stdout);
 }
 
 #[test]
@@ -296,23 +314,27 @@ fn no_arguments_print_the_usage_on_stderr() {
 #[test]
 fn wrong_usage_exits_with_2() {
     let dir = setup(SLOT);
-    let cases: [&[&str]; 13] = [
-        &["frobnicate"],
-        &["--frobnicate"],
-        &["analyze"],
-        &["analyze", "--histogram"],
-        &["analyze", "a.job", "--gcode"],
-        &["analyze", "a.job", "--nope"],
-        &["analyze", "a.job", "a.job"],
-        &["analyze", "a.job", "--override"],
-        &["optimize", "-o", "out.nc"],
-        &["optimize", "a.job"],
-        &["optimize", "a.job", "-o"],
-        &["optimize", "a.job", "-o", "out.nc", "--histogram"],
-        &["serve", "--port", "80"],
+    let cases: [(&[&str], &str); 14] = [
+        (&["frobnicate"], "unknown command frobnicate"),
+        (&["--frobnicate"], "unknown option --frobnicate"),
+        (&["analyze"], "analyze needs a JOB"),
+        (&["analyze", "--histogram"], "analyze needs a JOB"),
+        (&["analyze", "a.job", "--gcode"], "--gcode needs a value"),
+        (&["analyze", "a.job", "--nope"], "unknown option --nope"),
+        (&["analyze", "a.job", "a.job"], "one JOB only, not also a.job"),
+        (&["analyze", "a.job", "--override"], "unknown option --override"),
+        (&["optimize", "-o", "out.nc"], "optimize needs a JOB"),
+        (&["optimize", "a.job"], "optimize needs -o OUT"),
+        (&["optimize", "a.job", "-o"], "-o needs a value"),
+        (&["optimize", "a.job", "-o", "out.nc", "--histogram"], "unknown option --histogram"),
+        (&["optimize", "a.job", "-o", "a", "-o", "b"], "-o is given twice"),
+        (&["serve", "--port", "80"], "unknown option --port"),
     ];
-    for args in cases {
-        dir.run(args).usage_error();
+    for (args, problem) in cases {
+        let run = dir.run(args);
+        let lines: Vec<&str> = run.stderr.lines().collect();
+        assert_eq!(lines, [problem, "for the usage: camulator --help"], "{args:?}");
+        run.usage_error();
     }
     assert_eq!(dir.names(), ["a.job"]);
 }
@@ -321,9 +343,46 @@ fn wrong_usage_exits_with_2() {
 fn serve_with_a_bad_address_is_a_usage_error() {
     let dir = TempDir::new();
     dir.run(&["serve", "--address"]).usage_error();
-    for address in ["nonsense", "127.0.0.1", "127.0.0.1:99999", ""] {
-        dir.run(&["serve", "--address", address]).usage_error();
+    for address in ["nonsense", "127.0.0.1", "127.0.0.1:99999", "", "localhost", "localhost:x"] {
+        let run = dir.run(&["serve", "--address", address]);
+        assert!(run.stderr.starts_with(&format!("not an address: {address}\n")), "{run:?}");
+        run.usage_error();
     }
+}
+
+#[test]
+fn localhost_is_an_address() {
+    let dir = TempDir::new();
+    let mut server = Command::new(env!("CARGO_BIN_EXE_camulator"))
+        .args(["serve", "--address", "localhost:0"])
+        .env("XDG_DATA_HOME", &dir.0)
+        .env("HOME", &dir.0)
+        .env("APPDATA", &dir.0)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the program starts");
+    let mut line = String::new();
+    let stdout = server.stdout.take().expect("piped");
+    std::io::BufReader::new(stdout).read_line(&mut line).unwrap();
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(line.starts_with("http://127.0.0.1:"), "{line:?}");
+}
+
+#[test]
+fn a_gcode_file_as_job_says_how_to_give_it() {
+    let dir = TempDir::new();
+    for name in ["part.nc", "part.GCODE"] {
+        dir.write(name, "G0 X1\n");
+        let error = dir.run(&["analyze", name]).failed();
+        let wanted = format!("{name} is not a job file but looks like gcode");
+        assert!(error.contains(&wanted) && error.contains(&format!("--gcode {name}")), "{error}");
+    }
+    let error = dir.run(&["analyze", "no.nc"]).failed();
+    assert!(error.contains("cannot read job file no.nc"), "{error}");
+    // A job by that name is a job.
+    dir.job("job.nc", &job(SLOT));
+    dir.run(&["analyze", "job.nc"]).ok();
 }
 
 // analyze
@@ -713,4 +772,14 @@ fn a_link_to_an_input_is_that_input() {
     for out in ["soft.nc", "job.nc"] {
         assert_refused(&dir, &["optimize", "a.job", "--gcode", "in.nc", "-o", out]);
     }
+}
+
+#[test]
+fn a_program_that_misses_the_stock_is_a_warning_of_analyze_and_an_error_of_optimize() {
+    let dir = setup("T1 M6\nG0 X100 Y0 Z5\nG1 X123 F60\n");
+    let run = dir.run(&["analyze", "a.job"]).ok();
+    assert!(run.stderr.contains("warning: the program never touches the stock"), "{run:?}");
+    let error = dir.run(&["optimize", "a.job", "-o", "out.nc"]).failed();
+    assert!(error.contains("never touches the stock: check the X, Y and Z zero"), "{error}");
+    assert_eq!(dir.names(), ["a.job"]);
 }

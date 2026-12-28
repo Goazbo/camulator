@@ -61,6 +61,8 @@ errors, to catch typing mistakes.
 
   Tool library, data_dir/tools.json      {"tools": [Tool]}
 
+  The server's job, data_dir/job.json    Job
+
   Machine, data_dir/machines/*.json
     name
     notes               where the numbers come from; shown to the user
@@ -104,7 +106,8 @@ errors, to catch typing mistakes.
 
 --- web API ---
 
-One job in memory, lost on restart. Bodies are JSON (UTF-8) unless noted;
+One job, kept over restarts in data_dir/job.json; the results of runs are lost
+then. Bodies are JSON (UTF-8) unless noted;
 requests with a body carry Content-Length; a job body may be many MB. No
 chunked encoding: responses have Content-Length, and the events stream ends
 with the connection. No keep-alive is needed: the server may take one request
@@ -134,18 +137,41 @@ Job
                              discards the optimized result, and the
                              simulation unless only "optimize" differs. 409
                              while a run is going. A refused PUT changes
-                             nothing.
-  GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T],
+                             nothing, also one whose job cannot be written
+                             (500).
+  GET  /api/job/estimate     200 {"bytes": number | null,
+                                  "tools_used": [T] | null,
                                   "retract": {"lowest", "recommended",
-                                              "highest": Z | null}}
+                                              "highest": Z | null} | null,
+                                  "problems": [{"message",
+                                      "line": number | null, "setting",
+                                      "stops": "simulate" | "optimize"}],
+                                  "ranges": {"program": [X, Y, Z],
+                                             "stock": [X, Y, Z]} | null}
+                             ranges: of the feed moves at known places, and of
+                             the stock, in program coordinates; each X, Y, Z
+                             is [min, max] | null. null for an axis that no
+                             feed move is known for; when A turns, for Y and Z
+                             of both. ranges is null without any such move, a
+                             program that parses or a valid stock.
                              retract: the retract heights of the job; highest:
-                             the original's highest Z.
+                             the original's highest Z. null also if the stock
+                             is invalid.
                              bytes: what a run needs for voxel grids at most;
                              null if the voxel size is unusable.
                              tools_used: T numbers with a feed move, ascending.
-                             400 for an invalid stock or gcode (with line).
+                             tools_used and retract are null if the gcode does
+                             not parse.
+                             problems: all that would stop a run, before one.
+                             "simulate" stops optimize too. setting: a path in
+                             the job, such as "voxel", "tools.1",
+                             "optimize.lead_in" or "gcode". A run fails with
+                             the message of the first of its problems. A tool
+                             number without a tool is not listed (see
+                             tools_used), though it stops a simulation.
 
-First start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
+Start: the job of data_dir/job.json. One that cannot be read is renamed to
+job.unreadable.json. Without one, as at the first start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
 and a machine that GET /api/machines lists (if there is no machines directory,
 it is created with a generic 3 axis profile).
 
@@ -192,8 +218,8 @@ Runs: one at a time.
   POST /api/cancel           204, also when nothing runs. The run ends with a
                              "failed" event.
 
-Everything that is wrong with the job's values is reported by "failed". A run
-that fails or is cancelled leaves no result of its own.
+Everything that is wrong with the job's values is reported by "failed" (and
+before a run by the estimate). A run that fails or is cancelled leaves no result of its own.
 
 
 Events
@@ -224,6 +250,9 @@ Results of the simulation: 409 while there is none.
 
   GET /api/result
       200 {"segments": count,   segment ids are 1..=segments
+           "touches": bool,     false if there are feed moves but neither they
+                                nor a G0 come near the stock, as with a wrong
+                                zero. Optimize then fails.
            "minutes", "rapid_minutes", "cutting_minutes", "contact_minutes",
            "air_minutes",       the last three are feed moves only, and with
                                 rapid_minutes add up to minutes
@@ -300,29 +329,34 @@ Files
   camulator analyze  JOB [--gcode FILE] [--histogram]
   camulator optimize JOB [--gcode FILE] -o OUT [--override]
   camulator serve    [--address ADDR]
-  camulator --help
+  camulator --help, -h
 
 JOB is a saved job file. --gcode uses the text of FILE (UTF-8) instead of the one
 in the job, so that one job serves as the settings for many programs. ADDR is an
-IP address and port. Options may come before or after JOB.
+IP address, or localhost for 127.0.0.1, and port. Options may come before or
+after JOB. A JOB that does not load and is named like gcode (.nc, .gcode, ...)
+is an error that says to give it with --gcode. --help says what these are.
 
 Results go to stdout; warnings, errors and progress to stderr. Progress is shown
 only when stderr is a terminal. Exit codes:
   0  done
   1  "error: message", with the line counted from 1 when there is one
-  2  wrong usage, with the usage on stderr
+  2  wrong usage: a line that names the problem and one that points to --help,
+     on stderr
 
 The wording is free, but each value has its own line, with its key word, and
 stands directly before its unit: "total 0.35 min". Minutes have two decimals.
 
 analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
-           The lines whose G0 cuts material, if any. --histogram: 10 rows
+           The lines whose G0 cuts material, if any. A warning if the program
+           never touches the stock, which optimize refuses. --histogram: 10 rows
            "T1 FROM to TO mm3/min: MINUTES min" for each tool that cuts.
-optimize   before, after: minutes. "rapid edits: N", "relink edits: N", or that
+optimize   before, after: minutes. "feed moves in air made G0: N",
+           "air passes replaced by a retract: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.
            "retract height H mm", the one used, and "the original never goes
            this high (highest Z H mm)" if it is above that.
-           With slow_down also "slow edits: N", and for each tool that cuts
+           With slow_down also "cuts slowed down: N", and for each tool that cuts
            "highest load of T1 before X mm3/min",
            "highest load of T1 after X mm3/min", one decimal.
            A warning if nothing was made faster after some line, as it cuts where

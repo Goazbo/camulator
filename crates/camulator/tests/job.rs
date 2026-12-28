@@ -8,7 +8,9 @@ use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::{parse, LineContent, Motion};
 use camulator::geom::{Axes, LineId};
-use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
+use camulator::job::{
+    estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation, Stops,
+};
 use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{
     heights, line_fates, Heights, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
@@ -1590,7 +1592,7 @@ fn the_recommended_retract_height_is_the_highest_the_original_states() {
 
 #[test]
 fn relinks_go_up_to_the_retract_height_of_the_job() {
-    let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\n");
+    let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\nG1 X15\n");
     for (given, used) in [(None, "G0 Z12\n"), (Some(3.0), "G0 Z3\n"), (Some(14.0), "G0 Z14\n")] {
         job.optimize.retract_z = given;
         let (_, optimized) = optimize(&job);
@@ -1702,13 +1704,18 @@ fn what_the_optimizer_makes_stays_in_bounds() {
     }
 }
 
+/// Into a cylinder of diameter 10 on the centerline and out again, so that a
+/// program that is otherwise all air is optimized. It states A: a cut before that
+/// is known would end the optimizing.
+const CUT: &str = "G0 X-15 Y0 Z4 A0\nG1 X2\nG0 Z30\n";
+
 /// After a return_a or drop_turns line the turns that were skipped before it are
 /// still on the table, which the program no longer sees.
 #[test]
 fn a_table_that_is_not_endless_has_no_turns_left_after_a_reset_of_the_count() {
     for reset in ["G92.4 A0 R0\n", "G92.4 A0 S0\n"] {
         let mut job = job(&format!(
-            "T1 M6\nF2000\nG0 X-15 Y0 Z30 A0\nG1 A2434.55\n{reset}G1 A-1800\n"
+            "T1 M6\nF2000\n{CUT}G0 X-15 Y0 Z30 A0\nG1 A2434.55\n{reset}G1 A-1800\n"
         ));
         job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
         job.machine = rotary_machine();
@@ -1728,13 +1735,28 @@ fn a_table_that_is_not_endless_has_no_turns_left_after_a_reset_of_the_count() {
 #[test]
 fn turns_are_not_left_skipped_where_a_is_homed() {
     for home in ["G28 A0\n", "G28\n", "G53 G0 A0\n"] {
-        let mut job = job(&format!("T1 M6\nF2000\nG0 X-15 Y0 Z30 A0\nG1 A1450\n{home}"));
+        let mut job = job(&format!("T1 M6\nF2000\n{CUT}G0 X-15 Y0 Z30 A0\nG1 A1450\n{home}"));
         job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
         job.machine = rotary_machine();
         let (_, optimized) = optimize(&job);
         assert_passed(&optimized);
         let last = optimized.simulation.program.moves.last().unwrap();
         assert_eq!(last.end[3], 1450.0, "{}", optimized.gcode);
+    }
+}
+
+/// The controller has forgotten the turns when it homes, so G28 finds none of
+/// them (reset_axis_position in Robot.cpp).
+#[test]
+fn turns_may_be_skipped_if_a_reset_of_the_count_comes_before_the_homing() {
+    for (reset, left) in [("G92.4 A0 S0\n", "A10\n"), ("G92.4 A0 R0\n", "A370\n")] {
+        let gcode = format!("T0 M6\nG0 Z30 F2000\nG1 F2000\n{CUT}G0 X-15 Y0 Z30 A0\nG1 A1450\n{reset}G28\nG0 Z30 A10\n");
+        let mut job = z1_job(&gcode);
+        job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+        let (_, done) = optimize(&job);
+        assert_passed(&done);
+        assert!(done.gcode.contains(left) && !done.gcode.contains("A1450"), "{}", done.gcode);
+        assert!(done.gcode.ends_with(&format!("{reset}G28\nG0 Z30 A10\n")), "{}", done.gcode);
     }
 }
 
@@ -1806,4 +1828,162 @@ fn slow_down_never_raises_a_surface_speed() {
     for m in program.moves.iter().filter(|m| m.motion != Motion::Rapid && m.end[3] != m.start[3]) {
         assert!(matches!(m.feed, Some(Feed::Speed(f)) if f <= 300.0), "{:?}\n{}", m.feed, done.gcode);
     }
+}
+
+// all settings at once
+
+/// (setting, line, stops the simulation) of each problem.
+#[track_caller]
+fn problems(job: &Job) -> Vec<(String, Option<LineId>, bool)> {
+    job.check()
+        .problems
+        .into_iter()
+        .map(|p| (p.setting, p.line, p.stops == Stops::Simulate))
+        .collect()
+}
+
+#[test]
+fn every_problem_of_a_job_is_listed() {
+    let of = |setting: &str, line, simulate| (setting.to_string(), line, simulate);
+    type Change = fn(&mut Job);
+    let cases: [(&str, Change, Vec<_>); 8] = [
+        (SLOT, |_| {}, vec![]),
+        // An empty program is not a problem.
+        ("", |_| {}, vec![]),
+        (
+            SLOT,
+            |j| {
+                j.voxel = 9.0;
+                j.tools.insert(2, flat(-1.0));
+                j.start[0] = 1e300;
+                j.analysis.air_margin = -1.0;
+                j.granularity = 0.0;
+                j.optimize.lead_in = 0.1;
+                j.optimize.plunge_feed = 0.0;
+                j.optimize.retract_z = Some(0.1);
+                j.optimize.slow_down = Some(SlowDown {
+                    max_load: BTreeMap::from([(1, 0.0)]),
+                    min_feed: 0.0,
+                });
+            },
+            vec![
+                of("voxel", None, true),
+                of("tools.2", None, true),
+                of("start", None, true),
+                of("analysis.air_margin", None, true),
+                of("granularity", None, true),
+                of("optimize.lead_in", None, false),
+                of("optimize.plunge_feed", None, false),
+                of("optimize.slow_down.max_load.1", None, false),
+                of("optimize.slow_down.min_feed", None, false),
+                of("optimize.retract_z", None, false),
+            ],
+        ),
+        (
+            "G20\nT7 M6\nG1 X1 F10\nG0 A90\nT8 M6\nG1 X2\n",
+            |_| {},
+            vec![
+                of("machine", Some(3), true),
+                of("tools.7", Some(2), true),
+                of("tools.8", Some(5), true),
+                of("gcode", Some(0), false),
+            ],
+        ),
+        // A G0 and a feed move that goes nowhere need no cutter.
+        ("T7 M6\nG0 X1\nG1 X1 F10\n", |_| {}, vec![]),
+        ("G0 X1\nG81 X2\n", |j| j.voxel = 0.0, vec![
+            of("gcode", Some(1), true),
+            of("voxel", None, true),
+        ]),
+        (SLOT, |j| j.stock = box_stock(20.0, 10.0, 0.0, [0.0, 0.0]), vec![of("stock", None, true)]),
+        (SLOT, |j| j.machine.max_rate[0] = 0.0, vec![of("machine", None, true)]),
+    ];
+    for (gcode, change, wanted) in cases {
+        let mut job = job(gcode);
+        change(&mut job);
+        assert_eq!(problems(&job), wanted, "{gcode:?}");
+    }
+}
+
+#[test]
+fn the_parsed_program_comes_with_the_problems_if_it_parses() {
+    let mut job = job(SLOT);
+    job.voxel = -1.0;
+    assert_eq!(job.check().program, Some(parse(SLOT, job.start, &job.machine.dialect).unwrap()));
+    job.gcode = "G81 X2\n".to_string();
+    assert_eq!(job.check().program, None);
+}
+
+#[test]
+fn a_run_stops_with_the_first_problem_of_its_kind() {
+    let mut job = job(AIR_IN_A_LINE);
+    let before = simulate(&job);
+    job.optimize.lead_in = 0.1;
+    // Does not stop the simulation.
+    simulate(&job);
+    let error = job.optimize(&before, &Watch::default()).unwrap_err();
+    assert_eq!(error.message, job.check().problems[0].message);
+    job.voxel = 0.0;
+    let error = job.simulate(&Watch::default()).unwrap_err();
+    assert!(error.message.contains("voxel size"), "{error}");
+    assert_eq!(job.optimize(&before, &Watch::default()).unwrap_err(), error);
+}
+
+// a program that never touches the stock
+
+#[test]
+fn a_program_whose_feed_moves_all_miss_the_stock_is_not_optimized() {
+    for (gcode, misses) in [
+        // As with a zero 100 mm off.
+        ("T1 M6\nG0 X100 Y0 Z5\nG0 Z-1\nG1 X123 F600\nG0 Z5\n", true),
+        // Only G0, which may be all a program does.
+        ("G0 X100 Y0 Z5\n", false),
+        ("", false),
+        // A G0 that cuts, and a feed move that does not.
+        ("T1 M6\nG0 X-3 Y0 Z-1\nG0 X23\nG0 Z5\nG1 Z8 F600\n", false),
+        // Contact only: 0.2 mm above the top.
+        ("T1 M6\nG0 X-3 Y0 Z0.2\nG1 X23 F600\n", false),
+        (AIR_IN_A_LINE, false),
+    ] {
+        let job = job(gcode);
+        let before = simulate(&job);
+        assert_eq!(before.misses_stock(), misses, "{gcode:?}");
+        let refusal = job.optimize(&before, &Watch::default()).err().map(|e| e.message);
+        let wanted = "the program never touches the stock: check the X, Y and Z zero";
+        assert_eq!(refusal.as_deref(), misses.then_some(wanted), "{gcode:?}");
+    }
+}
+
+#[test]
+fn the_ranges_show_where_the_feed_moves_and_the_stock_are() {
+    let some = |low: f64, high: f64| Some([low, high]);
+    for (gcode, wanted) in [
+        ("", None),
+        ("G0 X1 Y2 Z3\n", None),
+        (
+            "T1 M6\nG0 X-3 Y0 Z-1\nG1 X23 F600\nG0 Z5\n",
+            Some([some(-3.0, 23.0), some(0.0, 0.0), some(-1.0, -1.0)]),
+        ),
+        // The whole arc, not only its ends.
+        (
+            "G0 X0 Y0 Z-1\nG2 X10 I5 J0 F600\n",
+            Some([some(0.0, 10.0), some(0.0, 5.0), some(-1.0, -1.0)]),
+        ),
+        // Where X and Y come from is unknown, and no feed move says Y.
+        ("G1 Z-1 F600\nG1 X4\n", Some([some(4.0, 4.0), None, some(-1.0, -1.0)])),
+    ] {
+        let job = job(gcode);
+        let program = job.check().program.expect("a program");
+        let ranges = job.ranges(&program);
+        assert_eq!(ranges.map(|r| r.program), wanted, "{gcode:?}");
+        if let Some(ranges) = ranges {
+            assert_eq!(ranges.stock, [some(0.0, 20.0), some(-5.0, 5.0), some(-5.0, 0.0)]);
+        }
+    }
+    // Turning, Y and Z of the program and the stock are not the same directions.
+    let mut job = job("G0 X0 Y0 Z9 A0\nG1 X5 A90 F600\n");
+    job.machine = rotary_machine();
+    let ranges = job.ranges(&job.check().program.expect("a program")).expect("ranges");
+    assert_eq!(ranges.program, [some(0.0, 5.0), None, None]);
+    assert_eq!(ranges.stock, [some(0.0, 20.0), None, None]);
 }

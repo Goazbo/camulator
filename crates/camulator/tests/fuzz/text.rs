@@ -294,7 +294,8 @@ pub fn check(job: &Job, events: &mut Events) -> Result<(), String> {
             let resolved = 0.5 * 10f64.powi(-i32::from(job.machine.decimals));
             let tiny = program.moves.iter().any(|m| matches!(m.feed, Some(Feed::Speed(f)) if f <= resolved))
                 && e.message.contains("rounds to zero");
-            if tiny || known.iter().any(|k| e.message.contains(k)) {
+            let misses = before.misses_stock() && e.message == camulator::job::MISSES_STOCK;
+            if tiny || misses || known.iter().any(|k| e.message.contains(k)) {
                 events.add(format!("text not optimized: {}", reason(&e.message)));
                 Ok(())
             } else {

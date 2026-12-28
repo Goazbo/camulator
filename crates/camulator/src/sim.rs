@@ -46,7 +46,7 @@ const MAX_BATCH: usize = 16;
 const REPORT_EVERY: Duration = Duration::from_millis(50);
 
 /// The error for the first feed segment, in program order, without a cutter.
-pub(crate) fn check_tools(segments: &[Segment], tools: &ToolMap) -> Result<()> {
+fn check_tools(segments: &[Segment], tools: &ToolMap) -> Result<()> {
     let unknown = segments.iter().filter(|s| !s.rapid && !tools.contains_key(&s.tool));
     match unknown.min_by_key(|s| s.id) {
         Some(segment) => {
