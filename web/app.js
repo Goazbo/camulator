@@ -19,19 +19,20 @@ let simulated = false;
 let optimized = false;
 let saving = false;
 let runMessage = false; // whether the message is of a run that did not finish
+let problemMessage = false; // whether it is of the estimate's problems
 
 createTips();
 const slow = createSlow({ job: () => setup.job, update: buttons,
   changed: () => { results.drawReport(); changed(); } });
 const results = createResults({ message: showMessage, slow });
-const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true) });
+const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true), unplaced: showProblems });
 
 /// Text in which equal jobs are equal, whatever the order of their keys.
 const canonical = (value) => JSON.stringify(value, (key, v) =>
   v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
 
 function showMessage(text, line = null, failed = true) {
-  runMessage = false;
+  runMessage = problemMessage = false;
   const box = $("#message");
   box.hidden = !text;
   box.classList.toggle("failed", failed);
@@ -42,6 +43,13 @@ function showMessage(text, line = null, failed = true) {
   go.onclick = () => results.select(line, true);
 }
 $("#message .close").onclick = () => showMessage(null);
+
+/// The estimate's problems that no field of the panel shows, or "".
+function showProblems(text, line) {
+  if (!text && !problemMessage) return;
+  showMessage(text, line);
+  problemMessage = Boolean(text);
+}
 
 const report = (error) => showMessage(error.message, error.line ?? null);
 
@@ -112,8 +120,11 @@ async function reload() {
 
 function buttons() {
   const idle = connected && !running;
-  $("#simulate").disabled = !(idle && setup.ready());
-  $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready() && slow.ready());
+  const notSimulate = setup.why(false);
+  const notOptimize = setup.why(true) ?? (!simulated ? "Simulate first"
+    : !slow.ready() ? "Fix the load limit in the Load tab" : null);
+  $("#simulate").disabled = !(idle && !notSimulate);
+  $("#optimize").disabled = !(idle && !dirty && !notOptimize);
   $("#cancel").disabled = !(connected && running);
   $("#save").disabled = !(idle && optimized && !dirty && !saving);
   // Nothing can be entered before the job is there: its arrival would undo it.
@@ -126,12 +137,17 @@ function buttons() {
   results.flag("load", slow.ready() ? "" : "bad");
   $("#status").textContent = !connected ? "Disconnected, trying again"
     : running === "simulate" ? "Simulating" : running === "optimize" ? "Optimizing"
-    : optimized ? "Optimized" : simulated ? "Simulated" : "Ready";
+    : notSimulate ?? notOptimize ?? (optimized ? "Optimized" : "Simulated");
+  // A disabled button alone is not read out.
+  for (const button of [$("#simulate"), $("#optimize")]) {
+    if (button.disabled) button.setAttribute("aria-describedby", "status");
+    else button.removeAttribute("aria-describedby");
+  }
 }
 
 async function start(task) {
   showMessage(null);
-  if (!(await flush()) || !setup.ready()) return;
+  if (!(await flush()) || setup.why(task === "optimize")) return;
   // Before the request: the events of a short run can come before its answer.
   running = task;
   if (task === "simulate") simulated = false;

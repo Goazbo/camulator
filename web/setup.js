@@ -7,6 +7,13 @@ import { describe, libraryDialog } from "./tools.js";
 
 const WARN_BYTES = 2e9;
 const AI = "AI, unverified"; // how what comes with the program is marked
+
+// The field of each setting of the estimate's problems that is not found by its
+// data-path. The stock is one setting, so there the message says which field.
+const FIELDS = { voxel: "#voxel", machine: "#machine", gcode: "#file", start: "#startX", "optimize.retract_z": "#retract" };
+const STOCK_FIELDS = { "stock X size": "#boxX", "stock Y size": "#boxY", "stock Z size": "#boxZ",
+  "stock length": "#cylinderLength", "stock diameter": "#diameter", "X zero": "#zeroX", "Y zero": "#zeroY" };
+
 export function createSetup(app) {
   let job = null;
   let estimate = null;   // {bytes, tools_used} of the job the server has
@@ -43,7 +50,10 @@ export function createSetup(app) {
           fill(marginInput);
         }
         changed();
-      } else app.update();
+      } else {
+        drawProblems();
+        app.update();
+      }
     };
   }
 
@@ -78,6 +88,7 @@ export function createSetup(app) {
     retract.classList.toggle("invalid", !ok);
     if (!ok) {
       invalid.add(retract);
+      drawProblems();
       return app.update();
     }
     invalid.delete(retract);
@@ -111,6 +122,78 @@ export function createSetup(app) {
     const lines = job.gcode.split("\n").length - (job.gcode.endsWith("\n") ? 1 : 0);
     $("#fileInfo").textContent = job.gcode ? `${name}: ${counted(lines, "line")}` : "No file loaded.";
     drawTools();
+  }
+
+  // What is wrong
+
+  /// The field that a problem of the estimate is about, or null if the panel has
+  /// none that shows.
+  function fieldOf({ setting, message }) {
+    const tool = setting.match(/^tools\.(\d+)$/);
+    const size = Object.keys(STOCK_FIELDS).find((start) => message.startsWith(start));
+    const field = setting === "stock" ? $(STOCK_FIELDS[size] ?? "#shape")
+      : tool ? $(`#tool${tool[1]}`) : $(FIELDS[setting] ?? `#setup [data-path="${setting}"]`);
+    return field && !field.closest("#setup [hidden]") ? field : null;
+  }
+
+  /// The fields to mark for what stops these problems, and the empty ones.
+  const marked = (problems) => new Set([...invalid, ...problems.map(fieldOf).filter(Boolean)]);
+
+  const describedBy = (field) => (field.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+
+  let unplaced = ""; // the problems that the bar has
+
+  /// Each problem below its field, and in the bar those that have none.
+  function drawProblems() {
+    for (const old of document.querySelectorAll("#setup .problem")) old.remove();
+    for (const field of document.querySelectorAll("#setup [aria-invalid]")) {
+      field.removeAttribute("aria-invalid");
+      const kept = describedBy(field).filter((id) => !id.startsWith("problem"));
+      if (kept.length) field.setAttribute("aria-describedby", kept.join(" "));
+      else field.removeAttribute("aria-describedby");
+    }
+    for (const field of invalid) field.ariaInvalid = "true";
+    const elsewhere = [];
+    for (const [i, problem] of (estimate?.problems ?? []).entries()) {
+      const field = fieldOf(problem);
+      if (!field) {
+        elsewhere.push(problem);
+        continue;
+      }
+      const line = el("p", { id: `problem${i}`, className: "bad problem" }, el("span", {}, problem.message));
+      if (problem.line !== null) {
+        line.append(" ", el("button", { type: "button", className: "goline", onclick: () => app.goto(problem.line) },
+          `Go to line ${problem.line + 1}`));
+      }
+      field.ariaInvalid = "true";
+      field.setAttribute("aria-describedby", [...describedBy(field), line.id].join(" "));
+      if (problem.setting === "gcode") $("#jobError").append(line);
+      else if (field.closest("td")) field.after(line);
+      else if (problem.setting === "start") $("#startA").after(line);
+      else field.closest(".field").after(line);
+    }
+    // Only when they change, so that a dismissed message stays away.
+    const text = elsewhere.map((problem) => problem.message).join("\n");
+    if (text !== unplaced) app.unplaced(text, elsewhere[0]?.line ?? null);
+    unplaced = text;
+  }
+
+  /// Why a run cannot start, in a few words, or null. What stops only Optimize
+  /// counts with `optimizing`.
+  function why(optimizing) {
+    if (!job) return "Loading the job";
+    if (!job.gcode) return "Open a gcode file";
+    if (!estimate) return "Checking the job";
+    const stopping = estimate.problems.filter((problem) => optimizing || problem.stops === "simulate");
+    if (stopping.some((problem) => problem.setting === "gcode")) return "Fix the error in the gcode";
+    if (missing().length) return `Choose a tool for ${missing().map((t) => `T${t}`).join(", ")}`;
+    if (marked(stopping).size) {
+      // All that are red, so that the number is the one seen.
+      const red = marked(estimate.problems).size;
+      return red === 1 ? "Fix the setting marked in red" : `Fix the ${red} settings marked in red`;
+    }
+    if (stopping.length) return "See the error above";
+    return estimate.bytes === null ? "Use another voxel size" : null;
   }
 
   /// Always in sight: the list may cut off what the option says.
@@ -216,22 +299,14 @@ export function createSetup(app) {
 
   async function fetchEstimate() {
     const number = ++estimates;
-    const box = $("#jobError");
     let answer = null;
-    let failure = null;
     try {
       answer = await getJson("/api/job/estimate");
     } catch (error) {
-      failure = error;
+      if (number === estimates) app.message(error.message);
     }
     if (number !== estimates) return;
     estimate = answer;
-    box.hidden = !failure;
-    box.querySelector("span").textContent = failure?.message ?? "";
-    const go = box.querySelector(".goline");
-    go.hidden = failure?.line == null;
-    go.textContent = go.hidden ? "" : `Go to line ${failure.line + 1}`;
-    go.onclick = () => app.goto(failure.line);
     draw();
     app.update();
   }
@@ -240,11 +315,9 @@ export function createSetup(app) {
     const memory = $("#memory");
     const bytes = estimate?.bytes;
     memory.className = "note";
-    if (!estimate) memory.textContent = "";
-    else if (bytes === null) {
-      memory.textContent = "This voxel size cannot be used.";
-      memory.className = "bad";
-    } else {
+    // A voxel size that cannot be used is one of the problems.
+    if (!estimate || bytes === null) memory.textContent = "";
+    else {
       const size = bytes >= 1e9 ? `${fixed(bytes / 1e9, 1)} GB` : `${fixed(bytes / 1e6, 1)} MB`;
       memory.textContent = `The voxel grids need about ${size} of memory.`;
       if (bytes >= WARN_BYTES) {
@@ -289,7 +362,7 @@ export function createSetup(app) {
     // Rows are replaced only when they differ, so that the focus stays in them.
     const choices = [...library, ...presets.tools];
     const showing = JSON.stringify([used.map((t) => [t, job.tools[t]]), choices]);
-    if (showing === drawnTools) return;
+    if (showing === drawnTools) return drawProblems();
     drawnTools = showing;
     const rows = used.map((t) => {
       const assigned = job.tools[t];
@@ -316,6 +389,7 @@ export function createSetup(app) {
     const focused = $("#tools").contains(document.activeElement) ? document.activeElement.id : null;
     $("#tools tbody").replaceChildren(...rows);
     if (focused) $(`#${focused}`)?.focus();
+    drawProblems();
   }
 
   async function loadLists() {
@@ -349,6 +423,6 @@ export function createSetup(app) {
     estimate: fetchEstimate,
     loadLists,
     fileName,
-    ready: () => Boolean(job?.gcode && estimate && estimate.bytes !== null && !invalid.size && !missing().length),
+    why,
   };
 }

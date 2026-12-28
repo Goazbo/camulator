@@ -806,7 +806,7 @@ def two_tools(b, work):
 
     # A new simulation keeps the chosen tool.
     b.enter(path("stock.shape.Box.z"), 11)
-    status(b, "Ready")
+    status(b, "Simulate first")
     b.wait("!document.querySelector('#simulate').disabled")
     b.click("#simulate")
     status(b, "Simulated")
@@ -867,7 +867,7 @@ def edited_machine(b):
         await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
     b.call("Page.reload")
     b.sleep(0.5)
-    status(b, "Ready")
+    status(b, "Simulate first")
     b.wait(f"{chosen} === {json.dumps(name + ' (as in the job)')}")
     assert seen(b, "#machineMark") and "as in the job" in text(b, "#machineMark")
     assert "Not as in the profile that comes with camulator: Speed limit X." in text(b, "#machineMark")
@@ -1212,8 +1212,7 @@ def open_page(b, work, job=None, tools=(FLAT6, BALL3)):
     # A port may be used again, and with it what the page has stored.
     b.call("Storage.clearDataForOrigin", origin=url, storageTypes="all")
     b.call("Page.navigate", url=url)
-    b.wait("document.querySelector('#status')?.textContent === 'Ready'")
-    b.wait("document.querySelector('#memory').textContent")  # the last thing to load
+    b.wait("document.querySelector('#memory')?.textContent")  # the last thing to load
     return url
 
 
@@ -1674,10 +1673,11 @@ def late_job(b, work):
             : real(url, options);""")
     b.call("Page.reload")
     b.sleep(0.5)
-    status(b, "Optimized")
+    status(b, "Loading the job")
     assert b.js("document.querySelector('#lock').disabled"), "the fields are open without a job"
     b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
     b.wait("!document.querySelector('#lock').disabled")
+    status(b, "Optimized")
 
 
 def serious_and_change(b, work):
@@ -1687,7 +1687,7 @@ def serious_and_change(b, work):
 
     # A change discards the results.
     b.enter(path("stock.shape.Box.z"), 11)
-    status(b, "Ready")
+    status(b, "Simulate first")
     b.wait("!document.querySelector('#summary table') && !document.querySelector('#report table')")
     assert not seen(b, "#serious button") and flag(b, "simulation") == flag(b, "optimization") == ""
     assert disabled(b, "#save") and disabled(b, "#optimize")
@@ -1718,8 +1718,9 @@ def bad_files(b, work):
     bad = work / "drill.nc"
     bad.write_text("G21 G90\nT1 M6\nG81 X1 Y1 Z-1 R2 F100\n")
     b.files("#file", bad)
-    b.wait("!document.querySelector('#jobError').hidden")
+    b.wait("document.querySelector('#jobError .goline')")
     assert disabled(b, "#simulate")
+    status(b, "Fix the error in the gcode")
     b.click("#jobError .goline")
     b.wait("document.querySelector('#line2.selected') !== null")
     print("bad gcode:", " ".join(text(b, "#jobError").split()))
@@ -1735,6 +1736,113 @@ def bad_files(b, work):
     one.write_text("G0 X1\n")
     b.files("#file", one)
     b.wait("document.querySelector('#fileInfo').textContent === 'one.nc: 1 line'")
+
+
+def problem_of(b, selector):
+    """What the field says is wrong with it: the texts of the problems that it
+    names, after a check that it is marked if it names any."""
+    marked, texts = b.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
+        return [e.ariaInvalid, (e.getAttribute('aria-describedby') ?? '').split(' ')
+            .filter((id) => id.startsWith('problem')).map((id) => document.getElementById(id).innerText)]; }})()""")
+    assert marked == "true" or not texts, (selector, marked, texts)
+    return " ".join(texts)
+
+
+def reason(b, button):
+    """Why the button is disabled, as a screen reader hears it."""
+    return b.js(f"""(() => {{ const e = document.querySelector('{button}');
+        return e.disabled ? document.getElementById(e.getAttribute('aria-describedby'))?.textContent : null; }})()""")
+
+
+def below(b, selector):
+    """The field's problem stands below it, in the panel, and can be seen."""
+    assert b.js(f"""(() => {{ const field = document.querySelector({json.dumps(selector)});
+        const problem = document.getElementById(field.getAttribute('aria-describedby').split(' ')
+            .find((id) => id.startsWith('problem')));
+        return !!problem.closest('#setup') && problem.getClientRects().length > 0
+            && problem.getBoundingClientRect().top >= field.getBoundingClientRect().bottom - 1; }})()"""), selector
+
+
+def put_job(b, change):
+    """Changes the server's job from outside, and so the page's."""
+    b.js(f"""(async () => {{ const job = await (await fetch('/api/job')).json();
+        {change};
+        await fetch('/api/job', {{method: 'PUT', body: JSON.stringify(job)}}); }})()""")
+
+
+def problems_at_fields(b, work):
+    """Each problem of the estimate at its field, and the header says why a
+    button is disabled."""
+    open_page(b, work, pocket)
+    status(b, "Simulate first")
+    assert reason(b, "#simulate") is None and reason(b, "#optimize") == "Simulate first"
+    voxel, lead = path("voxel"), path("optimize.lead_in")
+
+    # Several at once.
+    b.enter(voxel, 100)
+    b.enter(lead, 0.1)
+    status(b, "Fix the 2 settings marked in red")
+    assert "at most 5 mm" in problem_of(b, voxel) and "0.1 mm is risky" in problem_of(b, lead)
+    below(b, voxel)
+    below(b, lead)
+    assert b.js("document.querySelector('#message').hidden")
+    assert reason(b, "#simulate") == reason(b, "#optimize") == "Fix the 2 settings marked in red"
+    # The explanation of the field stays.
+    assert b.js(f"document.querySelector('{voxel}').getAttribute('aria-describedby').split(' ').length") == 2
+    for scheme in ("light", "dark"):
+        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        for wide, high in ((1400, 900), (1000, 700)):
+            b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
+            b.sleep(0.3)
+            b.shot(f"problems_{scheme}_{wide}")
+    b.call("Emulation.clearDeviceMetricsOverride")
+    b.call("Emulation.setEmulatedMedia", features=[])
+
+    # A fixed one goes; what stops only Optimize leaves Simulate.
+    b.enter(voxel, 0.25)
+    status(b, "Fix the setting marked in red")
+    assert problem_of(b, voxel) == "" and b.js(f"document.querySelector('{voxel}').ariaInvalid") is None
+    assert not disabled(b, "#simulate") and reason(b, "#optimize") == "Fix the setting marked in red"
+    b.enter(lead, 1)
+    status(b, "Simulate first")
+    assert not b.js("!!document.querySelector('#setup .problem, #setup [aria-invalid]')")
+
+    # A field without a number.
+    b.enter("#boxX", "")
+    status(b, "Fix the setting marked in red")
+    assert b.js("document.querySelector('#boxX').ariaInvalid") == "true" and disabled(b, "#simulate")
+    b.enter("#boxX", -5)
+    b.wait("document.querySelector('#boxX').getAttribute('aria-describedby')?.includes('problem')")
+    assert "stock X size" in problem_of(b, "#boxX")
+    b.enter("#boxX", 60)
+    status(b, "Simulate first")
+
+    # Of the machine: below its list, with a link to the line of the program.
+    turns = work / "turns.nc"
+    turns.write_text("G21 G90\nT1 M6\nG1 X1 A90 F100\n")
+    put_job(b, "job.machine.rotary = null")
+    b.files("#file", turns)
+    b.wait("document.querySelector('#machine').ariaInvalid === 'true'")
+    assert "no A axis" in problem_of(b, "#machine")
+    below(b, "#machine")
+    b.click("#setup .problem .goline")
+    b.wait("document.querySelector('#line2.selected') !== null")
+
+    # Of a tool: in its row. An unused one has no row: the bar has it.
+    put_job(b, "job.gcode = 'G21 G90\\nT1 M6\\nG1 X1 F100\\n'; job.tools['1'].shape.Flat.diameter = -1;"
+               "job.tools['7'] = structuredClone(job.tools['1'])")
+    b.wait("document.querySelector('#tool1')?.ariaInvalid === 'true'")
+    assert "tool T1" in problem_of(b, "#tool1")
+    below(b, "#tool1")
+    b.wait("document.querySelector('#message span').textContent.includes('tool T7')")
+    put_job(b, "delete job.tools['1']; delete job.tools['7']")
+    status(b, "Choose a tool for T1")
+    b.wait("document.querySelector('#message').hidden")
+    assert reason(b, "#simulate") == "Choose a tool for T1"
+
+    put_job(b, "job.gcode = ''")
+    status(b, "Open a gcode file")
+    assert reason(b, "#simulate") == reason(b, "#optimize") == "Open a gcode file"
 
 
 def gcode_colors(b, work):
@@ -1850,7 +1958,7 @@ def machine_profiles(b, work):
 
 
 def restart(b, work):
-    """A server that was restarted has a fresh job."""
+    """A server that was restarted keeps the job, not the results."""
     url = open_page(b, work, pocket)
     optimize(b)
     check_errors(b)
@@ -1859,15 +1967,16 @@ def restart(b, work):
     status(b, "Disconnected, trying again")
     assert disabled(b, "#simulate") and b.js("document.querySelector('#lock').disabled")
     SERVERS[0], _ = serve(work / "data", url.removeprefix("http://"))
-    status(b, "Ready")
-    b.wait("document.querySelector('#fileInfo').textContent === 'No file loaded.'")
+    status(b, "Simulate first")
+    assert text(b, "#fileInfo") == "program.nc: 92 lines"
+    b.wait("!document.querySelector('#summary table, #report table')")
     assert not b.js("!!document.querySelector('#summary table, #report table')")
     b.errors.clear()  # of the time without a server
 
 
 STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
          library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change, cancel_and_memory,
-         bad_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
+         bad_files, problems_at_fields, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
 
 

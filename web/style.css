@@ -43,7 +43,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.primary:enabled:hover { background: var(--accent); filter: brightness(1.1); }
 button[aria-pressed=true], button[aria-pressed=true]:enabled:hover { background: var(--selected); border-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input:invalid, input.invalid { border-color: var(--bad) !important; }
+input:invalid, input.invalid, [aria-invalid=true] { border-color: var(--bad) !important; }
+#file[aria-invalid]::file-selector-button { border-color: var(--bad); }
+.problem { font-size: 12px; overflow-wrap: anywhere; }
 .segmented { display: inline-flex; white-space: nowrap; }
 .segmented button { border-radius: 0; margin-left: -1px; position: relative; }
 .segmented button:first-child { border-radius: var(--radius) 0 0 var(--radius); margin: 0; }
