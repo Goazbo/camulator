@@ -1,4 +1,25 @@
-//! Simulates the output and compares it with the original.
+//! Compares the stock that the output leaves with the stock that the original
+//! leaves, voxel by voxel: does the optimized program cut the same shape?
+//!
+//! The two cannot be expected to agree in every voxel: the output's lines are
+//! split and rounded elsewhere, and a voxel whose center lies on a surface may
+//! fall on either side. So a voxel that differs is counted by where it is:
+//!
+//!   - At the surface of the original's result, that is, something in the 3 x 3 x 3
+//!     around it is of the other kind (material or not). Allowed up to 1% of the
+//!     surface voxels.
+//!   - Anywhere else it is "deep", and fails, unless a sweep of the program that
+//!     removed it comes within SAME_SURFACE of its center: then it is only a
+//!     surface that the other program's voxels do not show.
+//!
+//! and differences close together fail even if few: more than MAX_CLUSTER in one
+//! block of 5 x 5 x 5. Besides the shape, no voxel may be cut by a G0 in the
+//! output that no G0 cut in the original. Where the output goes outside the
+//! stock, no voxel shows it: that is checked by bounds.rs.
+//!
+//! The grids come in slabs, layers along X, so that a large stock need not be
+//! held at once. A slab holds HALO layers more on each side, which the
+//! neighborhoods at its ends look into.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -13,6 +34,7 @@ mod bounds;
 
 pub use bounds::{bounds, Side};
 
+/// The verdict on an optimized program.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Report {
     pub passed: bool,
@@ -53,6 +75,13 @@ const CANCEL_EVERY: usize = 4096;
 /// Layers a slab needs beyond each of its ends, where the whole grid has them.
 pub const HALO: usize = REACH;
 
+/// The grid that a program left, and its segments, whose ids the grid holds.
+#[derive(Clone, Copy)]
+pub struct Simulated<'a> {
+    pub grid: &'a VoxelGrid,
+    pub segments: &'a [Segment],
+}
+
 /// How the stock of the output differs, gathered from slabs of the two grids.
 #[derive(Default)]
 pub struct Comparison {
@@ -68,25 +97,23 @@ impl Comparison {
     /// Takes in the X layers `layers` of the two grids, which hold `HALO` more
     /// on each side unless the whole grid ends there. An error when cancelled,
     /// and for grids of different size or position.
-    #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
-        before: &VoxelGrid,
-        after: &VoxelGrid,
+        original: Simulated,
+        output: Simulated,
         layers: Range<usize>,
-        before_segments: &[Segment],
-        after_segments: &[Segment],
         tools: &ToolMap,
         progress: &dyn Progress,
     ) -> Result<()> {
-        let (a, b) = (before, after);
+        let (a, b) = (original.grid, output.grid);
         if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
             return Err(Error::new("cannot compare: the voxel grids differ in size or position"));
         }
         let [nx, ny, nz] = a.dims();
-
         let differences_before = self.surface_differences + self.deep_differences;
-        // What the 3 x 3 voxels around each (y, z) hold, in three slices along X.
+
+        // What the 3 x 3 voxels around each (y, z) of the original's result
+        // hold, in three slices along X: a sliding window.
         let outside = vec![EMPTY; ny * nz];
         let mut previous = outside.clone();
         let mut current = outside.clone();
@@ -96,6 +123,7 @@ impl Comparison {
             neighborhood(a, x, &mut scratch, &mut previous);
         }
         neighborhood(a, layers.start, &mut scratch, &mut current);
+
         for x in layers.clone() {
             if x + 1 < nx {
                 neighborhood(a, x + 1, &mut scratch, &mut next);
@@ -105,37 +133,10 @@ impl Comparison {
             for y in 0..ny {
                 for z in 0..nz {
                     let i = y * nz + z;
-                    let (was, is) = (a.get(x, y, z), b.get(x, y, z));
-                    let material = was == MATERIAL;
-                    // At the surface: something around it is of the other kind.
-                    let other = if material { EMPTY } else { SOLID };
-                    let at_surface = (previous[i] | current[i] | next[i]) & other != 0;
-                    self.surface_voxels += u64::from(at_surface);
-                    if material != (is == MATERIAL) {
-                        if at_surface {
-                            self.surface_differences += 1;
-                        } else {
-                            // By the program that left it.
-                            let left_by = if material { before_segments } else { after_segments };
-                            if !self.reaches(a, [x, y, z], left_by, tools, progress)? {
-                                self.deep_differences += 1;
-                            }
-                        }
-                    }
-                    if let Some(segment) = rapid(after_segments, is) {
-                        if rapid(before_segments, was).is_none()
-                            && !self.rapid_lines.contains(&segment.line)
-                        {
-                            // A feed move cut it in the original, and one before
-                            // this G0 all but cuts it now.
-                            let feeds = &after_segments[..is as usize - 1];
-                            let cut_before = was != MATERIAL
-                                && self.reaches(a, [x, y, z], feeds, tools, progress)?;
-                            if !cut_before {
-                                self.rapid_lines.insert(segment.line);
-                            }
-                        }
-                    }
+                    let around = previous[i] | current[i] | next[i];
+                    let voxel = [x, y, z];
+                    self.count_difference(original, output, voxel, around, tools, progress)?;
+                    self.note_new_rapid(original, output, voxel, tools, progress)?;
                 }
             }
             std::mem::swap(&mut previous, &mut current);
@@ -144,6 +145,64 @@ impl Comparison {
 
         if self.surface_differences + self.deep_differences > differences_before {
             self.largest_cluster = self.largest_cluster.max(largest_cluster(a, b, layers));
+        }
+        Ok(())
+    }
+
+    /// Counts the voxel if it is at the surface, and if one of the two results
+    /// has material there and the other does not. `around` are the kinds of
+    /// voxel around it in the original's result.
+    fn count_difference(
+        &mut self,
+        original: Simulated,
+        output: Simulated,
+        [x, y, z]: [usize; 3],
+        around: u8,
+        tools: &ToolMap,
+        progress: &dyn Progress,
+    ) -> Result<()> {
+        let material = original.grid.get(x, y, z) == MATERIAL;
+        // At the surface: something around it is of the other kind.
+        let other = if material { EMPTY } else { SOLID };
+        let at_surface = around & other != 0;
+        self.surface_voxels += u64::from(at_surface);
+        if material == (output.grid.get(x, y, z) == MATERIAL) {
+            return Ok(());
+        }
+        if at_surface {
+            self.surface_differences += 1;
+        } else {
+            // By the program that left it.
+            let left_by = if material { original.segments } else { output.segments };
+            if !self.reaches(original.grid, [x, y, z], left_by, tools, progress)? {
+                self.deep_differences += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Notes the line of the output if its G0 is the first to cut this voxel,
+    /// and no G0 was in the original.
+    fn note_new_rapid(
+        &mut self,
+        original: Simulated,
+        output: Simulated,
+        [x, y, z]: [usize; 3],
+        tools: &ToolMap,
+        progress: &dyn Progress,
+    ) -> Result<()> {
+        let (was, is) = (original.grid.get(x, y, z), output.grid.get(x, y, z));
+        let Some(segment) = rapid(output.segments, is) else { return Ok(()) };
+        if rapid(original.segments, was).is_some() || self.rapid_lines.contains(&segment.line) {
+            return Ok(());
+        }
+        // A feed move cut it in the original, and one before this G0 all but
+        // cuts it now.
+        let feeds = &output.segments[..is as usize - 1];
+        let cut_before =
+            was != MATERIAL && self.reaches(original.grid, [x, y, z], feeds, tools, progress)?;
+        if !cut_before {
+            self.rapid_lines.insert(segment.line);
         }
         Ok(())
     }
@@ -181,7 +240,7 @@ impl Comparison {
         Ok(false)
     }
 
-    /// `out_of_bounds` is what `bounds` found.
+    /// The verdict, after all slabs. `out_of_bounds` is what `bounds` found.
     pub fn report(
         self,
         before_segments: &[Segment],
@@ -215,11 +274,12 @@ fn rapid(segments: &[Segment], value: u32) -> Option<&Segment> {
     segments.get(index).filter(|segment| segment.rapid)
 }
 
+/// The kinds of voxel, as bits, so that those of a neighborhood can be combined.
 const SOLID: u8 = 1;
 const EMPTY: u8 = 2;
 
-/// For each (y, z) of slice x: which kinds of voxel the 3 x 3 around it has,
-/// as SOLID and EMPTY bits. Outside the grid is empty.
+/// For each (y, z) of slice x: which kinds of voxel the 3 x 3 around it in that
+/// slice has, as SOLID and EMPTY bits. Outside the grid is empty.
 fn neighborhood(grid: &VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u8]) {
     let [_, ny, nz] = grid.dims();
     for y in 0..ny {
@@ -247,7 +307,8 @@ fn neighborhood(grid: &VoxelGrid, x: usize, scratch: &mut [u8], out: &mut [u8]) 
 }
 
 /// The most differing voxels in the block around any differing one of the X
-/// layers `layers`.
+/// layers `layers`. It slides along X: the sum of the last WIDTH slices is kept,
+/// and then added up over the square around a differing voxel.
 fn largest_cluster(a: &VoxelGrid, b: &VoxelGrid, layers: Range<usize>) -> u64 {
     const WIDTH: usize = 2 * REACH + 1;
     let [nx, ny, nz] = a.dims();
@@ -256,7 +317,9 @@ fn largest_cluster(a: &VoxelGrid, b: &VoxelGrid, layers: Range<usize>) -> u64 {
     let mut slices = vec![vec![0u8; ny * nz]; WIDTH];
     let mut sums = vec![0u8; ny * nz];
     let mut largest = 0;
+
     for x in 0..nx + REACH {
+        // Slice x takes the place of the one that leaves the window.
         let slice = &mut slices[x % WIDTH];
         for (sum, &old) in sums.iter_mut().zip(slice.iter()) {
             *sum -= old;

@@ -10,7 +10,7 @@ use crate::geom::{Error, Result};
 use crate::segment::{split, Segment};
 use crate::sim::{self, Progress, ToolMap};
 use crate::stock::Stock;
-use crate::verify::{Comparison, HALO};
+use crate::verify::{Comparison, Simulated, HALO};
 use crate::voxel::{blank, block_voxel, create_layers, dims, slabs, VoxelGrid, BYTES_PER_VOXEL};
 
 /// How much of the stock is held at once. Not a setting: the parameter is for
@@ -91,7 +91,9 @@ impl Job {
             let grid = simulate(loaded.clone(), &segments, stage())?;
             tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
             if let Some((original, grid_before)) = beside {
-                comparison.add(&grid_before, &grid, counted, original, &segments, tools, progress)?;
+                let original = Simulated { grid: &grid_before, segments: original };
+                let output = Simulated { grid: &grid, segments: &segments };
+                comparison.add(original, output, counted, tools, progress)?;
             }
             // The first slab starts where the whole grid does.
             let view = match &mut kept {

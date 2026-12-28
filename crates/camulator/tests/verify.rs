@@ -7,7 +7,7 @@ use camulator::segment::{Path, Segment};
 use camulator::sim::{Progress, ToolMap};
 use camulator::stock::StockShape;
 use camulator::tool::CutterShape;
-use camulator::verify::{Comparison, Report, HALO};
+use camulator::verify::{Comparison, Report, Simulated, HALO};
 use camulator::voxel::{blank, create_layers, VoxelGrid, MATERIAL};
 
 use common::{every_voxel, surface_grid, surface_stock, Random, EPS};
@@ -52,6 +52,13 @@ struct Run {
     segments: Vec<Segment>,
 }
 
+impl Run {
+    /// The program with a grid: its own, or a slab of it.
+    fn of<'a>(&'a self, grid: &'a VoxelGrid) -> Simulated<'a> {
+        Simulated { grid, segments: &self.segments }
+    }
+}
+
 /// Each segment cuts the voxels listed with it, in program order.
 fn run(grid: VoxelGrid, program: &[(Segment, &[Voxel])]) -> Run {
     let mut segments = vec![];
@@ -78,9 +85,8 @@ fn compare(
 ) -> camulator::geom::Result<Report> {
     let mut comparison = Comparison::default();
     let layers = 0..before.grid.dims()[0];
-    let (a, b) = (&before.segments, &after.segments);
-    comparison.add(&before.grid, &after.grid, layers, a, b, tools, progress)?;
-    Ok(comparison.report(a, b, vec![]))
+    comparison.add(before.of(&before.grid), after.of(&after.grid), layers, tools, progress)?;
+    Ok(comparison.report(&before.segments, &after.segments, vec![]))
 }
 
 fn report(before: &Run, after: &Run) -> Report {
@@ -483,9 +489,8 @@ fn report_in_slabs(before: &Run, after: &Run, layers: usize) -> Report {
             slab
         });
         let local = core.start - loaded.start..core.end - loaded.start;
-        comparison
-            .add(&a, &b, local, &before.segments, &after.segments, &ToolMap::new(), &common::recorder())
-            .unwrap();
+        let (original, output) = (before.of(&a), after.of(&b));
+        comparison.add(original, output, local, &ToolMap::new(), &common::recorder()).unwrap();
     }
     comparison.report(&before.segments, &after.segments, vec![])
 }
