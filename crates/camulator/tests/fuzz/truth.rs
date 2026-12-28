@@ -2,6 +2,7 @@
 //! own reading of it and the exact cutter shapes, to judge the voxels in which
 //! two simulations differ.
 
+use camulator::geom::Pose;
 use camulator::job::Job;
 use camulator::tool::CutterShape;
 
@@ -45,6 +46,19 @@ fn radius_at(shape: &CutterShape, h: f64) -> f64 {
     }
 }
 
+/// Tip and tool direction in the stock frame with the machine at `at`.
+pub fn pose(job: &Job, at: [f64; 4]) -> Pose {
+    let zero = job.stock.program_zero();
+    let mut tip = [at[0] + zero[0], at[1] + zero[1], at[2] + zero[2]];
+    let a = &job.machine.rotary;
+    let degrees = if a.reversed { -at[3] } else { at[3] };
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let [y, z] = [tip[1] - a.center[0], tip[2] - a.center[1]];
+    tip[1] = a.center[0] + y * cos - z * sin;
+    tip[2] = a.center[1] + z * cos + y * sin;
+    Pose { tip, axis: [0.0, -sin, cos] }
+}
+
 struct Query<'a> {
     job: &'a Job,
     /// Stock frame.
@@ -55,16 +69,7 @@ struct Query<'a> {
 impl Query<'_> {
     /// Height and distance from the axis of the point, seen from the tool.
     fn seen(&self, step: &Step, t: f64) -> (f64, f64) {
-        let at = step.at(t);
-        let zero = self.job.stock.program_zero();
-        let mut tip = [at[0] + zero[0], at[1] + zero[1], at[2] + zero[2]];
-        let a = &self.job.machine.rotary;
-        let degrees = if a.reversed { -at[3] } else { at[3] };
-        let (sin, cos) = degrees.to_radians().sin_cos();
-        let [y, z] = [tip[1] - a.center[0], tip[2] - a.center[1]];
-        tip[1] = a.center[0] + y * cos - z * sin;
-        tip[2] = a.center[1] + z * cos + y * sin;
-        let axis = [0.0, -sin, cos];
+        let Pose { tip, axis } = pose(self.job, step.at(t));
         let d = [0, 1, 2].map(|i| self.p[i] - tip[i]);
         let h: f64 = (0..3).map(|i| d[i] * axis[i]).sum();
         let square: f64 = d.iter().map(|c| c * c).sum();
@@ -108,9 +113,19 @@ impl Query<'_> {
 /// Is the point, in the stock frame, left or removed after the program, judged by
 /// the exact shapes? Edge where it is within `tol` of a surface.
 pub fn truth(job: &Job, lines: &[LineRead], p: [f64; 3], tol: f64) -> Truth {
+    truth_of(job, lines.iter().filter_map(|line| line.step.as_ref()), p, tol)
+}
+
+/// The same after these moves alone.
+pub fn truth_of<'a>(
+    job: &Job,
+    steps: impl IntoIterator<Item = &'a Step>,
+    p: [f64; 3],
+    tol: f64,
+) -> Truth {
     let query = Query { job, p, tol };
     let mut found = Truth::Left;
-    for step in lines.iter().filter_map(|line| line.step.as_ref()) {
+    for step in steps {
         let Some(tool) = job.tools.get(&step.tool) else { continue };
         if (0..4).all(|k| (step.to[k] - step.from[k]).abs() < 1e-12) && step.arc.is_none() {
             continue;

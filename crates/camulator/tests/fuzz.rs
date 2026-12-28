@@ -18,6 +18,8 @@ mod check;
 mod generate;
 #[path = "fuzz/interp.rs"]
 mod interp;
+#[path = "fuzz/moved.rs"]
+mod moved;
 #[path = "fuzz/shrink.rs"]
 mod shrink;
 #[path = "fuzz/text.rs"]
@@ -68,6 +70,7 @@ fn extra(seed: u64) -> Extra {
         finer: (seed % 3 == 0).then_some(if seed % 2 == 0 { 0.5 } else { 0.37 }),
         split: (seed % 5 == 0)
             .then_some(((seed % 7) as usize + 1, 1 + seed % 11 * 3000)),
+        seed,
     }
 }
 
