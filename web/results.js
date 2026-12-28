@@ -1,10 +1,9 @@
-// The 3D view with its slider, the gcode list, the histogram and the reports.
+// The 3D view with its slider, the histogram and the reports.
 
 import { $, el, request, getJson, fixed } from "./api.js";
 import { createView } from "./view.js";
+import { createGcode } from "./gcode.js";
 
-const ROW = 18; // px, as in style.css
-const MARKS = { Split: "split", MadeRapid: "rapid", Deleted: "del", Slowed: "slow" };
 const LISTED = 300; // buttons in a list of lines
 const RAMP = [[60, 90, 200], [40, 170, 160], [235, 200, 50], [210, 50, 40]];
 const WOOD = [185, 165, 135];
@@ -12,25 +11,8 @@ const RAPID_CUT = [220, 40, 200];
 const CUT = [105, 160, 185]; // cut surfaces, when not colored by load
 const TABS = ["simulation", "load", "optimization"];
 
-// A comment, a word with its number, anything else.
-const TOKEN = /\([^)]*\)?|;.*|[A-Za-z][ \t]*[-+]?[0-9]*\.?[0-9]*|[^A-Za-z(;]+/g;
-const KINDS = { "(": "c", ";": "c", X: "x", Y: "y", Z: "z", A: "a", G: "g", M: "m",
-  F: "fs", S: "fs", T: "t", I: "ijk", J: "ijk", K: "ijk", R: "ijk", N: "n" };
-
-/// The line in parts, which together are exactly the line: spans for what is
-/// colored, strings for the rest. Text only, never markup.
-function highlighted(line) {
-  return (line.match(TOKEN) ?? []).map((token) => {
-    const kind = KINDS[token[0].toUpperCase()];
-    return kind ? el("span", { className: kind }, token) : token;
-  });
-}
-
 export function createResults(app) {
-  let lines = [""];
-  let fates = [];
-  let selected = null;  // line, counted from 0
-  let marked = new Set();
+  let unchanged = false; // whether optimizing kept every line
   let segments = null;  // the arrays of /api/result/segments
   let first = [];       // first[line], last[line]: its segment ids
   let last = [];
@@ -223,92 +205,39 @@ export function createResults(app) {
     }
     const i = segment - 1;
     const line = segments.line[i];
-    select(line, true);
+    gcode.select(line, true);
     highlight(segment, segment);
     const kind = segments.rapid[i] ? "G0" : segments.class[i].toLowerCase();
     $("#pickInfo").textContent = `Segment ${segment}, line ${line + 1}, T${segments.tool[i]}: ${kind}, load ${fixed(segments.load[i], 0)} mm³/min`;
   }
 
-  // Gcode list: only the rows in sight are there.
-
-  const list = $("#gcode");
-
-  function drawLines() {
-    const from = Math.max(0, Math.floor(list.scrollTop / ROW) - 10);
-    const to = Math.min(lines.length, Math.ceil((list.scrollTop + list.clientHeight) / ROW) + 10);
-    const rows = [];
-    for (let i = from; i < to; i++) {
-      const fate = fates[i] ?? "";
-      const classes = ["row", fate, marked.has(i) ? "marked" : "", i === selected ? "selected" : ""];
-      const row = el("div", { className: classes.join(" "), id: `line${i}`, role: "option", ariaSelected: i === selected },
-        el("b", {}, String(i + 1)), el("i", { title: fate }, MARKS[fate] ?? ""), el("span", {}, ...highlighted(lines[i])));
-      row.style.top = `${i * ROW}px`;
-      row.dataset.line = i;
-      rows.push(row);
-    }
-    list.firstElementChild.style.height = `${lines.length * ROW}px`;
-    list.firstElementChild.replaceChildren(...rows);
-    if (selected !== null) list.setAttribute("aria-activedescendant", `line${selected}`);
-  }
-
-  function scrollTo(line) {
-    const top = line * ROW;
-    if (top < list.scrollTop || top + ROW > list.scrollTop + list.clientHeight) list.scrollTop = top - list.clientHeight / 2;
-  }
-
-  /// Selects a line; with `scroll`, brings it into sight.
-  function select(line, scroll = false) {
-    selected = Math.max(0, Math.min(line, lines.length - 1));
-    if (scroll) scrollTo(selected);
-    drawLines();
-  }
+  // The gcode list
 
   /// A line chosen by the user: the view follows.
-  function choose(line, scroll = true) {
-    select(line, scroll);
+  function follow(line) {
     if (!segments || after) return;
-    const from = first[selected] ?? 0;
-    highlight(from, last[selected] ?? 0);
-    $("#pickInfo").textContent = from ? `Line ${selected + 1}: segments ${from} to ${last[selected]}` : `Line ${selected + 1} does not move.`;
+    const from = first[line] ?? 0;
+    highlight(from, last[line] ?? 0);
+    $("#pickInfo").textContent = from ? `Line ${line + 1}: segments ${from} to ${last[line]}` : `Line ${line + 1} does not move.`;
     if (from) {
-      $("#slider").value = last[selected] + 1;
+      $("#slider").value = last[line] + 1;
       sliderText();
       mesh();
       paths();
     }
   }
 
-  list.onscroll = drawLines;
-  new ResizeObserver(drawLines).observe(list);
-  list.onclick = (event) => {
-    const row = event.target.closest(".row");
-    if (row) choose(Number(row.dataset.line), false);
-  };
-  list.onkeydown = (event) => {
-    const page = Math.floor(list.clientHeight / ROW) - 1;
-    const step = { ArrowUp: -1, ArrowDown: 1, PageUp: -page, PageDown: page, Home: -lines.length, End: lines.length }[event.key];
-    if (step === undefined) return;
-    event.preventDefault();
-    choose((selected ?? 0) + step);
-  };
+  const gcode = createGcode(follow);
 
-  /// `opened`: a file that the user just opened, to which no result belongs. A
-  /// job from the server keeps the fates, which may have been loaded before it.
   function setGcode(text, opened = false) {
-    lines = text.replace(/^\ufeff/, "").split(/\r?\n/);
-    if (lines.length > 1 && lines.at(-1) === "") lines.pop();
-    selected = null;
-    marked = new Set();
-    if (opened) fates = [];
-    list.scrollTop = 0;
+    gcode.setText(text, opened);
     $("#pickInfo").textContent = "";
-    drawLines();
   }
 
   // Lists of lines, summary, histogram, report
 
   const lineButton = (line, text = `line ${line + 1}`) =>
-    el("button", { className: "link", onclick: () => choose(line) }, text);
+    el("button", { className: "link", onclick: () => gcode.choose(line) }, text);
 
   const table = (rows) => el("table", {}, ...rows.map(([name, value]) => el("tr", {}, el("th", {}, name), el("td", {}, value))));
 
@@ -391,9 +320,8 @@ export function createResults(app) {
   function chooseTool(tool) {
     chosen = tool;
     const bins = histograms.find((t) => t.tool === tool)?.bins ?? [];
-    marked = new Set();
+    gcode.mark([]);
     $("#histLines").replaceChildren();
-    drawLines();
     const most = Math.max(...bins.map((b) => b.minutes));
     $("#highest").textContent = `${fixed(highest[tool] ?? 0, 0)} mm³/min`;
     const bars = bins.map((bin) => {
@@ -415,13 +343,12 @@ export function createResults(app) {
       const tool = chosen;
       const answer = await getJson(`/api/result/lines?tool=${tool}&from=${bin.from}&to=${bin.to}`);
       if (number !== simulation || tool !== chosen) return;
-      marked = new Set(answer.lines.map((l) => l.line));
       const count = answer.lines.length;
       $("#histLines").replaceChildren(
         el("p", {}, `${text}. ${count} lines${count > LISTED ? `, the ${LISTED} highest listed` : ""}.`),
         ...answer.lines.slice(0, LISTED).map((l) => lineButton(l.line, `${l.line + 1}: ${fixed(l.load, 0)}`)));
-      if (count) scrollTo(answer.lines[0].line);
-      drawLines();
+      if (count) gcode.scrollTo(answer.lines[0].line);
+      gcode.mark(answer.lines.map((l) => l.line));
     } catch (error) {
       app.message(error.message);
     }
@@ -430,7 +357,6 @@ export function createResults(app) {
   function drawReport() {
     drawSerious();
     if (!report) return $("#report").replaceChildren();
-    const same = fates.every((fate) => fate === "Kept");
     const saved = report.minutes_before - report.minutes_after;
     // Slowing down can make the program longer. Less than shows is no change.
     const change = saved < -0.005 ? ["Longer by", `${fixed(-saved)} min`] : ["Saved", `${fixed(Math.max(saved, 0))} min`];
@@ -441,7 +367,7 @@ export function createResults(app) {
       el("p", { className: report.passed ? "good" : "bad" }, report.passed ? "Verification passed." : "Verification FAILED. Do not run this file without checking it."),
       table([["Before", `${fixed(report.minutes_before)} min`], ["After", `${fixed(report.minutes_after)} min`], change, ...loads]),
     ];
-    if (same) parts.push(el("p", {}, "There is nothing to improve: the file is unchanged."));
+    if (unchanged) parts.push(el("p", {}, "There is nothing to improve: the file is unchanged."));
     if (!report.passed) {
       parts.push(table([
         ["Surface voxels that differ", `${report.surface_differences} of ${report.surface_voxels}`],
@@ -495,10 +421,10 @@ export function createResults(app) {
     if (number !== optimization) return;
     report = answer.report;
     warnings = answer.warnings;
-    fates = answer.fates;
+    unchanged = answer.fates.every((fate) => fate === "Kept");
     $("#before").disabled = $("#after").disabled = false;
     drawReport();
-    drawLines();
+    gcode.setFates(answer.fates);
   }
 
   function setWhich(value) {
@@ -520,17 +446,16 @@ export function createResults(app) {
       haveOptimized = false;
       optimization++;
       report = null;
-      fates = [];
       $("#before").disabled = $("#after").disabled = true;
       drawReport();
-      drawLines();
+      gcode.setFates([]);
       if (after) setWhich(false);
     }
     if (!simulated && haveSimulation) {
       haveSimulation = false;
       simulation++;
       segments = result = null;
-      marked = new Set();
+      gcode.mark([]);
       $("#summary").replaceChildren();
       drawSerious();
       $("#histogramBox").hidden = true;
@@ -540,7 +465,6 @@ export function createResults(app) {
       colors();
       mesh();
       paths();
-      drawLines();
     }
     if (simulated && !haveSimulation) {
       haveSimulation = true;
@@ -566,5 +490,5 @@ export function createResults(app) {
   }));
   $("#fit").onclick = () => view?.fit();
 
-  return { show, openTab, flag, setGcode, select, drawReport, passed: () => report?.passed === true };
+  return { show, openTab, flag, setGcode, select: gcode.select, drawReport, passed: () => report?.passed === true };
 }

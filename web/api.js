@@ -49,3 +49,7 @@ export async function request(method, path, body) {
 export const getJson = async (path) => (await request("GET", path)).json();
 
 export const fixed = (value, digits = 2) => Number(value).toFixed(digits);
+
+/// Equal in all of their values, whatever the order of the keys.
+export const same = (a, b) => typeof a !== "object" || a === null || b === null ? a === b
+  : Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => same(a[k], b[k]));
