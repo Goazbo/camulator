@@ -339,7 +339,12 @@ fn a_machine_without_an_a_axis_is_refused_and_told_why() {
         }
         std::fs::write(&path, json.to_string()).unwrap();
         let error = Machine::load(&path).unwrap_err().message;
-        assert!(error.contains("camulator needs a machine with an A axis"), "{absent}: {error}");
+        let why = if absent {
+            "missing field `rotary`"
+        } else {
+            "camulator needs a machine with an A axis"
+        };
+        assert!(error.contains(why), "{absent}: {error}");
     }
 }
 

@@ -1,10 +1,12 @@
-//! Axis layout, kinematics, how F is interpreted, rapid rates.
+//! The machine: where its A axis is, how it takes F, how fast its axes go, and
+//! its controller's gcode. From these, where the tool is at given axis values
+//! and how long a move takes.
 
 use std::f64::consts::PI;
 use std::path::Path;
 
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::files::{file_error, read_json, write_json};
 use crate::gcode::{Dialect, Feed, Motion, Move};
@@ -17,9 +19,28 @@ const LINE_PIECE: f64 = 5.0;
 /// Travel that the firmware takes for none, in mm or degrees.
 const NO_TRAVEL: f64 = 1e-5;
 
+/// A machine file, or the machine of a job.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Machine {
+    pub name: String,
+    /// Where the numbers come from. Shown to the user.
+    pub notes: String,
+    /// The A axis.
+    #[serde(deserialize_with = "rotary_axis")]
+    pub rotary: RotaryAxis,
+    /// mm/min or degrees/min.
+    pub max_rate: Axes,
+    pub rapid_is_straight: bool,
+    /// What the controller resolves. F is written with these; emit writes
+    /// coordinates with up to 6.
+    pub decimals: u8,
+    pub dialect: Dialect,
+}
+
 /// A table that turns the stock about a line along X.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(remote = "Self", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct RotaryAxis {
     /// Y and Z of the axis, in the stock frame.
     pub center: [f64; 2],
@@ -29,30 +50,6 @@ pub struct RotaryAxis {
     /// that the original has.
     #[serde(default)]
     pub endless: bool,
-}
-
-impl Serialize for RotaryAxis {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        // The derived one.
-        RotaryAxis::serialize(self, serializer)
-    }
-}
-
-/// Like the derived one, but a file without the axis, or with null for it, gets
-/// a sentence that says why it is refused.
-impl<'de> Deserialize<'de> for RotaryAxis {
-    fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
-        struct Stated(RotaryAxis);
-        impl<'de> Deserialize<'de> for Stated {
-            fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
-                RotaryAxis::deserialize(from).map(Stated)
-            }
-        }
-        match Option::<Stated>::deserialize(from)? {
-            Some(Stated(axis)) => Ok(axis),
-            None => Err(D::Error::custom("camulator needs a machine with an A axis")),
-        }
-    }
 }
 
 /// How F counts turning, see clarified_architecture.txt section 4.
@@ -78,23 +75,6 @@ pub enum FeedRule {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Machine {
-    pub name: String,
-    /// Where the numbers come from. Shown to the user.
-    pub notes: String,
-    /// The A axis.
-    pub rotary: RotaryAxis,
-    /// mm/min or degrees/min.
-    pub max_rate: Axes,
-    pub rapid_is_straight: bool,
-    /// What the controller resolves. F is written with these; emit writes
-    /// coordinates with up to 6.
-    pub decimals: u8,
-    pub dialect: Dialect,
-}
-
 impl Machine {
     /// Validates. Unknown fields are errors, to catch typing mistakes.
     pub fn load(path: &Path) -> Result<Machine> {
@@ -109,6 +89,7 @@ impl Machine {
         write_json("machine file", path, self)
     }
 
+    /// Refuses values that nothing could be worked out with.
     pub fn validate(&self) -> Result<()> {
         let a = &self.rotary;
         if !a.center.iter().all(|&c| sane(c)) {
@@ -127,6 +108,8 @@ impl Machine {
         self.dialect.validate()
     }
 
+    /// Where the tool is relative to the stock, with the axes at `at`: the tip
+    /// and the way the tool points, both turned about A.
     pub fn pose(&self, stock: &Stock, at: &Axes) -> Pose {
         let zero = stock.program_zero();
         let mut tip = [at[0] + zero[0], at[1] + zero[1], at[2] + zero[2]];
@@ -139,7 +122,7 @@ impl Machine {
         Pose { tip, axis: [0.0, -sin, cos] }
     }
 
-    /// Minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
+    /// How long a move takes, in minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
     /// for an arc is longer than the distance between its ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
         let fastest = self.limit_minutes(from, to);
@@ -189,8 +172,9 @@ impl Machine {
         }
     }
 
-    /// The F for the part from a to b of a move at F `speed`, to run it as the
-    /// whole would.
+    /// The F for the part of a move from a to b (t of Move::at) that runs it at
+    /// the speed that the whole move has at F `speed`. Emit needs it where it
+    /// splits a move.
     pub(crate) fn piece_speed(&self, m: &Move, a: f64, b: f64, speed: f64) -> f64 {
         let path = m.path_mm();
         let surface = self.rotary.feed_rule == FeedRule::SurfaceSpeed;
@@ -217,6 +201,13 @@ impl Machine {
         let [y, z] = self.rotary.center;
         z + stock.max_radius() + y.hypot(z) + clearance - stock.program_zero()[2]
     }
+}
+
+/// Reads the A axis of a machine. null for it gets a sentence that says why it
+/// is refused.
+fn rotary_axis<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<RotaryAxis, D::Error> {
+    let stated = Option::<RotaryAxis>::deserialize(from)?;
+    stated.ok_or_else(|| D::Error::custom("camulator needs a machine with an A axis"))
 }
 
 /// What F divides under FeedRule::SurfaceSpeed.
