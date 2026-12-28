@@ -62,6 +62,7 @@ impl Simulation {
     /// stock, as with a wrong zero.
     pub fn misses_stock(&self) -> bool {
         self.segments.iter().any(|s| !s.rapid)
+            && self.analysis.rapid_cuts.is_empty()
             && self.analysis.results.iter().all(|r| r.class == Class::Air)
     }
 }

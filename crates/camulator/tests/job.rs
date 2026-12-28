@@ -1705,8 +1705,9 @@ fn what_the_optimizer_makes_stays_in_bounds() {
 }
 
 /// Into a cylinder of diameter 10 on the centerline and out again, so that a
-/// program that is otherwise all air is optimized.
-const CUT: &str = "G0 X-15 Y0 Z4\nG1 X2\nG0 Z30\n";
+/// program that is otherwise all air is optimized. It states A: a cut before that
+/// is known would end the optimizing.
+const CUT: &str = "G0 X-15 Y0 Z4 A0\nG1 X2\nG0 Z30\n";
 
 /// After a return_a or drop_turns line the turns that were skipped before it are
 /// still on the table, which the program no longer sees.
@@ -1741,6 +1742,21 @@ fn turns_are_not_left_skipped_where_a_is_homed() {
         assert_passed(&optimized);
         let last = optimized.simulation.program.moves.last().unwrap();
         assert_eq!(last.end[3], 1450.0, "{}", optimized.gcode);
+    }
+}
+
+/// The controller has forgotten the turns when it homes, so G28 finds none of
+/// them (reset_axis_position in Robot.cpp).
+#[test]
+fn turns_may_be_skipped_if_a_reset_of_the_count_comes_before_the_homing() {
+    for (reset, left) in [("G92.4 A0 S0\n", "A10\n"), ("G92.4 A0 R0\n", "A370\n")] {
+        let gcode = format!("T0 M6\nG0 Z30 F2000\nG1 F2000\n{CUT}G0 X-15 Y0 Z30 A0\nG1 A1450\n{reset}G28\nG0 Z30 A10\n");
+        let mut job = z1_job(&gcode);
+        job.stock = centerline_stock(StockShape::Cylinder { length: 20.0, diameter: 10.0 });
+        let (_, done) = optimize(&job);
+        assert_passed(&done);
+        assert!(done.gcode.contains(left) && !done.gcode.contains("A1450"), "{}", done.gcode);
+        assert!(done.gcode.ends_with(&format!("{reset}G28\nG0 Z30 A10\n")), "{}", done.gcode);
     }
 }
 

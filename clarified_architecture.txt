@@ -567,8 +567,8 @@ To the part A0, A360 and A10800 are the same. The controller counts turns and
 runs through all of them.
 
 Turns are skipped only where they are never turned back: where a later
-return_a line, or a drop_turns line that leaves the same value with no homing of
-A after it, takes them for free. A must be the input's own value before every
+return_a line, or a drop_turns line that leaves the same value, takes them for
+free: the controller forgets them, so that homing later does not find them. A must be the input's own value before every
 line whose way depends on all of it (G28, G30 and G53 that move A), at M6, an
 unknown M code, G92 A and the end: so a program without a return_a or
 drop_turns line keeps its turns. The return_a line goes by A on the machine,

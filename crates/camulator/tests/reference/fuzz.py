@@ -744,7 +744,8 @@ def without_g92(text, start, lost=None):
     the end."""
     pos = dict(zip("XYZA", start))  # as the program states it
     shift = dict.fromkeys("XYZA", 0.0)
-    absolute, motion, out = True, None, []
+    forgotten = 0.0  # degrees of A that the controller no longer counts
+    absolute, motion, inverse, out = True, None, False, []
     for line in text.split("\n"):
         end = "\r" if line.endswith("\r") else ""
         code = re.sub(r"\([^)]*\)?|;.*", "", line).strip()
@@ -754,10 +755,11 @@ def without_g92(text, start, lost=None):
         # where that turn back exists, a line with only an F means G1
         bare = {k for k, _ in words} == {"F"}
         motion = 1 if bare else next((v for v in gs if v in (0, 1, 2, 3)), motion)
-        if 90 in gs:
-            absolute = True
-        if 91 in gs:
-            absolute = False
+        absolute = False if 91 in gs else True if 90 in gs else absolute
+        inverse = True if 93 in gs else False if 94 in gs else inverse
+        modes = ["G91" + end] * (not absolute)
+        # rs274 wants an F with it in G93, where it counts for that line only
+        modes += [("G1 F1" if inverse else "G1") + end] * (motion == 1)
         homes = 28 in gs and (not axes or "A" in axes) or 53 in gs and "A" in axes
         if lost is not None and (homes or any(k == "M" and v == 6 for k, v in words)):
             lost.append(pos["A"])
@@ -766,21 +768,30 @@ def without_g92(text, start, lost=None):
                 shift[k] += pos[k] - v
                 pos[k] = v
         elif 92.4 in gs:
+            # Makera's firmware sets its own position back (Robot.cpp), so that
+            # homing does not find the turns again.
             if abs(pos["A"]) > 360:
                 rest = math.fmod(pos["A"], 360)
+                forgotten += pos["A"] - rest
                 shift["A"] += pos["A"] - rest
                 pos["A"] = rest
             if any(k == "R" for k, _ in words):
                 pos["A"] = 0.0
-                out += [f"G90 G0 A{shift['A']:.6f}{end}"] + ["G91" + end] * (not absolute) + ["G1" + end] * (motion == 1)
+                out += [f"G90 G0 A{shift['A']:.6f}{end}"] + modes
                 continue
         elif 28 in gs or 53 in gs:
             # places of the machine: not shifted
             if 28 in gs:
                 axes = {"X": 0.0, "Y": 0.0, "Z": run.HOME_Z, "A": 0.0}
+            if "A" in axes:
+                axes["A"] += forgotten
             for k, v in axes.items():
                 pos[k] = v - shift[k]
-            out.append(line)
+            if forgotten and "A" in axes:
+                line = "G90 G0 " + " ".join(f"{k}{v:.6f}" for k, v in axes.items()) + end
+                out += [line] + modes
+            else:
+                out.append(line)
             continue
         elif 92.1 in gs or 92.2 in gs:
             for k in "XYZA":
@@ -983,7 +994,7 @@ def check(tools, args, job, jobtext, name="case"):
         result.seen["programs with G93"] += 1
         if output != job["gcode"]:
             result.seen["programs with G93, edited"] += 1
-    counted = {"rapid": "feed moves in air made G0", "relink": "detours through the air",
+    counted = {"rapid": "feed moves in air made G0", "relink": "air passes replaced by a retract",
                "slow": "cuts slowed down"}
     for what, label in counted.items():
         m = re.search(label + r": (\d+)", p.stdout)

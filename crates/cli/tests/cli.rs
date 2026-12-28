@@ -235,7 +235,7 @@ impl Run {
     fn edits(&self, kind: &str) -> f64 {
         let label = match kind {
             "rapid" => "feed moves in air made G0: ",
-            "relink" => "detours through the air: ",
+            "relink" => "air passes replaced by a retract: ",
             _ => "cuts slowed down: ",
         };
         let found: Vec<f64> = self

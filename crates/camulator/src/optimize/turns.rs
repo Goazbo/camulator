@@ -1,7 +1,7 @@
 //! Which relinks may skip turns of A. Skipped turns must be gone for free
 //! before anything depends on where A is. Only the return_a and drop_turns
-//! lines do that, and they leave the turns on the table: so only where A is
-//! endless.
+//! lines do that: the controller forgets the turns, also when it homes later.
+//! They stay on the table, so only where A is endless.
 
 use crate::gcode::{a_line, after_drop_turns, after_return_a, Program};
 use crate::machine::Machine;
@@ -21,8 +21,6 @@ enum Next {
 pub(super) struct Turns {
     /// Per line: the first such line from it on.
     next: Vec<Option<(usize, Next)>>,
-    /// The last line that homes A.
-    last_home: Option<usize>,
     endless: bool,
     /// Turns skipped since the line of `Next` that is named here.
     skipped: (Option<usize>, i32),
@@ -31,7 +29,7 @@ pub(super) struct Turns {
 impl Turns {
     pub(super) fn new(program: &Program, machine: &Machine) -> Turns {
         let mut next = vec![None; program.lines.len()];
-        let (mut following, mut last_home) = (None, None);
+        let mut following = None;
         for (i, line) in program.lines.iter().enumerate().rev() {
             let a = a_line(&line.text, &machine.dialect);
             let kind = if a.returns {
@@ -41,14 +39,11 @@ impl Turns {
             } else {
                 (a.loses || a.homes || a.renames || a.ends).then_some(Next::Stays)
             };
-            if a.homes && last_home.is_none() {
-                last_home = Some(i);
-            }
             following = kind.map(|kind| (i, kind)).or(following);
             next[i] = following;
         }
         let endless = machine.rotary.as_ref().is_some_and(|a| a.endless);
-        Turns { next, last_home, endless, skipped: (None, 0) }
+        Turns { next, endless, skipped: (None, 0) }
     }
 
     /// Of `turns` that a relink ending on `line` could leave out, as many as it
@@ -103,8 +98,7 @@ impl Turns {
             Next::Return => {
                 same(after_return_a) && seen.is_some_and(|seen| (seen - less).abs() >= 360.0)
             }
-            // Homing later would find the turns again.
-            Next::Drop => self.last_home.map_or(true, |home| home < at) && same(after_drop_turns),
+            Next::Drop => same(after_drop_turns),
         }
     }
 }

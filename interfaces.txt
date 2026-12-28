@@ -352,7 +352,7 @@ analyze    total, cutting, contact, air (feed moves), G0: minutes. removed: mm3.
            never touches the stock, which optimize refuses. --histogram: 10 rows
            "T1 FROM to TO mm3/min: MINUTES min" for each tool that cuts.
 optimize   before, after: minutes. "feed moves in air made G0: N",
-           "detours through the air: N", or that
+           "air passes replaced by a retract: N", or that
            there is nothing to improve; OUT is then the input, byte for byte.
            "retract height H mm", the one used, and "the original never goes
            this high (highest Z H mm)" if it is above that.

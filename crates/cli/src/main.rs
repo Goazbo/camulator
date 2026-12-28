@@ -275,7 +275,7 @@ fn finish(
         let rapids = count(|r| matches!(r, Replacement::Rapid));
         writeln!(out, "feed moves in air made G0: {rapids}")?;
         let relinks = count(|r| matches!(r, Replacement::Relink { .. }));
-        writeln!(out, "detours through the air: {relinks}")?;
+        writeln!(out, "air passes replaced by a retract: {relinks}")?;
     }
     if let Some(loads_before) = loads_before {
         let after = &optimized.simulation;
