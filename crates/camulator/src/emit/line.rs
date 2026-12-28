@@ -70,9 +70,9 @@ impl MotionLine {
         };
         let mut axes = Vec::new();
         for k in 0..4 {
-            let word = |position: f64| number(position - shift[k], decimals);
-            let text = word(self.to[k]);
-            if self.stated[k] || text != word(self.from[k]) {
+            let written = |position: f64| number(position - shift[k], decimals);
+            let text = written(self.to[k]);
+            if self.stated[k] || text != written(self.from[k]) {
                 axes.push((k, text));
             }
         }
@@ -127,7 +127,7 @@ impl MotionLine {
 /// The words joined into a line within the limit, without spaces if needed.
 pub(super) fn fitted(words: &[String], machine: &Machine) -> Option<String> {
     let limit = machine.dialect.max_line_length;
-    let fits = |line: &String| limit.map_or(true, |most| line.len() <= most);
+    let fits = |line: &String| limit.map_or(true, |longest| line.len() <= longest);
     Some(words.join(" "))
         .filter(fits)
         .or_else(|| Some(words.concat()).filter(fits))
@@ -159,7 +159,7 @@ pub(super) fn with_code(text: &str, code: u8, machine: &Machine) -> Option<Strin
     let length = text.trim_end_matches(['\r', '\n']).len();
     let word = format!("G{code}");
     let limit = machine.dialect.max_line_length;
-    let fits = |added: usize| limit.map_or(true, |most| length + added <= most);
+    let fits = |added: usize| limit.map_or(true, |longest| length + added <= longest);
     if fits(word.len() + 1) {
         Some(format!("{before}{word} {after}"))
     } else if fits(word.len()) {

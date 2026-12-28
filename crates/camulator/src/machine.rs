@@ -127,7 +127,7 @@ impl Machine {
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
         let fastest = self.limit_minutes(from, to);
         match feed.or(self.dialect.firmware.seek_rate().map(Feed::Rapid)) {
-            Some(word) => fastest.max(self.feed_minutes(from, to, path_mm, word)),
+            Some(effective) => fastest.max(self.feed_minutes(from, to, path_mm, effective)),
             None => fastest,
         }
     }

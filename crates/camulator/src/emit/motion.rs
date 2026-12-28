@@ -77,7 +77,7 @@ impl Writer<'_> {
                 format!("{}{value}", char::from(AXIS_LETTERS[k]))
             })
             .collect();
-        let with_code = |axes: &[String]| {
+        let under_code = |axes: &[String]| {
             let mut line = vec![format!("G{code}")];
             line.extend_from_slice(axes);
             line
@@ -90,20 +90,20 @@ impl Writer<'_> {
             rapid @ Feed::Rapid(_) => rapid,
         });
         let own_f = self.own_f(feed)?;
-        let together = with_code(&words);
+        let together = under_code(&words);
         let mut all = together.clone();
         all.extend(own_f.clone());
         let lines = if fitted(&all, self.machine).is_some() {
             vec![together]
         } else {
-            words.chunks(1).map(with_code).collect()
+            words.chunks(1).map(under_code).collect()
         };
         // Also after a kept line that went back to G91.
         for line in lines {
             self.begin_wrap()?;
-            let word = self.feed_word(feed, own_f.clone(), code)?;
+            let f_word = self.feed_word(feed, own_f.clone(), code)?;
             self.modes.motion = Some(code);
-            self.push_with_feed(line, word)?;
+            self.push_with_feed(line, f_word)?;
         }
         self.drift = [0.0; 4];
         Ok(())
@@ -155,7 +155,7 @@ impl Writer<'_> {
         };
         let text = self.number(speed);
         let current = *self.current_feed(code);
-        if current.is_some_and(|had| self.number(had) == text) {
+        if current.is_some_and(|old_speed| self.number(old_speed) == text) {
             return Ok(None);
         }
         match text.parse::<f64>() {

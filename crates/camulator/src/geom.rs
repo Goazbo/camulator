@@ -57,6 +57,7 @@ pub struct Pose {
     pub axis: Vec3,
 }
 
+/// A box along the axes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Aabb {
     pub min: Vec3,
@@ -103,6 +104,7 @@ pub(crate) fn sane(value: f64) -> bool {
     value.abs() <= LARGEST
 }
 
+/// Refuses a setting that is not a usable size. `what` names it for the user.
 pub(crate) fn positive(what: &str, value: f64) -> Result<()> {
     if !(value > 0.0) || !value.is_finite() {
         Err(Error::new(format!("{what} must be more than zero, not {value}")))
@@ -113,6 +115,7 @@ pub(crate) fn positive(what: &str, value: f64) -> Result<()> {
     }
 }
 
+/// As `positive`, but zero will do.
 pub(crate) fn zero_or_more(what: &str, value: f64) -> Result<()> {
     if !(value >= 0.0) || !value.is_finite() {
         Err(Error::new(format!("{what} must be zero or more, not {value}")))

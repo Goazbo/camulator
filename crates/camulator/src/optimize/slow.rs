@@ -131,8 +131,8 @@ fn edit(planner: &Planner, part: &[Segment], steps: u32, min_feed: f64) -> Resul
     });
     let feed = match m.feed {
         Some(Feed::Minutes(_)) => {
-            let takes = needs.map(|(share, minutes)| minutes / share).fold(0.0, f64::max);
-            Feed::Minutes(takes.min(distance / min_feed))
+            let longest = needs.map(|(share, minutes)| minutes / share).fold(0.0, f64::max);
+            Feed::Minutes(longest.min(distance / min_feed))
         }
         _ => {
             let speeds = needs.map(|(share, minutes)| distance * share / minutes);

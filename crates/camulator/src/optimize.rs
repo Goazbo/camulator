@@ -115,23 +115,32 @@ pub fn plan(
     Ok(Plan { edits, stopped_at })
 }
 
-/// The points a relink from `start` to `end` goes through: up, over, down and,
-/// after the plunge, its end. `turns` whole turns of A are left out.
+/// Where a relink goes after its start: up to the retract height, over, down to
+/// where the plunge starts, and the plunge to its end.
+pub(crate) struct RelinkPath {
+    pub(crate) up: Axes,
+    pub(crate) over: Axes,
+    pub(crate) down: Axes,
+    pub(crate) end: Axes,
+}
+
+/// The path of a relink from `start` to `end` that leaves out `turns` whole turns
+/// of A.
 pub(crate) fn relink_path(
     start: Axes,
     end: Axes,
     turns: i32,
     clear_z: f64,
     plunge_from_z: f64,
-) -> [Axes; 4] {
+) -> RelinkPath {
     let turned = [end[0], end[1], end[2], end[3] - 360.0 * f64::from(turns)];
     let at_height = |[x, y, _, a]: Axes, z: f64| [x, y, z, a];
-    [
-        at_height(start, clear_z),
-        at_height(turned, clear_z),
-        at_height(turned, plunge_from_z),
-        turned,
-    ]
+    RelinkPath {
+        up: at_height(start, clear_z),
+        over: at_height(turned, clear_z),
+        down: at_height(turned, plunge_from_z),
+        end: turned,
+    }
 }
 
 /// The whole turns that a move from A = `start` to `end` can leave out, so that

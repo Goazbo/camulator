@@ -135,13 +135,16 @@ impl<'a> Planner<'a> {
         if !self.segments.get(end).is_some_and(|next| !next.rapid) {
             return end;
         }
-        let mut kept = end;
+        let mut new_end = end;
         let mut length = 0.0;
-        while kept > from && length + SAME < self.settings.lead_in && !self.segments[kept - 1].rapid {
-            kept -= 1;
-            length += tip_travel(&self.segments[kept]);
+        while new_end > from
+            && length + SAME < self.settings.lead_in
+            && !self.segments[new_end - 1].rapid
+        {
+            new_end -= 1;
+            length += tip_travel(&self.segments[new_end]);
         }
-        kept
+        new_end
     }
 
     /// The edits for the run of segments `from..end`: G0 in place or one
@@ -236,14 +239,14 @@ impl<'a> Planner<'a> {
         let wanted = if self.program.keeps_turns { 0 } else { whole_turns(start[3], end[3]) };
         let turns = self.skipped.allowed(self.program, last.line as usize, wanted);
 
-        let [up, over, down, turned] = relink_path(start, end, turns, clear_z, plunge_from_z);
+        let path = relink_path(start, end, turns, clear_z, plunge_from_z);
         let speed = self.program.new_rapid(first.line);
         let g0 = |from: &Axes, to: &Axes| self.rapid_minutes(from, to, speed);
-        let plunge = plunge_from_z - turned[2];
-        let after = g0(&start, &up)
-            + g0(&up, &over)
-            + g0(&over, &down)
-            + self.machine.duration(&down, &turned, plunge, Some(Feed::Speed(plunge_feed)));
+        let plunge = plunge_from_z - path.end[2];
+        let after = g0(&start, &path.up)
+            + g0(&path.up, &path.over)
+            + g0(&path.over, &path.down)
+            + self.machine.duration(&path.down, &path.end, plunge, Some(Feed::Speed(plunge_feed)));
         let edit = Edit {
             from: Cursor { move_id: first.move_id, t: first.t0 },
             to: Cursor { move_id: last.move_id, t: last.t1 },

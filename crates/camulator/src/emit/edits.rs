@@ -5,7 +5,7 @@ use super::line::MotionLine;
 use super::{Writer, NONE};
 use crate::gcode::{plane_axes, Feed, Line, LineContent, Motion, Move};
 use crate::geom::{Axes, Result};
-use crate::optimize::{relink_path, Cursor, Edit, Replacement};
+use crate::optimize::{relink_path, Cursor, Edit, RelinkPath, Replacement};
 
 /// The community Makera firmware cuts an arc into pieces that are at most this
 /// far off it, mm, and runs one shorter than such a piece at speed 0 in G93.
@@ -100,7 +100,7 @@ impl Writer<'_> {
         first: &Move,
         last: &Move,
         start: Axes,
-        [up, over, down, turned]: [Axes; 4],
+        path: RelinkPath,
         plunge_feed: f64,
         turns: i32,
     ) -> Result<()> {
@@ -111,13 +111,13 @@ impl Writer<'_> {
         let only_z = [false, false, stated[2], false];
         let but_z = [stated[0], stated[1], false, stated[3]];
         let speed = self.program.new_rapid(first.line);
-        self.motion_line(MotionLine::rapid(start, up, only_z, speed))?;
-        self.motion_line(MotionLine::rapid(up, over, but_z, speed))?;
-        self.motion_line(MotionLine::rapid(over, down, NONE, speed))?;
+        self.motion_line(MotionLine::rapid(start, path.up, only_z, speed))?;
+        self.motion_line(MotionLine::rapid(path.up, path.over, but_z, speed))?;
+        self.motion_line(MotionLine::rapid(path.over, path.down, NONE, speed))?;
         self.motion_line(MotionLine {
             motion: Motion::Linear,
-            from: down,
-            to: turned,
+            from: path.down,
+            to: path.end,
             stated: NONE,
             feed: Some(Feed::Speed(plunge_feed)),
         })?;

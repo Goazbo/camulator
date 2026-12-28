@@ -111,10 +111,10 @@ impl Writer<'_> {
         // Where A is unknown it is where it was last known, or else both are
         // homed and not apart, see Program::keeps_turns.
         let before = self.program.lines[..line as usize].iter().rev();
-        let seen = before
+        let last_known = before
             .map(|earlier| &earlier.state_after)
             .find_map(|state| state.position[3].map(|a| a - state.shift[3]));
-        let Some(seen) = seen else {
+        let Some(seen) = last_known else {
             return;
         };
         let skipped_degrees = 360.0 * self.behind.program as f64;
