@@ -18,6 +18,7 @@ let running = null;
 let simulated = false;
 let optimized = false;
 let saving = false;
+let runMessage = false; // whether the message is of a run that did not finish
 
 createTips();
 const slow = createSlow({ job: () => setup.job, update: buttons,
@@ -30,6 +31,7 @@ const canonical = (value) => JSON.stringify(value, (key, v) =>
   v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
 
 function showMessage(text, line = null, failed = true) {
+  runMessage = false;
   const box = $("#message");
   box.hidden = !text;
   box.classList.toggle("failed", failed);
@@ -46,6 +48,8 @@ const report = (error) => showMessage(error.message, error.line ?? null);
 // The job
 
 function changed() {
+  // What made a run fail may be what was changed.
+  if (runMessage) showMessage(null);
   dirty = true;
   clearTimeout(timer);
   timer = setTimeout(flush, 400);
@@ -219,5 +223,6 @@ on("failed", ({ task, message, line }) => {
   const name = task === "simulate" ? "Simulation" : "Optimization";
   if (message === "cancelled") showMessage(`${name} cancelled.`, null, false);
   else showMessage(`${name} failed: ${message}`, line);
+  runMessage = true;
   buttons();
 });

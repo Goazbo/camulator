@@ -1670,7 +1670,10 @@ def cancel_and_memory(b, work):
     b.click("#cancel")
     b.wait("document.querySelector('#message span').textContent === 'Simulation cancelled.'")
     assert not b.js("document.querySelector('#lock').disabled")
+    # A change of the job takes the message of the run away.
+    assert seen(b, "#message")
     b.enter(path("voxel"), 0.005)
+    b.wait("document.querySelector('#message').hidden", 2)
     b.wait("document.querySelector('#memory').className === 'warn'")
 
 
@@ -1689,6 +1692,9 @@ def bad_files(b, work):
     b.files("#file", latin)
     b.wait("document.querySelector('#message').textContent.includes('not UTF-8')")
     assert "drill.nc" in text(b, "#fileInfo")
+    # Not the message of a run, so a change of the job leaves it.
+    b.enter(path("voxel"), 0.3)
+    assert seen(b, "#message")
     one = work / "one.nc"
     one.write_text("G0 X1\n")
     b.files("#file", one)
