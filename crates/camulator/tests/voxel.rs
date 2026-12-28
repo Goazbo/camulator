@@ -3,7 +3,7 @@ mod common;
 use camulator::geom::SegmentId;
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::voxel::{
-    blank, create, create_layers, dims, slabs, VoxelGrid, MATERIAL, NEVER,
+    blank, create, create_layers, dims, slabs, Direction, VoxelGrid, MATERIAL, NEVER,
 };
 
 use common::{assert_vec, every_voxel, surface_stock, Random, BAD_SIZES};
@@ -158,7 +158,7 @@ fn threads_cutting_the_same_voxels_leave_the_smallest_id() {
 
 /// Is voxel 0,0,0 material just before segment `at`?
 fn present(g: &VoxelGrid, at: SegmentId) -> bool {
-    g.find(0, 0, 0..1, at, false, &mut |_| true).is_some()
+    g.find(0, 0, 0..1, at, Direction::Up, &mut |_| true).is_some()
 }
 
 #[test]
@@ -406,16 +406,19 @@ fn column(grid: &VoxelGrid, y: usize) -> Vec<u32> {
 #[track_caller]
 fn check_find(grid: &VoxelGrid, values: &[u32], random: &mut Random, y: usize) {
     let (_, run, at) = random_run(random);
-    for downward in [false, true] {
+    for direction in [Direction::Up, Direction::Down] {
         for unwanted in [1, 3] {
             let wanted = |z: usize| z % unwanted == 0;
             let mut expected = run.clone().filter(|&z| values[z] >= at && wanted(z));
-            let expected = if downward { expected.next_back() } else { expected.next() };
-            let got = grid.find(0, y * 12, run.clone(), at, downward, &mut |z| {
+            let expected = match direction {
+                Direction::Up => expected.next(),
+                Direction::Down => expected.next_back(),
+            };
+            let got = grid.find(0, y * 12, run.clone(), at, direction, &mut |z| {
                 assert!(values[z] >= at, "asked about {z}, which is not present");
                 wanted(z)
             });
-            assert_eq!(got, expected, "run {run:?} at {at}, downward {downward}");
+            assert_eq!(got, expected, "run {run:?} at {at}, {direction:?}");
         }
     }
 }
@@ -454,7 +457,8 @@ fn runs_cut_from_several_threads_leave_the_minimum() {
             scope.spawn(move || {
                 for (y, run, by) in runs(thread) {
                     grid.cut_run(0, y * 12, run.clone(), by);
-                    grid.find(0, y * 12, 0..50, by, thread % 2 == 0, &mut |_| false);
+                    let direction = if thread % 2 == 0 { Direction::Down } else { Direction::Up };
+                    grid.find(0, y * 12, 0..50, by, direction, &mut |_| false);
                 }
             });
         }

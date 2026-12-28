@@ -16,7 +16,7 @@ use self::profile::Profile;
 use crate::geom::{Interval, Pose, Vec3, ON_SURFACE};
 use crate::segment::{Path, Segment};
 use crate::tool::CutterShape;
-use crate::voxel::VoxelGrid;
+use crate::voxel::{Direction, VoxelGrid};
 
 /// Remove everything the segment sweeps through.
 pub fn cut(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape) {
@@ -31,7 +31,7 @@ pub fn cut(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape) {
             // Only what no earlier segment has cut is of interest.
             let open = segment.id + 1;
             if tilting {
-                grid.find(x, y, run, open, false, &mut |z| {
+                grid.find(x, y, run, open, Direction::Up, &mut |z| {
                     if sweep.hit(pieces, x, y, z) {
                         grid.cut(x, y, z, segment.id);
                     }
@@ -42,9 +42,9 @@ pub fn cut(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape) {
             if !upright {
                 // One run, so only the ends of what is left of it are sought.
                 let mut inside = |z| sweep.hit(pieces, x, y, z);
-                let first = grid.find(x, y, run.clone(), open, false, &mut inside);
+                let first = grid.find(x, y, run.clone(), open, Direction::Up, &mut inside);
                 let Some(first) = first else { return false };
-                let last = grid.find(x, y, first + 1..run.end, open, true, &mut inside);
+                let last = grid.find(x, y, first + 1..run.end, open, Direction::Down, &mut inside);
                 run = first..last.unwrap_or(first) + 1;
             }
             grid.cut_run(x, y, run, segment.id);
@@ -63,7 +63,7 @@ pub fn touches(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape, margin
     sweep.parts(&segment.path, |pieces, upright| {
         sweep.columns(pieces, |x, y, run| {
             let present = |wanted: &mut dyn FnMut(usize) -> bool| {
-                grid.find(x, y, run.clone(), segment.id, true, wanted)
+                grid.find(x, y, run.clone(), segment.id, Direction::Down, wanted)
             };
             if upright {
                 // What is swept reaches up without end, so the highest
