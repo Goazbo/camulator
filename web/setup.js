@@ -126,12 +126,14 @@ export function createSetup(app) {
     $("#machineMark").hidden = !marks.length;
   }
 
+  const sizesOf = {}; // of each stock shape that was left
   $("#shape").onchange = () => {
     const shape = $("#shape").value;
-    const old = job.stock.shape.Box ?? job.stock.shape.Cylinder;
-    job.stock.shape = shape === "Box"
-      ? { Box: { x: old.length, y: old.diameter, z: old.diameter } }
-      : { Cylinder: { length: old.x, diameter: Math.min(old.y, old.z) } };
+    const [left, old] = Object.entries(job.stock.shape)[0];
+    sizesOf[left] = old;
+    job.stock.shape = { [shape]: sizesOf[shape] ?? (shape === "Box"
+      ? { x: old.length, y: old.diameter, z: old.diameter }
+      : { length: old.x, diameter: Math.min(old.y, old.z) }) };
     for (const input of inputs) if (input.dataset.path.startsWith("stock.shape")) fill(input);
     changed();
   };

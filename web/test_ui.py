@@ -1220,6 +1220,28 @@ def setup(b, work):
     assert "MB" in text(b, "#memory")
 
 
+def stock_shapes(b, work):
+    """Each shape keeps its sizes while the page is open."""
+    open_page(b, work, pocket)
+    box = lambda: [value(b, s) for s in ("#boxX", "#boxY", "#boxZ")]
+    cylinder = lambda: [value(b, s) for s in ("#cylinderLength", "#diameter")]
+    b.enter("#shape", "Cylinder", "change")
+    # The first time, a shape takes what it can of the other.
+    assert cylinder() == ["60", "10"], cylinder()
+    b.enter("#diameter", 25)
+    b.enter("#shape", "Box", "change")
+    assert box() == ["60", "40", "10"], box()
+    b.enter("#boxX", 70)
+    b.enter("#shape", "Cylinder", "change")
+    assert cylinder() == ["60", "25"], cylinder()
+    b.enter("#shape", "Box", "change")
+    assert box() == ["70", "40", "10"], box()
+    end = time.time() + 10
+    while server_job(b)["stock"]["shape"] != {"Box": {"x": 70, "y": 40, "z": 10}}:
+        assert time.time() < end, server_job(b)["stock"]
+        b.sleep(0.1)
+
+
 def simulation(b, work):
     """The results: tabs, slider, colors, histogram, links, the view."""
     open_page(b, work, pocket)
@@ -1723,7 +1745,7 @@ def restart(b, work):
     b.errors.clear()  # of the time without a server
 
 
-STEPS = [empty_page, setup, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
+STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
          library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change, cancel_and_memory,
          bad_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
