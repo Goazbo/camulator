@@ -174,6 +174,28 @@ impl Machine {
         }
     }
 
+    /// The F for the part from a to b of a move at F `speed`, to run it as the
+    /// whole would.
+    pub(crate) fn piece_speed(&self, m: &Move, a: f64, b: f64, speed: f64) -> f64 {
+        let path = m.path_mm();
+        let surface = self.rotary.map_or(false, |r| r.feed_rule == FeedRule::SurfaceSpeed);
+        // A long move or an arc is cut into pieces by the firmware, each at its
+        // own radius: the same F does the same there.
+        let cut = matches!(m.motion, Motion::Arc { .. }) || path > LINE_PIECE;
+        if surface && cut && (m.end[3] - m.start[3]).abs() > NO_TRAVEL {
+            return speed;
+        }
+        let share = self.feed_distance(&m.start, &m.end, path) * (b - a);
+        let (from, to) = (m.at(a), m.at(b));
+        let own = self.feed_distance(&from, &to, path * (b - a));
+        let ratio = if share > 0.0 { own / share } else { 1.0 };
+        if (ratio - 1.0).abs() > 0.01 {
+            speed * ratio
+        } else {
+            speed
+        }
+    }
+
     /// Z in program coordinates that is `clearance` above the stock, using the
     /// largest radius when the program turns A.
     pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64 {
@@ -212,30 +234,6 @@ fn surface_distance(from: &Axes, to: &Axes, path_mm: f64) -> f64 {
     let pieces = (path_mm / LINE_PIECE).ceil().max(1.0) as u32;
     let around: f64 = (1..=pieces).map(|i| turn(f64::from(i) / f64::from(pieces))).sum();
     degrees * around / f64::from(pieces) / 360.0
-}
-
-impl Machine {
-    /// The F for the part from a to b of a move at F `speed`, to run it as the
-    /// whole would.
-    pub(crate) fn piece_speed(&self, m: &Move, a: f64, b: f64, speed: f64) -> f64 {
-        let path = m.path_mm();
-        let surface = self.rotary.map_or(false, |r| r.feed_rule == FeedRule::SurfaceSpeed);
-        // A long move or an arc is cut into pieces by the firmware, each at its
-        // own radius: the same F does the same there.
-        let cut = matches!(m.motion, Motion::Arc { .. }) || path > LINE_PIECE;
-        if surface && cut && (m.end[3] - m.start[3]).abs() > NO_TRAVEL {
-            return speed;
-        }
-        let share = self.feed_distance(&m.start, &m.end, path) * (b - a);
-        let (from, to) = (m.at(a), m.at(b));
-        let own = self.feed_distance(&from, &to, path * (b - a));
-        let ratio = if share > 0.0 { own / share } else { 1.0 };
-        if (ratio - 1.0).abs() > 0.01 {
-            speed * ratio
-        } else {
-            speed
-        }
-    }
 }
 
 impl FeedRule {

@@ -2,8 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::cut::ON_SURFACE;
-use crate::geom::{positive, sane, Aabb, Error, Result, Vec3};
+use crate::geom::{positive, sane, Aabb, Error, Result, Vec3, ON_SURFACE};
 
 /// Stock frame: X along the length from 0. For both shapes, Y=0 Z=0 is the
 /// center of the cross-section.

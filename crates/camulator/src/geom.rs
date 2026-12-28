@@ -9,6 +9,13 @@ pub type MoveId = u32;
 /// Starts at 1, in program order. Comparing ids compares time.
 pub type SegmentId = u32;
 
+/// A voxel center counts as inside up to this far outside the cutter, in mm.
+/// Programs and stocks are round numbers, so centers often lie right on a swept
+/// surface, and the rounding of a 6th decimal must not decide. Not a round
+/// number itself, or a 5th decimal puts centers right at this limit. Far below
+/// any real size.
+pub(crate) const ON_SURFACE: f64 = 1.3e-5;
+
 /// Tool tip and tool direction, in the stock's frame. The direction has length 1
 /// and no X component.
 #[derive(Clone, Copy, Debug, PartialEq)]
