@@ -3,8 +3,7 @@
 //
 // setup.js uses it: it gives the dialog the built in profiles, and is told of
 // every new list of the files, so that its own list and the job keep up. It also
-// names machines by `listedName` and tells by `differing` in what the job's
-// machine is not the profile of the same name.
+// names machines by `listedName`.
 //
 // A machine is as interfaces.txt has it: {name, notes, rotary: {center,
 // reversed, feed_rule, endless}, max_rate: [X, Y, Z, A], rapid_is_straight,
@@ -13,7 +12,7 @@
 // {extra, min_radius, rotary_only_max} and {MakeraCommunity: {seek_rate}}.
 // Each field of the form names by data-key what it edits, such as "max_rate.0".
 
-import { $, ask, el, request, getJson } from "./api.js";
+import { $, ask, el, request, getJson, lookup } from "./api.js";
 
 // The speeds are those of the generic profile that the server makes.
 const NEW = {
@@ -48,29 +47,6 @@ function fileFor(name, taken) {
 /// so the mark of what is unverified comes first.
 export const listedName = (name) => name.includes(" (AI, unverified)")
   ? `(AI, unverified) ${name.replace(" (AI, unverified)", "")}` : name;
-
-/// The names, as in the editor, of the fields in which two machines differ. The
-/// name and the notes are not counted.
-export function differing(one, other) {
-  const label = (id) => $(`label[for=${id}]`).textContent;
-  // The value that a data-key names, null if there is none.
-  const valueAt = (machine, path) =>
-    path.split(".").reduce((object, part) => object?.[part], machine) ?? null;
-  const ruleOf = (machine) => typeof machine.rotary.feed_rule === "object"
-    ? "TurnLength" : machine.rotary.feed_rule;
-  const otherRule = ruleOf(one) !== ruleOf(other);
-
-  // The list of feed rules has no data-key, as it is not one value of a machine.
-  return [...$("#machForm").querySelectorAll("[data-key], #machRule")].flatMap((field) => {
-    const key = field.dataset.key;
-    if (key === "name" || key === "notes") return [];
-    const differs = key ? valueAt(one, key) !== valueAt(other, key) : otherRule;
-    // With another rule, its numbers are not there to differ.
-    if (!differs || (key?.startsWith("rotary.feed_rule") && otherRule)) return [];
-    // The four speed limits are labeled only by their axis.
-    return `${key?.startsWith("max_rate") ? "Speed limit " : ""}${label(field.id)}`;
-  });
-}
 
 const url = (file) => `/api/machines/${encodeURIComponent(file)}`;
 
@@ -107,12 +83,6 @@ export function machineDialog({ presets, isChosen, listed }) {
   const status = (text) => { $("#machStatus").textContent = text; };
 
   /// [object, key]: where in the draft the value of a data-key is.
-  const lookup = (path) => {
-    const parts = path.split(".");
-    const last = parts.pop();
-    return [parts.reduce((object, part) => object?.[part], draft), last];
-  };
-
   /// Which fields there are, and which buttons can be used.
   function drawParts() {
     const isCommunity = draft?.dialect.firmware.MakeraCommunity;
@@ -126,7 +96,7 @@ export function machineDialog({ presets, isChosen, listed }) {
   /// Puts the draft into the fields.
   function showForm() {
     for (const field of fields) {
-      const [object, key] = lookup(field.dataset.key);
+      const [object, key] = lookup(draft, field.dataset.key);
       const value = object?.[key] ?? "";
       if (field.type === "checkbox") field.checked = Boolean(value);
       else field.value = value;
@@ -230,7 +200,7 @@ export function machineDialog({ presets, isChosen, listed }) {
 
     // Any other field sets its one value. An empty number is NaN, which `wrong`
     // does not let through.
-    const [object, key] = lookup(target.dataset.key);
+    const [object, key] = lookup(draft, target.dataset.key);
     if (target.type === "checkbox") object[key] = target.checked;
     else if (target.value === "" && OPTIONAL.includes(target.dataset.key)) object[key] = null;
     else object[key] = target.type === "number" ? Number(target.value || NaN) : target.value;

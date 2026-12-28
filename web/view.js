@@ -113,8 +113,8 @@ const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 /// Draws into `canvas`. `onPick(owner)` hears of a click: the owner under it, or
 /// null beside the mesh. Fails where there is no WebGL2.
 export function createView(canvas, onPick) {
-  const gl = canvas.getContext('webgl2');
-  if (!gl) throw new Error('The 3D view needs WebGL2, which this browser does not provide.');
+  const gl = canvas.getContext("webgl2");
+  if (!gl) throw new Error("The 3D view needs WebGL2, which this browser does not provide.");
 
   const camera = { target: [0, 0, 0], yaw: -0.5, pitch: 0.6, scale: 1 };
   let meshData = null; // the mesh as given, kept to upload again after a lost context
@@ -143,11 +143,11 @@ export function createView(canvas, onPick) {
     }
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
-      throw new Error('The 3D view could not start: ' + gl.getProgramInfoLog(program));
+      throw new Error("The 3D view could not start: " + gl.getProgramInfoLog(program));
     }
     const uniforms = {};
-    for (const name of ['matrix', 'colors', 'colorCount', 'first', 'last', 'light', 'color',
-      'depths', 'range', 'steep', 'reach', 'lift']) {
+    for (const name of ["matrix", "colors", "colorCount", "first", "last", "light", "color",
+      "depths", "range", "steep", "reach", "lift"]) {
       uniforms[name] = gl.getUniformLocation(program, name);
     }
     return { program, uniforms };
@@ -231,7 +231,7 @@ export function createView(canvas, onPick) {
   function parseMesh(data) {
     const [magic, vertices, count] = data.byteLength < 16 ? [] : new Uint32Array(data, 0, 4);
     if (magic !== MAGIC || data.byteLength !== 16 + 16 * vertices + 4 * count) {
-      throw new Error('The server sent a mesh that cannot be read.');
+      throw new Error("The server sent a mesh that cannot be read.");
     }
     // Views on the buffer, so that nothing is copied on this side.
     return {
@@ -268,7 +268,7 @@ export function createView(canvas, onPick) {
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh ? mesh.indices : 0, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
     if (gl.getError() === gl.OUT_OF_MEMORY) {
-      throw new Error('Not enough graphics memory for this mesh. Try a larger voxel size.');
+      throw new Error("Not enough graphics memory for this mesh. Try a larger voxel size.");
     }
     indexCount = mesh ? mesh.indices.length : 0;
   }
@@ -282,7 +282,7 @@ export function createView(canvas, onPick) {
     gl.bufferData(gl.ARRAY_BUFFER, paths ? paths.ids : 0, gl.STATIC_DRAW);
     if (gl.getError() === gl.OUT_OF_MEMORY) {
       paths = null;
-      throw new Error('Not enough graphics memory for the tool paths.');
+      throw new Error("Not enough graphics memory for the tool paths.");
     }
     uploadShown();
   }
@@ -519,9 +519,9 @@ export function createView(canvas, onPick) {
 
   // The drag that goes on, or null. Left turns, any other button or Shift moves.
   let drag = null;
-  canvas.style.touchAction = 'none';
-  canvas.addEventListener('contextmenu', (event) => event.preventDefault());
-  canvas.addEventListener('pointerdown', (event) => {
+  canvas.style.touchAction = "none";
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+  canvas.addEventListener("pointerdown", (event) => {
     if (drag) return;
     event.preventDefault();
     canvas.setPointerCapture(event.pointerId);
@@ -531,7 +531,7 @@ export function createView(canvas, onPick) {
       x: event.clientX, y: event.clientY, moved: false,
     };
   });
-  canvas.addEventListener('pointermove', (event) => {
+  canvas.addEventListener("pointermove", (event) => {
     if (event.pointerId !== drag?.id) return;
     // A few pixels of jitter are still a click.
     drag.moved ||= Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 4;
@@ -548,7 +548,7 @@ export function createView(canvas, onPick) {
     redraw();
   });
   // A button let go without having moved is a click.
-  canvas.addEventListener('pointerup', (event) => {
+  canvas.addEventListener("pointerup", (event) => {
     if (event.pointerId !== drag?.id || event.button !== drag.button) return;
     const click = !drag.moved && drag.button === 0 && !drag.pan;
     drag = null;
@@ -557,13 +557,13 @@ export function createView(canvas, onPick) {
     onPick(pick(event.clientX - box.left - canvas.clientLeft,
       event.clientY - box.top - canvas.clientTop));
   });
-  for (const type of ['pointercancel', 'lostpointercapture']) {
+  for (const type of ["pointercancel", "lostpointercapture"]) {
     canvas.addEventListener(type, (event) => {
       if (event.pointerId === drag?.id) drag = null;
     });
   }
   // The wheel zooms.
-  canvas.addEventListener('wheel', (event) => {
+  canvas.addEventListener("wheel", (event) => {
     event.preventDefault();
     const box = canvas.getBoundingClientRect();
     // Pointer from the middle of the canvas, y up.
@@ -580,17 +580,17 @@ export function createView(canvas, onPick) {
   // A browser may take the context away, and with it every GL object.
 
   let notice = null;
-  canvas.addEventListener('webglcontextlost', (event) => {
+  canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault(); // asks for the context back
-    notice = document.createElement('div');
-    notice.textContent = 'The 3D view lost its graphics context. '
-      + 'If it does not come back, reload the page.';
-    notice.style.cssText = 'position:absolute;padding:1em;background:#fff;color:#000';
-    notice.style.left = canvas.offsetLeft + 'px';
-    notice.style.top = canvas.offsetTop + 'px';
+    notice = document.createElement("div");
+    notice.textContent = "The 3D view lost its graphics context. "
+      + "If it does not come back, reload the page.";
+    notice.style.cssText = "position:absolute;padding:1em;background:#fff;color:#000";
+    notice.style.left = canvas.offsetLeft + "px";
+    notice.style.top = canvas.offsetTop + "px";
     canvas.after(notice);
   });
-  canvas.addEventListener('webglcontextrestored', () => {
+  canvas.addEventListener("webglcontextrestored", () => {
     notice?.remove();
     init();
     uploadMesh(meshData && parseMesh(meshData));
@@ -600,7 +600,7 @@ export function createView(canvas, onPick) {
   });
 
   new ResizeObserver(redraw).observe(canvas);
-  addEventListener('resize', redraw); // also a change of the pixel ratio
+  addEventListener("resize", redraw); // also a change of the pixel ratio
   init();
   uploadColors();
   redraw();
@@ -638,7 +638,7 @@ export function createView(canvas, onPick) {
     setPaths(data) {
       const [magic, count] = data ? new Uint32Array(data, 0, 2) : [PATHS_MAGIC, 0];
       if (magic !== PATHS_MAGIC || (data && data.byteLength !== 8 + 32 * count)) {
-        throw new Error('The server sent tool paths that cannot be read.');
+        throw new Error("The server sent tool paths that cannot be read.");
       }
       paths = data && {
         ends: new Float32Array(data, 8, 6 * count),

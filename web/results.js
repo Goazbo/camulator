@@ -3,15 +3,18 @@
 //
 // app.js tells it which results the server has (`show`); it loads them itself.
 // The drawing is in view.js, the list in gcode.js, the load limit under the
-// histogram in slow.js.
+// histogram in slow.js. layers.js loads what the view draws, report.js writes
+// the report.
 //
 // A "segment" is a short piece of a move of the program, the unit of the
 // simulation. Segment ids count from 1; 0 stands for the untouched stock.
 
-import { $, el, request, getJson, fixed, counted } from "./api.js";
+import { $, el, request, getJson, fixed, counted, table } from "./api.js";
 import { createView } from "./view.js";
 import { addTip } from "./tips.js";
 import { createGcode } from "./gcode.js";
+import { createMesh, createPaths } from "./layers.js";
+import { alerts, reportParts } from "./report.js";
 
 const LISTED = 300; // buttons in a list of lines
 // Colors of the view, as [red, green, blue].
@@ -46,9 +49,7 @@ export function createResults(app) {
   let chosenTool;          // the tool of the histogram shown
 
   // What of the optimization is loaded.
-  let report = null;       // of GET /api/optimized
-  let warnings = [];       // of GET /api/optimized
-  let unchanged = false;   // whether optimizing kept every line
+  let optimized = null;    // see report.js
   let optimizedText = null; // the promise of the optimized program, once asked for
 
   // What is shown.
@@ -69,21 +70,20 @@ export function createResults(app) {
   try {
     view = createView($("#view"), pick);
   } catch (error) {
-    $("#viewNote").textContent = `The 3D view cannot be shown: ${error.message}`;
+    $("#viewNote").textContent = error.message;
   }
 
-  // The mesh: one request at a time, and the latest wish wins.
+  // The mesh and the tool paths, which fit what is shown
 
-  let wantedMesh = null;    // URL, with a mark after "#" for the results it is of
-  let shownMesh = null;     // the one last asked for
-  let loadingMesh = false;
+  const mesh = view && createMesh(view, meshLoaded, app.message);
+  const paths = createPaths(view, app.message,
+    () => ({ segments, number: simulationNumber, after, end: Number(slider.value) }));
 
   /// Asks for the mesh that now fits: before or after, at the slider.
   function showMesh() {
     if (!view) return;
     if (!haveSimulation || !segments) {
-      wantedMesh = shownMesh = null;
-      view.setMesh(null);
+      mesh.want(null);
       $("#viewNote").textContent = "Simulate to see the stock.";
       return;
     }
@@ -91,110 +91,24 @@ export function createResults(app) {
     if (!after && Number(slider.value) < Number(slider.max)) query.set("at", slider.value);
     // Coarser while dragging: the more segments, the more surface to redo.
     query.set("step", dragging ? 4 : 1);
-    wantedMesh = `/api/result/mesh?${query}#${simulationNumber}.${optimizationNumber}`;
-    fetchMesh();
+    mesh.want(`/api/result/mesh?${query}#${simulationNumber}.${optimizationNumber}`);
   }
 
-  async function fetchMesh() {
-    // The loop that runs takes the new wish.
-    if (loadingMesh) return;
-    loadingMesh = true;
-    while (wantedMesh && wantedMesh !== shownMesh) {
-      const url = wantedMesh;
-      try {
-        const buffer = await (await request("GET", url.split("#")[0])).arrayBuffer();
-        // The results were dropped meanwhile.
-        if (!wantedMesh) break;
-        view.setMesh(buffer);
-        $("#viewNote").textContent = "";
-        if (after) {
-          // The server does not tell how many segments the new program has.
-          lastOwner = highestOwner(buffer);
-          colorStock();
-        }
-      } catch (error) {
-        if (wantedMesh === url && error.status !== 409) app.message(error.message);
-      }
-      shownMesh = url;
+  function meshLoaded(buffer) {
+    $("#viewNote").textContent = "";
+    if (after) {
+      // The server does not tell how many segments the new program has.
+      lastOwner = highestOwner(buffer);
+      colorStock();
     }
-    loadingMesh = false;
   }
 
   /// The highest segment id that made a surface of this mesh. The mesh ends with
   /// one id a vertex, and its second number is how many vertices.
-  function highestOwner(mesh) {
-    const vertices = new Uint32Array(mesh, 4, 1)[0];
-    const owners = new Uint32Array(mesh, mesh.byteLength - 4 * vertices, vertices);
+  function highestOwner(buffer) {
+    const vertices = new Uint32Array(buffer, 4, 1)[0];
+    const owners = new Uint32Array(buffer, buffer.byteLength - 4 * vertices, vertices);
     return owners.reduce((highest, owner) => Math.max(highest, owner), 0);
-  }
-
-  // The tool paths, loaded when they are first asked for.
-
-  let percentile = 0; // of the load, from which paths are shown
-  let pathsOf = null; // the simulationNumber whose paths the view has
-
-  async function loadPaths() {
-    const checkbox = $("#paths");
-    checkbox.disabled = after;
-    if (!view) return;
-    const asked = simulationNumber;
-    if (!segments) {
-      pathsOf = null;
-      view.setPaths(null);
-    } else if (checkbox.checked && !after && pathsOf !== asked) {
-      pathsOf = asked;
-      try {
-        const buffer = await (await request("GET", "/api/result/paths")).arrayBuffer();
-        if (asked !== simulationNumber) return;
-        view.setPaths(buffer);
-      } catch (error) {
-        // To be asked for again.
-        if (pathsOf === asked) pathsOf = null;
-        if (error.status !== 409) app.message(error.message);
-      }
-    }
-    showPaths();
-  }
-
-  /// Those before the slider's segment, as in the stock, from the percentile up.
-  function showPaths() {
-    const visible = Boolean($("#paths").checked && !after && segments);
-    // Keeps its place when not shown, so that the bar keeps its height.
-    $("#percentiles").classList.toggle("off", !visible);
-    $("#pathLoads").hidden = !visible;
-    for (const button of $("#percentiles").children) {
-      button.ariaPressed = String(Number(button.dataset.percentile) === percentile);
-    }
-
-    // With a percentile, each tool has a load of its own from which on it shows.
-    const least = visible && percentile ? leastLoads(percentile / 100) : {};
-    $("#pathLoads").replaceChildren(...Object.entries(least)
-      .map(([tool, load]) => el("div", {}, `Paths of T${tool} from ${fixed(load, 0)} mm³/min`)));
-
-    const end = Number(slider.value);
-    view?.showPaths((id) => {
-      const i = id - 1;
-      if (!visible || id >= end) return false;
-      // A G0 that cuts is always worth seeing.
-      return segments.rapid[i] || !(segments.load[i] < least[segments.tool[i]]);
-    });
-  }
-
-  /// The load of each tool that it stays below for this share of its cutting time.
-  function leastLoads(share) {
-    const cuts = {}; // tool: the indices of the segments in which it cuts
-    segments.load.forEach((_load, i) => {
-      if (segments.class[i] === "Cutting" && !segments.rapid[i]) (cuts[segments.tool[i]] ??= []).push(i);
-    });
-    return Object.fromEntries(Object.entries(cuts).map(([tool, indices]) => [tool, loadAt(indices, share)]));
-  }
-
-  /// The load above which these segments spend the rest of their time.
-  function loadAt(indices, share) {
-    indices.sort((a, b) => segments.load[b] - segments.load[a]);
-    let left = (1 - share) * indices.reduce((sum, i) => sum + segments.minutes[i], 0);
-    const at = indices.find((i) => (left -= segments.minutes[i]) <= 0);
-    return segments.load[at ?? indices.at(-1)];
   }
 
   // Colors and highlight
@@ -293,7 +207,7 @@ export function createResults(app) {
       slider.value = lastSegment[line] + 1;
       drawSliderText();
       showMesh();
-      loadPaths();
+      paths.load();
     }
   }
 
@@ -326,10 +240,6 @@ export function createResults(app) {
       await setWhich(true);
       gcode.choose(line);
     }));
-
-  /// A table of [name, value] rows.
-  const table = (rows) => el("table", {},
-    ...rows.map(([name, value]) => el("tr", {}, el("th", {}, name), el("td", {}, value))));
 
   // The tabs under the gcode.
 
@@ -379,9 +289,6 @@ export function createResults(app) {
   /// False only if the server says that the program never touches the stock.
   const touches = () => summary?.touches !== false;
 
-  const failedReport = () =>
-    report && (!report.passed || report.new_rapid_cuts.length || report.out_of_bounds.length);
-
   /// The alerts above the tabs, and the marks of the tabs.
   function drawSerious() {
     const misses = touches() ? [] : [el("p", { className: "bad" },
@@ -391,13 +298,8 @@ export function createResults(app) {
     const found = []; // [tab, text]
     const cuts = summary?.rapid_cuts.length;
     if (cuts) found.push(["simulation", `G0 cuts material, at ${counted(cuts, "line")}.`]);
-    if (report && !report.passed) {
-      found.push(["optimization", "Verification FAILED. Do not run the optimized file without checking it."]);
-    }
-    if (report?.new_rapid_cuts.length) found.push(["optimization", "New G0 moves cut material."]);
-    if (report?.out_of_bounds.length) {
-      found.push(["optimization", "The new file goes where the original never went."]);
-    }
+    const failures = optimized ? alerts(optimized.report) : [];
+    found.push(...failures.map((text) => ["optimization", text]));
     $("#serious").replaceChildren(...misses, ...found.map(([tab, text]) =>
       el("button", { type: "button", onclick: () => openTab(tab) }, text)));
 
@@ -407,8 +309,8 @@ export function createResults(app) {
     flag("simulation", simulationLevel);
 
     let optimizationLevel = "";
-    if (failedReport()) optimizationLevel = "bad";
-    else if (report && warnings.length) optimizationLevel = "warn";
+    if (failures.length) optimizationLevel = "bad";
+    else if (optimized?.warnings.length) optimizationLevel = "warn";
     flag("optimization", optimizationLevel);
   }
 
@@ -510,59 +412,10 @@ export function createResults(app) {
 
   function drawReport() {
     drawSerious();
-    if (!report) return $("#report").replaceChildren();
-
-    const verdict = report.passed
-      ? "Verification passed."
-      : "Verification FAILED. Do not run this file without checking it.";
-    const parts = [el("p", { className: report.passed ? "good" : "bad" }, verdict), timesTable()];
-    if (unchanged) parts.push(el("p", {}, "There is nothing to improve: the file is unchanged."));
-    if (!report.passed) parts.push(differenceTable());
-
-    // What is wrong with lines; new ones are of the optimized program.
-    for (const warning of warnings) {
-      const at = lineButton(warning.line);
-      parts.push(el("p", { className: "warn" }, "Warning: ", at, ` ${warning.message}`));
-    }
-    if (report.new_rapid_cuts.length) {
-      parts.push(el("p", { className: "bad" }, "New G0 moves cut material, in the new file at: ",
-        ...optimizedButtons(report.new_rapid_cuts)));
-    }
-    if (report.out_of_bounds.length) {
-      parts.push(el("p", { className: "bad" }, "The new file goes where the original never went, at: ",
-        ...optimizedButtons(report.out_of_bounds)));
-    }
+    const parts = optimized
+      ? reportParts(optimized, app.slow.limits() ?? {}, lineButton, optimizedButtons)
+      : [];
     $("#report").replaceChildren(...parts);
-  }
-
-  /// The times before and after, and the highest loads of the tools with a limit.
-  function timesTable() {
-    const saved = report.minutes_before - report.minutes_after;
-    // Slowing down can make the program longer. Less than shows is no change.
-    const change = saved < -0.005
-      ? ["Longer by", `${fixed(-saved)} min`]
-      : ["Saved", `${fixed(Math.max(saved, 0))} min`];
-
-    const limited = Object.keys(app.slow.limits() ?? {})
-      .filter((tool) => tool in report.highest_loads_before);
-    const loads = limited.flatMap((tool) =>
-      [["before", report.highest_loads_before], ["after", report.highest_loads_after]]
-        .map(([when, highest]) =>
-          [`Highest load of T${tool} ${when}`, `${fixed(highest[tool] ?? 0, 0)} mm³/min`]));
-
-    return table([
-      ["Before", `${fixed(report.minutes_before)} min`],
-      ["After", `${fixed(report.minutes_after)} min`],
-      change,
-      ...loads]);
-  }
-
-  /// How the two stocks differ, for a failed verification.
-  function differenceTable() {
-    return table([
-      ["Surface voxels that differ", `${report.surface_differences} of ${report.surface_voxels}`],
-      ["Voxels left standing or missing below the surface", String(report.deep_differences)],
-      ["Largest such spot", `${report.largest_cluster} voxels`]]);
   }
 
   // What there is
@@ -600,7 +453,7 @@ export function createResults(app) {
     drawSliderText();
     colorStock();
     showMesh();
-    loadPaths();
+    paths.load();
   }
 
   async function loadOptimized() {
@@ -612,9 +465,8 @@ export function createResults(app) {
     //  warnings: [{line, message}]}
     const answer = await getJson("/api/optimized");
     if (asked !== optimizationNumber) return;
-    report = answer.report;
-    warnings = answer.warnings;
-    unchanged = answer.fates.every((fate) => fate === "Kept");
+    const { report, warnings, fates } = answer;
+    optimized = { report, warnings, unchanged: fates.every((fate) => fate === "Kept") };
     $("#before").disabled = $("#after").disabled = false;
     drawReport();
     gcode.setFates(answer.fates);
@@ -647,14 +499,14 @@ export function createResults(app) {
     drawSliderText();
     colorStock();
     showMesh();
-    loadPaths();
+    paths.load();
     return after ? showOptimizedText() : Promise.resolve();
   }
 
   function dropOptimized() {
     haveOptimized = false;
     optimizationNumber++;
-    report = optimizedText = null;
+    optimized = optimizedText = null;
     $("#before").disabled = $("#after").disabled = true;
     drawReport();
     gcode.setFates([]);
@@ -674,7 +526,7 @@ export function createResults(app) {
     drawSliderText();
     colorStock();
     showMesh();
-    loadPaths();
+    paths.load();
   }
 
   /// Brings the display to what the server has; loads only what is new.
@@ -702,23 +554,16 @@ export function createResults(app) {
     dragging = stillDragging;
     drawSliderText();
     showMesh();
-    loadPaths();
+    paths.load();
   }
   slider.oninput = () => slid(true);
   slider.onchange = () => slid(false);
   $("#before").onclick = () => setWhich(false);
   $("#after").onclick = () => setWhich(true);
   $("#colorLoad").onchange = colorStock;
-  $("#paths").onchange = loadPaths;
-  $("#percentiles").replaceChildren(...[0, 90, 95, 99, 99.5, 99.9].map((value) => {
-    const choose = () => { percentile = value; showPaths(); };
-    const button = el("button", { onclick: choose }, value ? String(value) : "All");
-    button.dataset.percentile = value;
-    return button;
-  }));
   $("#fit").onclick = () => view?.fit();
 
-  const passed = () => report?.passed === true; // of the verification
+  const passed = () => optimized?.report.passed === true; // of the verification
 
   return { show, touches, openTab, flag, setGcode, select, drawReport, passed };
 }

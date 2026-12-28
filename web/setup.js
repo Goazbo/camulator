@@ -7,8 +7,8 @@
 // An input with data-path holds the value of the job at that path, such as
 // "stock.shape.Box.x"; the other controls have their own code here.
 
-import { $, el, request, getJson, fixed, same, counted, download } from "./api.js";
-import { machineDialog, listedName, differing } from "./machines.js";
+import { $, el, request, getJson, fixed, same, counted, download, lookup } from "./api.js";
+import { machineDialog, listedName } from "./machines.js";
 import { describe, libraryDialog } from "./tools.js";
 
 const WARN_BYTES = 2e9; // of the voxel grids, from which the note warns
@@ -37,15 +37,6 @@ export function createSetup(app) {
   const marginInput = $("[data-path='analysis.air_margin']");
   const retract = $("#retract");
 
-  /// Where a data-path leads: the object of the job that holds the value, and its
-  /// key in it. The object is undefined if the job has no such part, such as the
-  /// sizes of the other stock shape.
-  const lookup = (path) => {
-    const keys = path.split(".");
-    const last = keys.pop();
-    return [keys.reduce((object, key) => object?.[key], job), last];
-  };
-
   // The values of the job
 
   /// After an edit: draw what depends on it, and have it sent.
@@ -53,7 +44,7 @@ export function createSetup(app) {
 
   for (const input of inputs) {
     input.oninput = () => {
-      const [object, key] = lookup(input.dataset.path);
+      const [object, key] = lookup(job, input.dataset.path);
       const ok = input.value !== "" && input.validity.valid;
       input.classList.toggle("invalid", !ok);
       if (ok) invalid.delete(input);
@@ -91,7 +82,7 @@ export function createSetup(app) {
 
   /// Puts the job's value into an input with a data-path.
   function fill(input) {
-    const [object, key] = lookup(input.dataset.path);
+    const [object, key] = lookup(job, input.dataset.path);
     input.value = object?.[key] ?? "";
     input.classList.remove("invalid");
     invalid.delete(input);
@@ -192,7 +183,6 @@ export function createSetup(app) {
   const marked = (problems) => new Set([...invalid, ...problems.map(fieldOf).filter(Boolean)]);
 
   /// The ids of the elements that describe the field, to screen readers.
-
   const describedBy = (field) => (field.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
 
   let unplaced = ""; // the messages of the problems that have no field, as app.unplaced got them last
@@ -273,10 +263,6 @@ export function createSetup(app) {
     if (machines.length && !machines.some((machine) => same(machine, job.machine))) {
       marks.push("The machine is as in the job, not a profile.");
     }
-    // A profile that was saved before this version may lack what is new.
-    const shipped = presets.machines.find((machine) => machine.name === job.machine.name);
-    const other = shipped ? differing(shipped, job.machine) : [];
-    if (other.length) marks.push(`Not as in the profile that comes with camulator: ${other.join(", ")}.`);
     $("#machineMark").textContent = marks.join(" ");
     $("#machineMark").hidden = !marks.length;
   }
@@ -350,15 +336,27 @@ export function createSetup(app) {
   // The file
 
   // The job holds the program's text but not its file name, which the browser
-  // keeps: {name, length}, the length to tell whether it is of this program.
+  // keeps: {name, hash}, the hash to tell whether it is of this program.
   const storedFile = () => JSON.parse(localStorage.getItem("camulator.file") ?? "null");
-  const storeFile = (name, length) =>
-    localStorage.setItem("camulator.file", JSON.stringify({ name, length }));
+  const storeFile = (name, text) =>
+    localStorage.setItem("camulator.file", JSON.stringify({ name, hash: hashOf(text) }));
   const stem = (name) => name.replace(/\.[^.]*$/, "");
 
   function fileName() {
     const stored = storedFile();
-    return stored && stored.length === job?.gcode.length ? stored.name : "program.nc";
+    return job && stored?.hash === hashOf(job.gcode) ? stored.name : "program.nc";
+  }
+
+  let hashed = { text: null, hash: 0 }; // the last one, as every edit asks for it again
+
+  /// The 32 bit FNV-1a hash of the text.
+  function hashOf(text) {
+    if (text !== hashed.text) {
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+      hashed = { text, hash: hash >>> 0 };
+    }
+    return hashed.hash;
   }
 
   /// Takes a gcode file of the user's as the job's program.
@@ -373,7 +371,7 @@ export function createSetup(app) {
       return;
     }
     app.message(null);
-    storeFile(file.name, text.length);
+    storeFile(file.name, text);
     // The same program again: its estimate and results stay.
     if (text === job.gcode) return draw();
     job.gcode = text;
@@ -420,8 +418,8 @@ export function createSetup(app) {
     // name there is belongs to it.
     const programName = file.name.replace(/(\.job)?\.json$/i, "");
     const stored = storedFile();
-    if (!stored || stored.length !== opened.gcode.length || stem(stored.name) !== programName) {
-      storeFile(`${programName}.nc`, opened.gcode.length);
+    if (!stored || stored.hash !== hashOf(opened.gcode) || stem(stored.name) !== programName) {
+      storeFile(`${programName}.nc`, opened.gcode);
     }
     draw();
   }

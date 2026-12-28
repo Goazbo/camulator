@@ -11,6 +11,19 @@ export function el(tag, properties = {}, ...children) {
   return element;
 }
 
+/// A table of [name, value] rows.
+export const table = (rows) => el("table", {},
+  ...rows.map(([name, value]) => el("tr", {}, el("th", {}, name), el("td", {}, value))));
+
+/// Where a path such as "stock.shape.Box.x" leads in `root`: the object that
+/// holds the value, and its key in it. The object is undefined if `root` has no
+/// such part.
+export function lookup(root, path) {
+  const keys = path.split(".");
+  const last = keys.pop();
+  return [keys.reduce((object, key) => object?.[key], root), last];
+}
+
 /// Asks a question in the page, because not every webview has confirm().
 /// Resolves with true only for the button named `yes`.
 export function ask(question, yes) {
