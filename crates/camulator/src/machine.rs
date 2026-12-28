@@ -195,18 +195,11 @@ impl Machine {
         }
     }
 
-    /// Z in program coordinates that is `clearance` above the stock, using the
-    /// largest radius when the program turns A.
-    pub fn clearance_z(&self, stock: &Stock, clearance: f64, rotates: bool) -> f64 {
-        let top = match &self.rotary {
-            Some(a) if rotates => {
-                let [y, z] = a.center;
-                z + stock.max_radius() + y.hypot(z)
-            }
-            // Without an A axis the stock never turns.
-            _ => stock.bounds().max[2],
-        };
-        top + clearance - stock.program_zero()[2]
+    /// Z in program coordinates that is `clearance` above the stock however far
+    /// A has turned it: above its largest radius.
+    pub fn clearance_z(&self, stock: &Stock, clearance: f64) -> f64 {
+        let [y, z] = self.rotary.as_ref().map_or([0.0; 2], |a| a.center);
+        z + stock.max_radius() + y.hypot(z) + clearance - stock.program_zero()[2]
     }
 
     /// Indices into Axes of the axes this machine has.

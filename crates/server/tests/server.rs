@@ -381,7 +381,7 @@ fn job(gcode: &str) -> Value {
         "granularity": 1.0,
         "analysis": {"air_margin": 0.5, "workers": 2},
         "optimize": {
-            "min_air_run": 5.0, "lead_in": 1.0, "retract_z": 2.0,
+            "min_air_run": 5.0, "lead_in": 1.0, "retract_z": 4.0,
             "plunge_gap": 1.0, "plunge_feed": 300.0, "slow_down": null
         }
     })
@@ -566,8 +566,10 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     server.set_job(&two);
     // 40 x 20 x 10 voxels of 4 bytes, twice for a slab and a view each. T2 only
     // makes a G0.
-    // The program states Z5, above the 0.5 mm over the stock.
-    let retract = json!({"lowest": 0.5, "recommended": 5.0, "highest": 5.0});
+    // The program states Z5, above the lowest: 0.5 over the largest radius of the
+    // stock, 10 x 5 across, with Z0 on top.
+    let lowest = 31.25_f64.sqrt() + 0.5 - 2.5;
+    let retract = json!({"lowest": lowest, "recommended": 5.0, "highest": 5.0});
     let wanted = json!({
         "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": [],
         // Only X of G1 X2 and G1 X3: after M6 the machine may be anywhere. The

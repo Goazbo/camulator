@@ -24,7 +24,7 @@ use common::TempDir;
 // left end, Z0 on top: X 0..20, Y -5..5, Z -5..0. T1 is a flat cutter of
 // diameter 4. The start is X0 Y0 Z10. G0 moves every axis at up to 120 mm/min,
 // so it takes the longest axis distance / 120. Segments are 1 mm, the air
-// margin 0.5 mm, lead-in 1 mm, retract height 2 mm.
+// margin 0.5 mm, lead-in 1 mm, retract height 4 mm.
 
 /// Allows minutes printed with two decimals.
 const NEAR: f64 = 0.006;
@@ -86,7 +86,7 @@ fn job(gcode: &str) -> Job {
         optimize: OptimizeSettings {
             min_air_run: 5.0,
             lead_in: 1.0,
-            retract_z: Some(2.0),
+            retract_z: Some(4.0),
             plunge_gap: 1.0,
             plunge_feed: 60.0,
             slow_down: None,

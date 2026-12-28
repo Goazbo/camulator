@@ -80,7 +80,7 @@ pub fn job(seed: u64) -> Job {
     let mut optimize = optimize;
     if writer.r.chance(2) {
         let above = writer.r.between(0.5, 6.0);
-        optimize.retract_z = Some(machine.clearance_z(&stock, above, machine.rotary.is_some()));
+        optimize.retract_z = Some(machine.clearance_z(&stock, above));
     }
     Job { gcode, stock, machine, tools, start, voxel, granularity, analysis, optimize }
 }

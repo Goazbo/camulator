@@ -182,7 +182,7 @@ impl Job {
         Ok(())
     }
 
-    /// Where the feed moves of `program` and the stock are. When A turns, Y and
+    /// Where the feed moves of `program` and the stock are. With an A axis, Y and
     /// Z cannot be compared. None if no feed move is at a known place, or the
     /// stock is invalid.
     pub fn ranges(&self, program: &Program) -> Option<Ranges> {
@@ -212,7 +212,7 @@ impl Job {
             std::array::from_fn(|i| {
             Some(Interval::new(bounds.min[i] - zero[i], bounds.max[i] - zero[i]))
         });
-        if program.rotates() {
+        if self.machine.rotary.is_some() {
             for range in [&mut moved, &mut stock] {
                 range[1] = None;
                 range[2] = None;

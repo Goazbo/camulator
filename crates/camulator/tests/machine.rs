@@ -177,31 +177,19 @@ fn square_stock(z_zero: ZZero) -> Stock {
     }
 }
 
-fn clearance(center: [f64; 2], z_zero: ZZero, rotates: bool) -> f64 {
+fn clearance(center: [f64; 2], z_zero: ZZero) -> f64 {
     let m = machine(Some(RotaryAxis { center, ..table() }));
-    m.clearance_z(&square_stock(z_zero), 5.0, rotates)
+    m.clearance_z(&square_stock(z_zero), 5.0)
 }
 
 #[test]
-fn clearance_without_rotation_is_above_the_stock_top_whatever_the_rotary_center() {
-    // 20 + 5, minus program zero at z = 20 or 0
-    for (name, center, z_zero, expected) in [
-        ("zero on the surface", [0.0; 2], ZZero::Surface, 5.0),
-        ("zero on the centerline", [0.0; 2], ZZero::Centerline, 25.0),
-        ("the rotary center is ignored", [4.0, 3.0], ZZero::Centerline, 25.0),
-    ] {
-        assert_near(name, clearance(center, z_zero, false), expected);
-    }
+fn clearance_on_a_machine_without_a_rotary_axis_is_above_the_largest_radius_too() {
+    let got = machine(None).clearance_z(&square_stock(ZZero::Centerline), 5.0);
+    assert_near("no rotary axis", got, 30.0);
 }
 
 #[test]
-fn clearance_on_a_machine_without_a_rotary_axis_is_above_the_stock_top() {
-    let got = machine(None).clearance_z(&square_stock(ZZero::Centerline), 5.0, false);
-    assert_near("no rotary axis", got, 25.0);
-}
-
-#[test]
-fn clearance_with_rotation_is_above_the_largest_radius_from_the_rotary_center() {
+fn clearance_is_above_the_largest_radius_from_the_rotary_center() {
     for (name, center, z_zero, expected) in [
         // 25 + 5, minus program zero
         ("zero on the centerline", [0.0; 2], ZZero::Centerline, 30.0),
@@ -213,7 +201,7 @@ fn clearance_with_rotation_is_above_the_largest_radius_from_the_rotary_center() 
         // distance sqrt(4^2 + 3^2) = 5; z = 3 + (25 + 5) + 5
         ("the sideways offset of the center counts", [4.0, 3.0], ZZero::Centerline, 38.0),
     ] {
-        assert_near(name, clearance(center, z_zero, true), expected);
+        assert_near(name, clearance(center, z_zero), expected);
     }
 }
 

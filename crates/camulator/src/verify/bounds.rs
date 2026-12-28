@@ -115,9 +115,10 @@ struct Block<'a> {
 struct Shape {
     low: Vec3,
     high: Vec3,
-    /// Of the cylinder about the rotary axis, where the table turns: only in it
-    /// is anything looked at.
-    radius: Option<([f64; 2], f64)>,
+    /// Of the cylinder about the rotary axis, its place in Y and Z and its
+    /// radius: only in it is anything looked at.
+    axis: [f64; 2],
+    radius: f64,
 }
 
 impl Block<'_> {
@@ -171,8 +172,7 @@ impl Block<'_> {
     /// None where there is nothing to look at.
     fn shape(&self, radius: f64, voxel: f64) -> Option<Shape> {
         let zero = self.stock.program_zero();
-        let program = self.original.program;
-        let ranges = ranges(program);
+        let ranges = ranges(self.original.program);
         let margin = radius + 2.0 * voxel;
         if ranges[0].low > ranges[0].high {
             return None;
@@ -181,32 +181,15 @@ impl Block<'_> {
             low: ranges[0].low + zero[0] - margin,
             high: ranges[0].high + zero[0] + margin,
         };
-        let top = self.retract_z + zero[2];
-        match self.machine.rotary.as_ref().filter(|_| program.rotates()) {
-            Some(rotary) => {
-                let [y, z] = rotary.center;
-                let r = top - z;
-                (r > 0.0).then(|| Shape {
-                    low: [x.low, y - r, z - r],
-                    high: [x.high, y + r, z + r],
-                    // Travel at the retract height passes at this radius.
-                    radius: Some(([y, z], r - (voxel / 2.0).max(4.0 * CURVE_TOLERANCE))),
-                })
-            }
-            None => {
-                let ys = ranges[1];
-                let tip = ranges[2].low + zero[2];
-                if ys.low > ys.high || !tip.is_finite() {
-                    return None;
-                }
-                let bottom = tip.min(self.stock.bounds().min[2]) - 2.0 * voxel;
-                Some(Shape {
-                    low: [x.low, ys.low + zero[1] - margin, bottom],
-                    high: [x.high, ys.high + zero[1] + margin, top],
-                    radius: None,
-                })
-            }
-        }
+        let [y, z] = self.machine.rotary.as_ref().map_or([0.0; 2], |a| a.center);
+        let r = self.retract_z + zero[2] - z;
+        (r > 0.0).then(|| Shape {
+            low: [x.low, y - r, z - r],
+            high: [x.high, y + r, z + r],
+            axis: [y, z],
+            // Travel at the retract height passes at this radius.
+            radius: r - (voxel / 2.0).max(4.0 * CURVE_TOLERANCE),
+        })
     }
 }
 
@@ -233,9 +216,8 @@ fn compare(
                 if cut == MATERIAL || before.get(x, y, z) != MATERIAL {
                     continue;
                 }
-                let outside = shape.radius.is_some_and(|([cy, cz], r)| {
-                    (at(1, y) - cy).hypot(at(2, z) - cz) > r
-                });
+                let [cy, cz] = shape.axis;
+                let outside = (at(1, y) - cy).hypot(at(2, z) - cz) > shape.radius;
                 let original = near(x, nx).any(|i| {
                     near(y, ny)
                         .any(|j| near(z, nz).any(|k| before.get(i, j, k) != MATERIAL))

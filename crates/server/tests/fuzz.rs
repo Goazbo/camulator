@@ -296,7 +296,7 @@ fn job(gcode: &str, voxel: f64) -> Value {
         "start": [0.0, 0.0, 10.0, 0.0],
         "voxel": voxel, "granularity": 1.0,
         "analysis": {"air_margin": voxel, "workers": 2},
-        "optimize": {"min_air_run": 1.0, "lead_in": 1.0, "retract_z": 2.0,
+        "optimize": {"min_air_run": 1.0, "lead_in": 1.0, "retract_z": 4.0,
                      "plunge_gap": 1.0, "plunge_feed": 300.0, "slow_down": null}
     })
 }

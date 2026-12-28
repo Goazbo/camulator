@@ -247,14 +247,6 @@ impl Program {
         tools.into_iter().collect()
     }
 
-    /// True if any move starts or ends with A away from 0.
-    pub fn rotates(&self) -> bool {
-        let tilted = |p: &Axes| p[3].abs() > SAME;
-        self.moves
-            .iter()
-            .any(|m| tilted(&m.start) || tilted(&m.end))
-    }
-
     /// The first line with an A word, whatever the line does with it.
     pub(crate) fn first_a_word(&self) -> Option<LineId> {
         // Reading the words takes a while, so only of lines with such a letter.

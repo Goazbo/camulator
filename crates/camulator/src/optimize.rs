@@ -79,7 +79,7 @@ pub struct Heights {
 }
 
 pub fn heights(program: &Program, machine: &Machine, stock: &Stock) -> Heights {
-    let lowest = machine.clearance_z(stock, MIN_GAP, program.rotates());
+    let lowest = machine.clearance_z(stock, MIN_GAP);
     let moves = program.moves.iter().filter_map(|m| {
         if m.certain[2] {
             Some(m.extent()[2].high)
@@ -203,7 +203,7 @@ pub fn plan(
         segments,
         machine,
         settings,
-        joinable: joinable(program, segments, analysis, stock),
+        joinable: joinable(program, segments, analysis),
         blocked_before: blocked_before(program),
         clear_z: retract_z,
         turns: program.moves.iter().any(|m| m.stated[3] || m.start[3] != m.end[3]),
@@ -579,26 +579,13 @@ fn editable(program: &Program, line: LineId) -> bool {
         .is_some_and(|found| !found.content.is_blocking())
 }
 
-/// Does the tool tip go below the stock, where there may be a spoilboard? Not
-/// asked of a table that turns.
-fn below(segment: &Segment, stock: &Stock) -> bool {
-    let bottom = stock.bounds().min[2] - SAME;
-    match &segment.path {
-        Path::Straight { start, end } => start.tip[2] < bottom || end.tip[2] < bottom,
-        Path::Curved(poses) => poses.iter().any(|p| p.tip[2] < bottom),
-        Path::Unknown => false,
-    }
-}
-
 /// Which segments are air, or a G0 that cuts nothing, on a line that may be
 /// edited.
 fn joinable(
     program: &Program,
     segments: &[Segment],
     analysis: &Analysis,
-    stock: &Stock,
 ) -> Vec<bool> {
-    let flat = !program.rotates();
     let rapid_cuts: HashSet<_> = analysis.rapid_cuts.iter().collect();
     // A G0 that cuts anywhere stays as it is: split, it might take another path.
     let cutting_rapids: HashSet<MoveId> = segments
@@ -613,7 +600,6 @@ fn joinable(
         .map(|(segment, result)| {
             result.class == Class::Air
                 && !cutting_rapids.contains(&segment.move_id)
-                && !(flat && !segment.rapid && below(segment, stock))
                 && editable(program, segment.line)
         })
         .collect()

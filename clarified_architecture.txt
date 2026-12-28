@@ -493,10 +493,6 @@ The user makes sure that the original program stays within safe bounds. The
 output never goes or cuts outside them (7). The retract height is a setting of
 the user; going up to it and travel at it are safe.
 
-In a program that never turns A, a part of a feed move whose tool tip is below
-the bottom of the stock is never air: it may cut a spoilboard, which is not
-simulated. No G0 in place and no relink goes over it.
-
 New lines are absolute, so they are only right if the machine is where the
 program is assumed to be. An axis is certain once a line has stated it in G90,
 and no longer after M6, G28, G30, G53 or an unknown M code, which may move the
@@ -549,8 +545,9 @@ On equal time a) is taken, which keeps the path. Neither is taken unless it is
 faster than the run as it is. Acceleration is not counted here either.
 
 The retract height is a Z in program coordinates, from the zero as it was at
-the start. The lowest that may be used is 0.5 mm above the stock, and above the
-stock's largest radius if the program ever turns A. The recommended height, used
+the start. The lowest that may be used is 0.5 mm above the stock's largest
+radius, counted from the rotary axis: A may have turned the stock anywhere, also
+in a program that never turns it. The recommended height, used
 unless the user sets one, is the higher of the lowest and the highest Z that
 the original states in G90 or reaches from a certain place (not by G28, G30 or
 G53).
@@ -757,13 +754,11 @@ Before saving, simulate the output and compare:
               voxel that the output removes fails if the original removed
               neither it nor one of its 26 neighbors. The voxel is the smaller
               of 1 mm and a quarter of the narrowest tool, coarser if a block
-              would take more than 64 MB. The block is the original's X and Y
-              range and the tool radius plus 2 voxels, from 2 voxels below the
-              lowest tip or the stock up to the retract height; where the
-              program turns A, a cylinder about the rotary axis up to the
-              retract height. Moves whose way is unknown cut nothing, as in the
-              simulation. The guard cannot see differences smaller than about
-              two voxels.
+              would take more than 64 MB. The block is the original's X range
+              and the tool radius plus 2 voxels, and in Y and Z a cylinder
+              about the rotary axis up to the retract height. Moves whose way is
+              unknown cut nothing, as in the simulation. The guard cannot see
+              differences smaller than about two voxels.
 
 Each program's curved moves are cut to within 0.001 mm and their lines are split
 in other places, so a voxel center right at the surface of a sweep can fall on

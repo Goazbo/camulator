@@ -156,7 +156,7 @@ Job
                              ranges: of the feed moves at known places, and of
                              the stock, in program coordinates; each X, Y, Z
                              is [min, max] | null. null for an axis that no
-                             feed move is known for; when A turns, for Y and Z
+                             feed move is known for; with an A axis, for Y and Z
                              of both. ranges is null without any such move, a
                              program that parses or a valid stock.
                              retract: the retract heights of the job; highest:

@@ -500,7 +500,12 @@ def generate(seed, profiles):
         stock = ("box", [x0, y0, z0, x1, y1, z1])
         box = (x0, x1, y0, y1, z0, z1)
         reach = max(math.hypot(y, z) for y in (y0, y1) for z in (z0, z1))
-    safe = round((reach if turning else box[5]) + r.choice((1.0, 2.0, 5.0)), 2)
+    # camulator's lowest retract height, turning or not: 0.5 over the largest
+    # radius of the stock, as far from the rotary axis as its middle is.
+    center = e2e.stock_frame({"stock": stock})[1]
+    radius = stock[1][2] if cylinder else math.hypot(box[3] - box[2], box[5] - box[4]) / 2
+    lowest = (stock[1][4] if cylinder else 0.0) + radius + math.hypot(*center) + 0.5
+    safe = round(max(reach if turning else box[5], lowest) + r.choice((1.0, 2.0, 5.0)), 2)
     tools = {1: tool(r), 2: tool(r)}
     refjob = {"stock": stock, "sense": r.choice(("stock", "tool")), "tools": tools,
               "start_tool": None}

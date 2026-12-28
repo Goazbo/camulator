@@ -1547,41 +1547,24 @@ fn the_return_a_line_turns_the_same_way_whatever_the_offset() {
     }
 }
 
-/// Below the stock there may be a spoilboard: what the program feeds there is
-/// cut, whatever the stock says.
-#[test]
-fn a_feed_below_the_stock_is_never_air() {
-    // The stock is 5 thick.
-    let mut job = job(
-        "T1 M6\nG0 X-15 Y-3 Z2\nG1 Z-5.5 F100\nG1 X35 F600\nG1 X45\nG1 Y3\nG0 Z2\nG0 X0 Y0\n",
-    );
-    job.optimize.min_air_run = 2.0;
-    let (before, optimized) = optimize(&job);
-    let below = |s: &Simulation| {
-        let moves = s.program.moves.iter();
-        let deep = moves.filter(|m| m.start[2] < -5.0 && m.end[2] < -5.0);
-        deep.map(|m| (m.motion, m.start, m.end)).collect::<Vec<_>>()
-    };
-    assert_eq!(below(&optimized.simulation), below(&before), "{}", optimized.gcode);
-    assert!(below(&before).iter().all(|m| m.0 == Motion::Linear));
-}
-
 // the retract height
 
 #[test]
 fn the_recommended_retract_height_is_the_highest_the_original_states() {
     let cut = "G0 X-15 Y0 Z7\nG1 Z-1 F300\nG1 X35 F600\n";
-    for (program, lowest, highest, recommended) in [
-        (format!("T1 M6\n{cut}G0 Z12\nG0 X0\nG0 Z3\n"), 0.5, Some(12.0), 12.0),
+    // 0.5 over the largest radius of the stock, 10 x 5 across, with Z0 on top.
+    let lowest = 31.25_f64.sqrt() + 0.5 - 2.5;
+    for (program, highest, recommended) in [
+        (format!("T1 M6\n{cut}G0 Z12\nG0 X0\nG0 Z3\n"), Some(12.0), 12.0),
         // Not what G53 names, nor a guessed start.
-        (format!("T1 M6\n{cut}G53 G0 Z50\nG0 Z3\n"), 0.5, Some(7.0), 7.0),
+        (format!("T1 M6\n{cut}G53 G0 Z50\nG0 Z3\n"), Some(7.0), 7.0),
         // Reached in G91 from a place that was stated.
-        (format!("T1 M6\n{cut}G91\nG0 Z20\nG90\n"), 0.5, Some(19.0), 19.0),
+        (format!("T1 M6\n{cut}G91\nG0 Z20\nG90\n"), Some(19.0), 19.0),
         // Stated from an unknown place, so it is no move.
-        (format!("T1 M6\nG28\nG0 Z30\n{cut}"), 0.5, Some(30.0), 30.0),
+        (format!("T1 M6\nG28\nG0 Z30\n{cut}"), Some(30.0), 30.0),
         // The top of an arc.
-        (format!("T1 M6\n{cut}G0 Z2\nG18 G2 X45 Z2 I5 K0 F600\n"), 0.5, Some(7.0), 7.0),
-        (format!("T1 M6\nG0 X-15 Y0 Z0.2\nG1 X35 F600\n"), 0.5, Some(0.2), 0.5),
+        (format!("T1 M6\n{cut}G0 Z2\nG18 G2 X45 Z2 I5 K0 F600\n"), Some(7.0), 7.0),
+        (format!("T1 M6\nG0 X-15 Y0 Z0.2\nG1 X35 F600\n"), Some(0.2), lowest),
     ] {
         let job = job(&program);
         let parsed = parse(&job.gcode, job.start, &job.machine.dialect).unwrap();
@@ -1593,7 +1576,7 @@ fn the_recommended_retract_height_is_the_highest_the_original_states() {
 #[test]
 fn relinks_go_up_to_the_retract_height_of_the_job() {
     let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\nG1 X15\n");
-    for (given, used) in [(None, "G0 Z12\n"), (Some(3.0), "G0 Z3\n"), (Some(14.0), "G0 Z14\n")] {
+    for (given, used) in [(None, "G0 Z12\n"), (Some(4.0), "G0 Z4\n"), (Some(14.0), "G0 Z14\n")] {
         job.optimize.retract_z = given;
         let (_, optimized) = optimize(&job);
         assert_passed(&optimized);
@@ -1604,13 +1587,53 @@ fn relinks_go_up_to_the_retract_height_of_the_job() {
 #[test]
 fn a_retract_height_too_close_to_the_stock_is_refused_with_the_lowest_that_works() {
     let mut job = job("T1 M6\nG0 X-15 Y0 Z5\nG1 Z-1 F300\nG1 X35 F600\n");
-    for height in [0.4, -3.0] {
+    for height in [3.5, -3.0] {
         job.optimize.retract_z = Some(height);
         let error = job.optimize(&simulate(&job), &Watch::default()).unwrap_err();
-        assert!(error.message.contains("Z0.5"), "{error}");
+        assert!(error.message.contains("Z3.591"), "{error}");
     }
-    job.optimize.retract_z = Some(0.5);
+    job.optimize.retract_z = Some(3.591);
     optimize(&job);
+}
+
+#[test]
+fn a_box_held_at_a0_gets_the_retract_height_of_one_that_turns() {
+    let cut = "G1 Z-1 F300\nG1 X35 F600\n";
+    for center in [[0.0, 0.0], [1.0, 2.0]] {
+        let jobs = ["", " A0", " A90"].map(|a| {
+            let mut job = job(&format!("T1 M6\nG0 X-15 Y0 Z2{a}\n{cut}"));
+            job.machine = rotary_machine();
+            job.machine.rotary.as_mut().unwrap().center = center;
+            job
+        });
+        let [held, at_zero, turned] = [0, 1, 2].map(|i| {
+            let job = &jobs[i];
+            let program = parse(&job.gcode, job.start, &job.machine.dialect).unwrap();
+            heights(&program, &job.machine, &job.stock)
+        });
+        assert_eq!((held.lowest, held.recommended), (turned.lowest, turned.recommended));
+        assert_eq!((at_zero.lowest, at_zero.recommended), (turned.lowest, turned.recommended));
+
+        // Above every corner of the box, however far the table turns.
+        let [mut job, ..] = jobs;
+        let (bounds, zero) = (job.stock.bounds(), job.stock.program_zero());
+        let [cy, cz] = center;
+        for degrees in 0..360 {
+            let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+            for y in [bounds.min[1], bounds.max[1]] {
+                for z in [bounds.min[2], bounds.max[2]] {
+                    let top = cz + (y - cy) * sin + (z - cz) * cos;
+                    assert!(held.lowest + zero[2] > top, "{center:?} {degrees}: {top}");
+                }
+            }
+        }
+
+        job.optimize.retract_z = Some(held.lowest - 0.01);
+        let error = job.optimize(&simulate(&job), &Watch::default()).unwrap_err();
+        assert!(error.message.contains("retract"), "{error}");
+        job.optimize.retract_z = Some(held.lowest);
+        assert_passed(&optimize(&job).1);
+    }
 }
 
 #[test]

@@ -1128,31 +1128,6 @@ fn a_tool_that_is_never_loaded_is_not_used() {
     assert_eq!(tools_used("T1 M6\nG1 X1 F10\nT2\nG1 X2\n"), [1]);
 }
 
-#[test]
-fn a_program_that_turns_a_rotary_axis_rotates() {
-    for text in [
-        "G0 A90\n",
-        "G91\nG0 A360\n",
-        "G0 A360\n",
-        "F10\nG3 X0 Y0 I5 A90\n",
-    ] {
-        assert!(run(text).rotates(), "{text:?}");
-    }
-}
-
-#[test]
-fn a_program_that_never_turns_does_not_rotate() {
-    assert!(!run("G0 X1 Y2 Z3\n").rotates());
-    assert!(!run("G0 X1 A0\n").rotates());
-}
-
-#[test]
-fn a_rotary_axis_held_away_from_zero_counts_as_rotated() {
-    // The stock is tilted, so its top is not where it is at zero.
-    let start = [0.0, 0.0, 0.0, 45.0];
-    assert!(run_from("G0 X1\n", start).rotates());
-}
-
 // ---------------------------------------------------------------- settled details
 
 fn run_with_drop_turns(command: &str, text: &str) -> Program {
