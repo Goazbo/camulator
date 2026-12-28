@@ -154,7 +154,7 @@ fn get_job(server: &Server) -> Answer {
 }
 
 fn put_job(server: &Server, body: &[u8]) -> Answer {
-    let mut job: Job = serde_json::from_slice(body)
+    let job: Job = serde_json::from_slice(body)
         .map_err(|e| Failure::new(400, format!("not a job: {e}")))?;
     let _changing = server.changing();
     if server.state().running.is_some() {
@@ -163,12 +163,10 @@ fn put_job(server: &Server, body: &[u8]) -> Answer {
     job.save(&server.data_dir.join(JOB_FILE)).map_err(bad_file)?;
     let mut state = server.state();
     // A simulation can take hours and does not depend on the optimize settings:
-    // it stays unless something else differs.
-    let optimize = std::mem::replace(&mut job.optimize, state.job.optimize.clone());
-    let simulated_job = job == *state.job;
-    job.optimize = optimize;
+    // it stays unless something else differs. An optimized result never stays.
+    let stays = simulate_alike(&state.job, &job);
     let old_job = std::mem::replace(&mut state.job, Arc::new(job));
-    let old_simulation = if simulated_job { None } else { state.simulation.take() };
+    let old_simulation = if stays { None } else { state.simulation.take() };
     let old_results = (old_simulation, state.optimized.take());
     let snapshot = state.snapshot();
     state.broadcast(snapshot);
@@ -178,9 +176,24 @@ fn put_job(server: &Server, body: &[u8]) -> Answer {
     Ok(Response::empty(204))
 }
 
+/// Do the two jobs differ at most in how to optimize?
+fn simulate_alike(one: &Job, other: &Job) -> bool {
+    // Every field by name, so that a new one cannot be forgotten.
+    let Job { gcode, stock, machine, tools, start, voxel, granularity, analysis, optimize: _ } = one;
+    *gcode == other.gcode
+        && *stock == other.stock
+        && *machine == other.machine
+        && *tools == other.tools
+        && *start == other.start
+        && *voxel == other.voxel
+        && *granularity == other.granularity
+        && *analysis == other.analysis
+}
+
 fn estimate(server: &Server) -> Answer {
     let job = current_job(server);
     let checked = job.check();
+
     // "tools_used" tells the page of a tool number without a tool.
     let missing = |setting: &str| {
         let number = setting.strip_prefix("tools.").and_then(|n| n.parse().ok());
@@ -188,6 +201,7 @@ fn estimate(server: &Server) -> Answer {
     };
     let problems: Vec<Problem> =
         checked.problems.into_iter().filter(|p| !missing(&p.setting)).collect();
+
     let bytes = Some(estimate_bytes(&job.stock, job.voxel)).filter(|&n| n != u64::MAX);
     let program = checked.program;
     let tools_used = program.as_ref().map(Program::tools_used);
@@ -268,7 +282,9 @@ fn put_machine(server: &Server, segment: &str, body: &[u8]) -> Answer {
     let (name, listed) = find_machine(server, segment)?;
     let path = match listed {
         Some(path) => path,
-        None if is_plain_name(&name) => server.data_dir.join("machines").join(format!("{name}.json")),
+        None if is_plain_name(&name) => {
+            server.data_dir.join("machines").join(format!("{name}.json"))
+        }
         None => {
             let message = "the name of a new machine file is 1 to 64 letters, digits, '-' or '_'";
             return Err(Failure::new(400, message));
@@ -341,6 +357,7 @@ fn busy() -> Failure {
     Failure::new(409, "a run is going")
 }
 
+/// Starts a simulation. The results there were are gone at once.
 fn simulate(server: &Arc<Server>) -> Answer {
     let changing = server.changing();
     let mut state = server.state();
@@ -356,6 +373,7 @@ fn simulate(server: &Arc<Server>) -> Answer {
     spawn(server, move || run(&reporter, |p| job.simulate(p).map(Outcome::Simulated)))
 }
 
+/// Starts optimizing what was simulated.
 fn optimize(server: &Arc<Server>) -> Answer {
     let changing = server.changing();
     let mut state = server.state();
@@ -375,6 +393,8 @@ fn optimize(server: &Arc<Server>) -> Answer {
     })
 }
 
+/// Runs `work` on a thread of its own. Without one, the run that `begin` marked
+/// is not going after all.
 fn spawn(server: &Server, work: impl FnOnce() + Send + 'static) -> Answer {
     if let Err(e) = std::thread::Builder::new().spawn(work) {
         server.state().running = None;

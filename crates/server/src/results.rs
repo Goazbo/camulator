@@ -1,6 +1,8 @@
 //! The bodies the results are answered with.
 
-use camulator::analysis::{highest_loads, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class};
+use camulator::analysis::{
+    highest_loads, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class,
+};
 use camulator::job::{Optimized, Simulation};
 use camulator::mesh::Mesh;
 use camulator::optimize::{line_fates, LineFate, STOPPED};
@@ -9,33 +11,35 @@ use serde_json::{json, Value};
 
 const HISTOGRAM_BINS: usize = 50;
 
-pub(crate) fn summary(s: &Simulation) -> Value {
-    let t = totals(&s.analysis, &s.segments);
-    let warnings: Vec<Value> = s
+/// The times and warnings of a simulation.
+pub(crate) fn summary(simulation: &Simulation) -> Value {
+    let times = totals(&simulation.analysis, &simulation.segments);
+    let warnings: Vec<Value> = simulation
         .program
         .warnings
         .iter()
         .map(|w| json!({"line": w.line, "message": w.message}))
         .collect();
     json!({
-        "segments": s.segments.len(),
-        "touches": !s.misses_stock(),
-        "minutes": t.minutes(),
-        "rapid_minutes": t.rapid_minutes,
-        "cutting_minutes": t.cutting_minutes,
-        "contact_minutes": t.contact_minutes,
-        "air_minutes": t.air_minutes,
-        "rapid_cuts": rapid_cut_lines(&s.analysis, &s.segments),
+        "segments": simulation.segments.len(),
+        "touches": !simulation.misses_stock(),
+        "minutes": times.minutes(),
+        "rapid_minutes": times.rapid_minutes,
+        "cutting_minutes": times.cutting_minutes,
+        "contact_minutes": times.contact_minutes,
+        "air_minutes": times.air_minutes,
+        "rapid_cuts": rapid_cut_lines(&simulation.analysis, &simulation.segments),
         "warnings": warnings,
     })
 }
 
 /// One histogram for each tool that cuts.
-pub(crate) fn histogram(s: &Simulation) -> Value {
-    let tools: Vec<Value> = highest_loads(&s.analysis, &s.segments)
+pub(crate) fn histogram(simulation: &Simulation) -> Value {
+    let Simulation { analysis, segments, .. } = simulation;
+    let tools: Vec<Value> = highest_loads(analysis, segments)
         .into_keys()
         .map(|tool| {
-            let bins: Vec<Value> = bins_of(&s.analysis, &s.segments, tool, HISTOGRAM_BINS)
+            let bins: Vec<Value> = bins_of(analysis, segments, tool, HISTOGRAM_BINS)
                 .iter()
                 .map(|b| json!({"from": b.from, "to": b.to, "minutes": b.minutes}))
                 .collect();
@@ -64,8 +68,8 @@ pub(crate) fn segments(simulation: &Simulation) -> Value {
 }
 
 /// The lines where `tool` has a load between `from` and `to`.
-pub(crate) fn lines(s: &Simulation, tool: u32, from: f64, to: f64) -> Value {
-    let lines: Vec<Value> = lines_in_range(&s.analysis, &s.segments, tool, from, to)
+pub(crate) fn lines(simulation: &Simulation, tool: u32, from: f64, to: f64) -> Value {
+    let lines: Vec<Value> = lines_in_range(&simulation.analysis, &simulation.segments, tool, from, to)
         .iter()
         .map(|&(line, load)| json!({"line": line, "load": load}))
         .collect();
@@ -74,6 +78,7 @@ pub(crate) fn lines(s: &Simulation, tool: u32, from: f64, to: f64) -> Value {
 
 /// The binary mesh format of interfaces.txt.
 pub(crate) fn mesh(mesh: &Mesh) -> Vec<u8> {
+    // Four words of header, then the three arrays.
     let vertices = mesh.owners.len();
     let words = 4 + mesh.positions.len() + mesh.indices.len() + vertices;
     let mut bytes = Vec::with_capacity(4 * words);
@@ -114,25 +119,27 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
             LineFate::Slowed => "Slowed",
         })
         .collect();
-    let r = &after.report;
-    let report = json!({
-        "passed": r.passed,
-        "surface_differences": r.surface_differences,
-        "surface_voxels": r.surface_voxels,
-        "deep_differences": r.deep_differences,
-        "largest_cluster": r.largest_cluster,
-        "new_rapid_cuts": r.new_rapid_cuts,
-        "out_of_bounds": r.out_of_bounds,
-        "minutes_before": r.minutes_before,
-        "minutes_after": r.minutes_after,
+
+    let report = &after.report;
+    let report_body = json!({
+        "passed": report.passed,
+        "surface_differences": report.surface_differences,
+        "surface_voxels": report.surface_voxels,
+        "deep_differences": report.deep_differences,
+        "largest_cluster": report.largest_cluster,
+        "new_rapid_cuts": report.new_rapid_cuts,
+        "out_of_bounds": report.out_of_bounds,
+        "minutes_before": report.minutes_before,
+        "minutes_after": report.minutes_after,
         "highest_loads_before": highest_loads(&before.analysis, &before.segments),
         "highest_loads_after": highest_loads(&after.simulation.analysis, &after.simulation.segments),
     });
+
     let warnings: Vec<Value> = after
         .plan
         .stopped_at
         .iter()
         .map(|line| json!({"line": line, "message": STOPPED}))
         .collect();
-    json!({"report": report, "fates": fates, "warnings": warnings})
+    json!({"report": report_body, "fates": fates, "warnings": warnings})
 }

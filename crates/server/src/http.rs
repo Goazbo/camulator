@@ -94,6 +94,7 @@ impl Head {
     }
 }
 
+/// Is this Host header an IP address or localhost, with or without a port?
 fn is_local_host(host: &str) -> bool {
     let (name_ok, port) = match host.strip_prefix('[') {
         Some(rest) => match rest.split_once(']') {
@@ -147,6 +148,7 @@ impl Connection {
         &mut self.reader.get_mut().stream
     }
 
+    /// Reads the request line and the headers.
     pub fn head(&mut self) -> Result<Head, Failure> {
         let bad = || Failure::new(400, "not an HTTP request, or its headers are too long");
         let mut limited = (&mut self.reader).take(MAX_HEAD);
@@ -162,6 +164,7 @@ impl Connection {
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         };
 
+        // "GET /path?query HTTP/1.1"
         let first = line()?;
         let mut words = first.split(' ');
         let (Some(method), Some(target), Some(version), None) =
@@ -179,6 +182,7 @@ impl Connection {
             query: query.to_string(),
             headers: vec![],
         };
+        // The headers, up to the empty line.
         loop {
             let text = line()?;
             if text.is_empty() {
@@ -189,6 +193,7 @@ impl Connection {
         }
     }
 
+    /// Reads the body that the headers announce.
     pub fn body(&mut self, head: &Head) -> Result<Vec<u8>, Failure> {
         let bad = |message: &str| Failure::new(400, message);
         if head.header("transfer-encoding") != Ok(None) {
@@ -202,9 +207,12 @@ impl Connection {
         if length > MAX_BODY {
             return Err(bad("the request body is too large"));
         }
-        if head.header("expect").ok().flatten().is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
+        // Some clients wait to be asked for the body.
+        let expect = head.header("expect").ok().flatten();
+        if expect.is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
             let _ = self.stream().write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         }
+        // A large body may take long, as long as it keeps coming.
         self.reader.get_mut().deadline = None;
         // Grows as the bytes arrive: the announced length is not trusted.
         let mut body = Vec::new();
