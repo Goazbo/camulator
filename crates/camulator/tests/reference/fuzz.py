@@ -591,6 +591,10 @@ def generate(seed, profiles):
     blocks = [block_raster] * 4 + [block_air] * 2 + [block_arcs] * 3 + [block_g91] * 2
     if turning:
         blocks += [block_turn] * 6 + [block_index] * 3
+    # Some programs are nearly all of these: among other blocks, what a G0 seemed
+    # to cut after a tool change is seldom all that keeps a later pass in air.
+    if r.random() < 0.15:
+        blocks = [block_changed]
     g92 = r.random() < 0.12
     if once_a:
         block_changed(p, thin)
