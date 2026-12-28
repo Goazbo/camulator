@@ -18,16 +18,25 @@ enum Next {
     Stays,
 }
 
-pub(super) struct Turns {
-    /// Per line: the first such line from it on.
-    next: Vec<Option<(usize, Next)>>,
-    endless: bool,
-    /// Turns skipped since the line of `Next` that is named here.
-    skipped: (Option<usize>, i32),
+/// A line that matters, and in which way.
+#[derive(Clone, Copy)]
+struct Event {
+    line: usize,
+    kind: Next,
 }
 
-impl Turns {
-    pub(super) fn new(program: &Program, machine: &Machine) -> Turns {
+pub(super) struct SkippedTurns {
+    /// Per line: the first event from it on.
+    next: Vec<Option<Event>>,
+    endless: bool,
+    /// The line of the event that `behind` counts up to.
+    up_to: Option<usize>,
+    /// The turns skipped since the event before that one.
+    behind: i32,
+}
+
+impl SkippedTurns {
+    pub(super) fn new(program: &Program, machine: &Machine) -> SkippedTurns {
         let mut next = vec![None; program.lines.len()];
         let mut following = None;
         for (i, line) in program.lines.iter().enumerate().rev() {
@@ -40,11 +49,11 @@ impl Turns {
                     (a.may_move_a || a.ends_program).then_some(Next::Stays)
                 }
             };
-            following = kind.map(|found| (i, found)).or(following);
+            following = kind.map(|kind| Event { line: i, kind }).or(following);
             next[i] = following;
         }
         let endless = machine.rotary.endless;
-        Turns { next, endless, skipped: (None, 0) }
+        SkippedTurns { next, endless, up_to: None, behind: 0 }
     }
 
     /// Of `turns` that a relink ending on `line` could leave out, as many as it
@@ -61,24 +70,26 @@ impl Turns {
     /// A relink ending on `line` leaves out this many turns.
     pub(super) fn skip(&mut self, line: usize, turns: i32) {
         let event = self.next.get(line).copied().flatten();
-        self.skipped = (event.map(|e| e.0), self.before(event) + turns);
+        self.behind = self.before(event) + turns;
+        self.up_to = event.map(|e| e.line);
     }
 
-    fn before(&self, event: Option<(usize, Next)>) -> i32 {
-        let same = event.is_some_and(|e| self.skipped.0 == Some(e.0));
+    /// The turns that are already skipped where the way is to `event`.
+    fn before(&self, event: Option<Event>) -> i32 {
+        let same = event.is_some_and(|e| self.up_to == Some(e.line));
         if same {
-            self.skipped.1
+            self.behind
         } else {
             0
         }
     }
 
     /// May the output be `behind` turns short of the input from here on?
-    fn gone(&self, program: &Program, event: Option<(usize, Next)>, behind: i32) -> bool {
+    fn gone(&self, program: &Program, event: Option<Event>, behind: i32) -> bool {
         if behind == 0 {
             return true;
         }
-        let Some((at, kind)) = event else {
+        let Some(event) = event else {
             return false;
         };
         if !self.endless {
@@ -86,13 +97,13 @@ impl Turns {
         }
         let less = 360.0 * f64::from(behind);
         // What A is to the program before that line.
-        let seen = (at.checked_sub(1).and_then(|i| program.lines.get(i)))
+        let seen = (event.line.checked_sub(1).and_then(|i| program.lines.get(i)))
             .and_then(|l| l.state_after.position[3].map(|a| a - l.state_after.shift[3]));
         // The return_a and drop_turns lines must leave the same of both.
         let same = |left: fn(f64) -> f64| {
             seen.is_some_and(|a| (left(a) - left(a - less)).abs() < 1.0)
         };
-        match kind {
+        match event.kind {
             Next::Stays => false,
             // It goes by A on the machine, which has an offset that is not known
             // here. A turn that stays keeps the sign, and so the way, the same.
