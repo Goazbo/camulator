@@ -884,13 +884,15 @@ def without_g92(text, start, lost=None, place=None):
                 pos[k] = v
         elif 92.4 in gs:
             # Makera's firmware sets its own position back (Robot.cpp), so that
-            # homing does not find the turns again.
-            if abs(pos["A"]) > 360:
-                rest = math.fmod(pos["A"], 360)
+            # homing does not find the turns again. With S, exactly 360 stays;
+            # with R it is a whole turn like any other.
+            returns = any(k == "R" for k, _ in words)
+            if abs(pos["A"]) > 360 or returns:
+                rest = math.fmod(round(pos["A"], 6), 360)
                 forgotten += pos["A"] - rest
                 shift["A"] += pos["A"] - rest
                 pos["A"] = rest
-            if any(k == "R" for k, _ in words):
+            if returns:
                 pos["A"] = 0.0
                 out += [f"G90 G0 A{shift['A']:.6f}{end}"] + modes
                 continue
