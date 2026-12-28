@@ -135,15 +135,28 @@ Job
                              simulation unless only "optimize" differs. 409
                              while a run is going. A refused PUT changes
                              nothing.
-  GET  /api/job/estimate     200 {"bytes": number | null, "tools_used": [T],
+  GET  /api/job/estimate     200 {"bytes": number | null,
+                                  "tools_used": [T] | null,
                                   "retract": {"lowest", "recommended",
-                                              "highest": Z | null}}
+                                              "highest": Z | null} | null,
+                                  "problems": [{"message",
+                                      "line": number | null, "setting",
+                                      "stops": "simulate" | "optimize"}]}
                              retract: the retract heights of the job; highest:
-                             the original's highest Z.
+                             the original's highest Z. null also if the stock
+                             is invalid.
                              bytes: what a run needs for voxel grids at most;
                              null if the voxel size is unusable.
                              tools_used: T numbers with a feed move, ascending.
-                             400 for an invalid stock or gcode (with line).
+                             tools_used and retract are null if the gcode does
+                             not parse.
+                             problems: all that would stop a run, before one.
+                             "simulate" stops optimize too. setting: a path in
+                             the job, such as "voxel", "tools.1",
+                             "optimize.lead_in" or "gcode". A run fails with
+                             the message of the first of its problems. A tool
+                             number without a tool is not listed (see
+                             tools_used), though it stops a simulation.
 
 First start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
 and a machine that GET /api/machines lists (if there is no machines directory,
@@ -192,8 +205,8 @@ Runs: one at a time.
   POST /api/cancel           204, also when nothing runs. The run ends with a
                              "failed" event.
 
-Everything that is wrong with the job's values is reported by "failed". A run
-that fails or is cancelled leaves no result of its own.
+Everything that is wrong with the job's values is reported by "failed" (and
+before a run by the estimate). A run that fails or is cancelled leaves no result of its own.
 
 
 Events

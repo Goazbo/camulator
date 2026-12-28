@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use camulator::gcode::parse;
+use camulator::gcode::Program;
 use camulator::geom::Error;
-use camulator::job::{estimate_bytes, Job, Optimized, Simulation};
+use camulator::job::{estimate_bytes, Job, Optimized, Problem, Simulation};
 use camulator::machine::Machine;
 use camulator::mesh;
 use camulator::optimize::{heights, Heights};
@@ -175,13 +175,30 @@ fn put_job(server: &Server, body: &[u8]) -> Answer {
 
 fn estimate(server: &Server) -> Answer {
     let job = current_job(server);
-    job.stock.validate().map_err(bad_input)?;
-    let program = parse(&job.gcode, job.start, &job.machine.dialect).map_err(bad_input)?;
+    let checked = job.check();
+    // "tools_used" tells the page of a tool number without a tool.
+    let missing = |setting: &str| {
+        let number = setting.strip_prefix("tools.").and_then(|n| n.parse().ok());
+        number.is_some_and(|n| !job.tools.contains_key(&n))
+    };
+    let problems: Vec<Problem> =
+        checked.problems.into_iter().filter(|p| !missing(&p.setting)).collect();
     let bytes = estimate_bytes(&job.stock, job.voxel);
     let bytes = (bytes != u64::MAX).then_some(bytes);
-    let Heights { lowest, recommended, highest } = heights(&program, &job.machine, &job.stock);
-    let retract = json!({"lowest": lowest, "recommended": recommended, "highest": highest});
-    ok(json!({"bytes": bytes, "tools_used": program.tools_used(), "retract": retract}))
+    let program = checked.program;
+    let tools_used = program.as_ref().map(Program::tools_used);
+    // Heights above a stock that cannot be mean nothing.
+    let of_stock = program.as_ref().filter(|_| job.stock.validate().is_ok());
+    let retract = of_stock.map(|program| {
+        let Heights { lowest, recommended, highest } = heights(program, &job.machine, &job.stock);
+        json!({"lowest": lowest, "recommended": recommended, "highest": highest})
+    });
+    ok(json!({
+        "bytes": bytes,
+        "tools_used": tools_used,
+        "retract": retract,
+        "problems": problems,
+    }))
 }
 
 // tools and machines

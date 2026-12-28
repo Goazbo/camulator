@@ -184,17 +184,24 @@ pub fn plan(
     settings: &OptimizeSettings,
 ) -> Result<Plan> {
     check_mm(program)?;
-    check_settings(settings)?;
+    if let Some((_, error)) = setting_problems(settings).into_iter().next() {
+        return Err(error);
+    }
+    check_retract(program, machine, stock, settings.retract_z)?;
+    plan_checked(program, segments, analysis, machine, stock, settings)
+}
+
+/// `plan` for a job that Job::check has passed.
+pub(crate) fn plan_checked(
+    program: &Program,
+    segments: &[Segment],
+    analysis: &Analysis,
+    machine: &Machine,
+    stock: &Stock,
+    settings: &OptimizeSettings,
+) -> Result<Plan> {
     let heights = heights(program, machine, stock);
     let retract_z = settings.retract_z.unwrap_or(heights.recommended);
-    if retract_z < heights.lowest - SAME {
-        // Rounded up, so that the named height works.
-        let lowest = (heights.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
-        return Err(Error::new(format!(
-            "a retract height of Z{retract_z} is too low: G0 would come too close to the \
-             stock; the lowest that works is Z{lowest}"
-        )));
-    }
     if analysis.results.len() != segments.len() {
         return Err(Error::new("the analysis does not belong to these segments"));
     }
@@ -501,29 +508,57 @@ fn skips_turns(edit: &Edit) -> bool {
     matches!(edit.replacement, Replacement::Relink { turns, .. } if turns != 0)
 }
 
-fn check_settings(settings: &OptimizeSettings) -> Result<()> {
+/// Refuses a retract height too close to the stock. None is high enough.
+pub(crate) fn check_retract(
+    program: &Program,
+    machine: &Machine,
+    stock: &Stock,
+    retract_z: Option<f64>,
+) -> Result<()> {
+    let heights = heights(program, machine, stock);
+    if let Some(z) = retract_z.filter(|&z| z < heights.lowest - SAME) {
+        // Rounded up, so that the named height works.
+        let lowest = (heights.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
+        return Err(Error::new(format!(
+            "a retract height of Z{z} is too low: G0 would come too close to the \
+             stock; the lowest that works is Z{lowest}"
+        )));
+    }
+    Ok(())
+}
+
+/// Every setting that has a value it cannot have, by its path in the job JSON.
+pub(crate) fn setting_problems(settings: &OptimizeSettings) -> Vec<(String, Error)> {
+    let mut problems = Vec::new();
+    let mut add = |field: String, result: Result<()>| {
+        if let Err(error) = result {
+            problems.push((format!("optimize.{field}"), error));
+        }
+    };
     let values = [
-        ("minimum air run", settings.min_air_run),
-        ("lead-in", settings.lead_in),
-        ("plunge gap", settings.plunge_gap),
-        ("plunge feed", settings.plunge_feed),
+        ("minimum air run", "min_air_run", settings.min_air_run),
+        ("lead-in", "lead_in", settings.lead_in),
+        ("plunge gap", "plunge_gap", settings.plunge_gap),
+        ("plunge feed", "plunge_feed", settings.plunge_feed),
     ];
-    for (name, value) in values {
-        zero_or_more(&format!("the {name}"), value)?;
+    for (name, field, value) in values {
+        add(field.into(), zero_or_more(&format!("the {name}"), value));
     }
     if let Some(z) = settings.retract_z.filter(|&z| !sane(z)) {
-        return Err(Error::new(format!("the retract height cannot be {z}")));
+        add("retract_z".into(), Err(Error::new(format!("the retract height cannot be {z}"))));
     }
     if settings.plunge_feed == 0.0 {
-        return Err(Error::new("the plunge feed must be more than zero"));
+        let error = Error::new("the plunge feed must be more than zero");
+        add("plunge_feed".into(), Err(error));
     }
     if let Some(slow_down) = &settings.slow_down {
         for (tool, &limit) in &slow_down.max_load {
-            positive(&format!("the load limit of T{tool}"), limit)?;
+            let valid = positive(&format!("the load limit of T{tool}"), limit);
+            add(format!("slow_down.max_load.{tool}"), valid);
         }
-        positive("the lowest feed", slow_down.min_feed)?;
+        add("slow_down.min_feed".into(), positive("the lowest feed", slow_down.min_feed));
     }
-    Ok(())
+    problems
 }
 
 /// How far the tool tip goes, relative to the stock. A turn near the axis

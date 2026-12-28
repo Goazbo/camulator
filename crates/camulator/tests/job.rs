@@ -8,7 +8,9 @@ use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::{parse, LineContent, Motion};
 use camulator::geom::{Axes, LineId};
-use camulator::job::{estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation};
+use camulator::job::{
+    estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation, Stops,
+};
 use camulator::machine::{Dialect, Feed, FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{
     heights, line_fates, Heights, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
@@ -1806,4 +1808,103 @@ fn slow_down_never_raises_a_surface_speed() {
     for m in program.moves.iter().filter(|m| m.motion != Motion::Rapid && m.end[3] != m.start[3]) {
         assert!(matches!(m.feed, Some(Feed::Speed(f)) if f <= 300.0), "{:?}\n{}", m.feed, done.gcode);
     }
+}
+
+// all settings at once
+
+/// (setting, line, stops the simulation) of each problem.
+#[track_caller]
+fn problems(job: &Job) -> Vec<(String, Option<LineId>, bool)> {
+    job.check()
+        .problems
+        .into_iter()
+        .map(|p| (p.setting, p.line, p.stops == Stops::Simulate))
+        .collect()
+}
+
+#[test]
+fn every_problem_of_a_job_is_listed() {
+    let of = |setting: &str, line, simulate| (setting.to_string(), line, simulate);
+    type Change = fn(&mut Job);
+    let cases: [(&str, Change, Vec<_>); 8] = [
+        (SLOT, |_| {}, vec![]),
+        // An empty program is not a problem.
+        ("", |_| {}, vec![]),
+        (
+            SLOT,
+            |j| {
+                j.voxel = 9.0;
+                j.tools.insert(2, flat(-1.0));
+                j.start[0] = 1e300;
+                j.analysis.air_margin = -1.0;
+                j.granularity = 0.0;
+                j.optimize.lead_in = 0.1;
+                j.optimize.plunge_feed = 0.0;
+                j.optimize.retract_z = Some(0.1);
+                j.optimize.slow_down = Some(SlowDown {
+                    max_load: BTreeMap::from([(1, 0.0)]),
+                    min_feed: 0.0,
+                });
+            },
+            vec![
+                of("voxel", None, true),
+                of("tools.2", None, true),
+                of("start", None, true),
+                of("analysis.air_margin", None, true),
+                of("granularity", None, true),
+                of("optimize.lead_in", None, false),
+                of("optimize.plunge_feed", None, false),
+                of("optimize.slow_down.max_load.1", None, false),
+                of("optimize.slow_down.min_feed", None, false),
+                of("optimize.retract_z", None, false),
+            ],
+        ),
+        (
+            "G20\nT7 M6\nG1 X1 F10\nG0 A90\nT8 M6\nG1 X2\n",
+            |_| {},
+            vec![
+                of("machine", Some(3), true),
+                of("tools.7", Some(2), true),
+                of("tools.8", Some(5), true),
+                of("gcode", Some(0), false),
+            ],
+        ),
+        // A G0 and a feed move that goes nowhere need no cutter.
+        ("T7 M6\nG0 X1\nG1 X1 F10\n", |_| {}, vec![]),
+        ("G0 X1\nG81 X2\n", |j| j.voxel = 0.0, vec![
+            of("gcode", Some(1), true),
+            of("voxel", None, true),
+        ]),
+        (SLOT, |j| j.stock = box_stock(20.0, 10.0, 0.0, [0.0, 0.0]), vec![of("stock", None, true)]),
+        (SLOT, |j| j.machine.max_rate[0] = 0.0, vec![of("machine", None, true)]),
+    ];
+    for (gcode, change, wanted) in cases {
+        let mut job = job(gcode);
+        change(&mut job);
+        assert_eq!(problems(&job), wanted, "{gcode:?}");
+    }
+}
+
+#[test]
+fn the_parsed_program_comes_with_the_problems_if_it_parses() {
+    let mut job = job(SLOT);
+    job.voxel = -1.0;
+    assert_eq!(job.check().program, Some(parse(SLOT, job.start, &job.machine.dialect).unwrap()));
+    job.gcode = "G81 X2\n".to_string();
+    assert_eq!(job.check().program, None);
+}
+
+#[test]
+fn a_run_stops_with_the_first_problem_of_its_kind() {
+    let mut job = job(AIR_IN_A_LINE);
+    let before = simulate(&job);
+    job.optimize.lead_in = 0.1;
+    // Does not stop the simulation.
+    simulate(&job);
+    let error = job.optimize(&before, &Watch::default()).unwrap_err();
+    assert_eq!(error.message, job.check().problems[0].message);
+    job.voxel = 0.0;
+    let error = job.simulate(&Watch::default()).unwrap_err();
+    assert!(error.message.contains("voxel size"), "{error}");
+    assert_eq!(job.optimize(&before, &Watch::default()).unwrap_err(), error);
 }

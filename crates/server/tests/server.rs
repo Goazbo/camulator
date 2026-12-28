@@ -568,7 +568,9 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     // makes a G0.
     // The program states Z5, above the 0.5 mm over the stock.
     let retract = json!({"lowest": 0.5, "recommended": 5.0, "highest": 5.0});
-    let wanted = json!({"bytes": 128000, "tools_used": [1, 3], "retract": retract});
+    let wanted = json!({
+        "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": []
+    });
     assert_eq!(server.fetch("/api/job/estimate"), wanted);
     // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540
     // layers and two views of every third voxel.
@@ -582,12 +584,30 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
         assert_eq!(server.fetch("/api/job/estimate")["bytes"], Value::Null, "{voxel}");
     }
 
+    // All that is wrong at once; a tool that is only missing is not listed.
+    let mut wrong = job("G21 G90\nT7 M6\nG1 X2 F100\n");
+    wrong["optimize"]["lead_in"] = json!(0.1);
+    server.set_job(&wrong);
+    let estimate = server.fetch("/api/job/estimate");
+    assert_eq!(estimate["tools_used"], json!([7]));
+    let found = estimate["problems"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{estimate}");
+    assert_keys(&found[0], &["message", "line", "setting", "stops"]);
+    assert_eq!(found[0]["setting"], "optimize.lead_in");
+    assert_eq!(found[0]["stops"], "optimize");
+
     server.set_job(&job("G21 G90\nG0 X1 Y1 Z5\nG81 X2 Y2 Z-1 R1 F100\n"));
-    assert_eq!(server.get("/api/job/estimate").error(400)["line"], 2);
+    let estimate = server.fetch("/api/job/estimate");
+    assert_eq!(estimate["problems"][0]["line"], 2, "{estimate}");
+    assert_eq!(estimate["problems"][0]["stops"], "simulate");
+    assert_eq!(estimate["tools_used"], Value::Null);
+    assert_eq!(estimate["retract"], Value::Null);
     let mut flat_stock = job("");
     flat_stock["stock"]["shape"] = json!({"Box": {"x": 20.0, "y": 10.0, "z": 0.0}});
     server.set_job(&flat_stock);
-    server.get("/api/job/estimate").error(400);
+    let estimate = server.fetch("/api/job/estimate");
+    assert_eq!(estimate["problems"][0]["setting"], "stock", "{estimate}");
+    assert_eq!(estimate["retract"], Value::Null);
 }
 
 // tools and machines

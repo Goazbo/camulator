@@ -5,10 +5,10 @@ use std::ops::Range;
 
 use super::{Job, Simulation};
 use crate::analysis::Tally;
-use crate::gcode::parse;
+use crate::gcode::Program;
 use crate::geom::{Error, Result};
-use crate::segment::{split, Segment};
-use crate::sim::{self, check_tools, Progress, ToolMap};
+use crate::segment::{split_checked, Segment};
+use crate::sim::{self, Progress, ToolMap};
 use crate::stock::Stock;
 use crate::verify::{Comparison, HALO};
 use crate::voxel::{blank, block_voxel, create_layers, dims, slabs, VoxelGrid, BYTES_PER_VOXEL};
@@ -48,21 +48,20 @@ pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
 }
 
 impl Job {
-    /// The simulation of `gcode` with the settings of this job, one slab of the
+    /// The simulation of `program` with the settings of this job, one slab of the
     /// stock after the other. Each slab of `original`, if given, is simulated
     /// beside it and compared.
     pub(super) fn run_pipeline(
         &self,
-        gcode: &str,
+        program: Program,
         original: Option<&[Segment]>,
         tools: &ToolMap,
         limits: &Limits,
         progress: &dyn Progress,
     ) -> Result<(Simulation, Comparison)> {
-        let program = parse(gcode, self.start, &self.machine.dialect)?;
-        let segments = split(&program, &self.machine, &self.stock, self.granularity, &|| progress.cancelled())?;
-        // Before a grid is allocated.
-        check_tools(&segments, tools)?;
+        let cancelled = || progress.cancelled();
+        let (machine, stock) = (&self.machine, &self.stock);
+        let segments = split_checked(&program, machine, stock, self.granularity, &cancelled)?;
         let slabs = slabs(&self.stock, self.voxel, limits.slab_bytes)?;
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };

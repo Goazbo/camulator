@@ -88,6 +88,10 @@ program with more is refused, before any memory is taken. So are more than 5
 million lines. Segmenting can be cancelled. A job's worker count above 64
 counts as 64.
 
+Everything that is wrong with a job is found before a run, all of it at once
+(Job::check): the settings, the program and where they do not fit each other.
+Each problem names its setting, and stops the simulation or only optimize.
+
 A stock thinner than 2 voxels in any direction is refused: it would have few or
 no voxel centers, so all would be air and nothing verified.
 

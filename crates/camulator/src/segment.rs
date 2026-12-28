@@ -58,6 +58,17 @@ pub fn split(
             return Err(Error::at(line, "the machine has no A axis"));
         }
     }
+    split_checked(program, machine, stock, granularity, cancelled)
+}
+
+/// `split` for a job that Job::check has passed.
+pub(crate) fn split_checked(
+    program: &Program,
+    machine: &Machine,
+    stock: &Stock,
+    granularity: f64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<Segment>> {
     let radius = stock.max_radius();
     let splitter = Splitter { machine, stock, granularity, radius, cancelled };
 
