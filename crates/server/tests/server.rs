@@ -414,6 +414,8 @@ fn heavy_job(passes: usize) -> Value {
     heavy["stock"]["shape"] = json!({"Box": {"x": 100.0, "y": 100.0, "z": 10.0}});
     heavy["tools"] = json!({"1": tool("flat40", 40.0)});
     heavy["analysis"]["workers"] = json!(1);
+    // The recommended height, as such a wide stock turns.
+    heavy["optimize"]["retract_z"] = Value::Null;
     heavy
 }
 
