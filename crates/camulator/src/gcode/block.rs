@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use super::{Plane, AXIS_LETTERS, OFFSET_LETTERS, SAME};
+use super::{Plane, AXIS_LETTERS, OFFSET_LETTERS};
+
+/// A code number in tenths this close to a whole one is that code.
+const SAME_CODE: f64 = 1e-6;
 
 /// Fails with what is wrong with a line; the caller adds which line.
 pub(super) type LineResult<T> = std::result::Result<T, String>;
@@ -354,7 +357,7 @@ impl Block {
     fn add_g(&mut self, value: f64) -> LineResult<()> {
         // Codes are matched in tenths, so that 91.1 is exact.
         let tenths = (value * 10.0).round();
-        let code = if (value * 10.0 - tenths).abs() < SAME {
+        let code = if (value * 10.0 - tenths).abs() < SAME_CODE {
             tenths as i64
         } else {
             -1

@@ -6,7 +6,7 @@
 //! differences along u and v.
 
 use super::block::{Block, LineResult};
-use super::{plane_axes, ControllerState, Motion, SAME};
+use super::{plane_axes, ControllerState, Motion, SAME_POSITION};
 use crate::geom::Axes;
 
 /// How far the radii of an arc may disagree, in mm.
@@ -25,7 +25,7 @@ pub(super) fn motion(
     let from = [start[u], start[v]];
     let to = [end[u], end[v]];
     // It ends where it starts: a full circle.
-    let closed = (to[0] - from[0]).hypot(to[1] - from[1]) < SAME;
+    let closed = (to[0] - from[0]).hypot(to[1] - from[1]) < SAME_POSITION;
 
     if block.turns.is_some_and(|turns| turns != 1.0) {
         return Err("arcs of several turns (P) are not supported".into());
@@ -68,7 +68,7 @@ fn find_center(
             let [du, dv] = offsets.map(|o| state.mm(o.unwrap_or(0.0)));
             let center = [from[0] + du, from[1] + dv];
             let end_radius = (to[0] - center[0]).hypot(to[1] - center[1]);
-            if (du.hypot(dv) - end_radius).abs() > ARC_TOLERANCE + SAME {
+            if (du.hypot(dv) - end_radius).abs() > ARC_TOLERANCE + SAME_POSITION {
                 return Err("arc start and end radii differ".into());
             }
             Ok(center)
@@ -114,7 +114,7 @@ fn center_from_radius(
     let (du, dv) = (to[0] - from[0], to[1] - from[1]);
     let chord = du.hypot(dv);
     let half = chord / 2.0;
-    if half - radius.abs() > ARC_TOLERANCE + SAME {
+    if half - radius.abs() > ARC_TOLERANCE + SAME_POSITION {
         return Err("R is too short to reach the end point".into());
     }
     let height = (radius * radius - half * half).max(0.0).sqrt();

@@ -296,8 +296,9 @@ impl Program {
 }
 
 const MM_PER_INCH: f64 = 25.4;
-/// Positions closer than this differ only by rounding.
-const SAME: f64 = 1e-6;
+/// Positions that the parser finds closer than this, in mm or degrees, differ
+/// only by the rounding of written numbers and unit conversions.
+const SAME_POSITION: f64 = 1e-6;
 pub(crate) const AXIS_LETTERS: &[u8; 4] = b"XYZA";
 pub(crate) const OFFSET_LETTERS: &[u8; 3] = b"IJK";
 

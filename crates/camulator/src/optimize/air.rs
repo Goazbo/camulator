@@ -6,7 +6,8 @@ use std::collections::HashSet;
 
 use super::turns::SkippedTurns;
 use super::{
-    rapid_keeps_to_path, relink_path, whole_turns, Cursor, Edit, OptimizeSettings, Replacement, SAME,
+    rapid_keeps_to_path, relink_path, whole_turns, Cursor, Edit, OptimizeSettings, Replacement,
+    FLOAT_ERROR,
 };
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{Feed, Motion, Move, Program};
@@ -104,7 +105,7 @@ impl<'a> Planner<'a> {
         let mut path = (to[0] - from[0]).hypot(to[1] - from[1]).hypot(to[2] - from[2]);
         // As the written line reads: a hair is no travel, and a turn without
         // travel takes its degrees at the speed.
-        if path <= SAME {
+        if path <= FLOAT_ERROR {
             path = 0.0;
         }
         self.machine.duration(from, to, path, feed)
@@ -136,7 +137,7 @@ impl<'a> Planner<'a> {
         let mut new_end = end;
         let mut length = 0.0;
         while new_end > from
-            && length + SAME < self.settings.lead_in
+            && length + FLOAT_ERROR < self.settings.lead_in
             && !self.segments[new_end - 1].rapid
         {
             new_end -= 1;
@@ -155,12 +156,12 @@ impl<'a> Planner<'a> {
         if run.is_empty() {
             return Ok(Vec::new());
         }
-        let long = !run[0].rapid && feed_travel + SAME >= self.settings.min_air_run;
+        let long = !run[0].rapid && feed_travel + FLOAT_ERROR >= self.settings.min_air_run;
         let before: f64 = run.iter().map(|s| s.minutes).sum();
         let (in_place, saved) = if long { self.in_place(run)? } else { (Vec::new(), 0.0) };
         Ok(match self.relink(run, before)? {
             Some((relink, minutes))
-                if (long || skips_turns(&relink)) && minutes + SAME < before - saved =>
+                if (long || skips_turns(&relink)) && minutes + FLOAT_ERROR < before - saved =>
             {
                 vec![relink]
             }
@@ -196,7 +197,7 @@ impl<'a> Planner<'a> {
             }
             let minutes: f64 = part.iter().map(|s| s.minutes).sum();
             let rapid = self.rapid_minutes(&start, &end, self.program.new_rapid(m.line));
-            if rapid + SAME < minutes {
+            if rapid + FLOAT_ERROR < minutes {
                 saved += minutes - rapid;
                 edits.push(Edit {
                     from: Cursor { move_id: m.id, t: t0 },

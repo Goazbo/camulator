@@ -1,6 +1,6 @@
 //! What the plan does to each line, for the before/after view.
 
-use super::{Plan, Replacement, SAME};
+use super::{Plan, Replacement, FLOAT_ERROR};
 use crate::gcode::Program;
 
 /// What became of an original line. For the before/after view.
@@ -50,7 +50,7 @@ pub fn line_fates(program: &Program, plan: &Plan) -> Vec<LineFate> {
                 LineFate::Kept
             } else if line.slowed {
                 LineFate::Slowed
-            } else if line.share < 1.0 - SAME {
+            } else if line.share < 1.0 - FLOAT_ERROR {
                 LineFate::Split
             } else if line.relinked {
                 LineFate::Deleted

@@ -147,7 +147,7 @@ pub(crate) fn relink_path(
 /// at most half a turn is left to go. Half a turn stays as it is.
 fn whole_turns(start: f64, end: f64) -> i32 {
     let turns = (end - start) / 360.0;
-    ((turns.abs() - 0.5 - SAME).ceil().max(0.0) * turns.signum()) as i32
+    ((turns.abs() - 0.5 - FLOAT_ERROR).ceil().max(0.0) * turns.signum()) as i32
 }
 
 /// Only programs in mm throughout are optimized.
@@ -158,11 +158,12 @@ pub(crate) fn check_mm(program: &Program) -> Result<()> {
     }
 }
 
-/// Positions and lengths closer than this differ only by rounding.
-const SAME: f64 = 1e-9;
+/// What the planner computes (positions, lengths, minutes, shares of a move and
+/// of a turn) and finds closer than this differs only by floating point error.
+const FLOAT_ERROR: f64 = 1e-9;
 
 /// Does a G0 keep to the straight path between these points? On any machine it
 /// does if at most one of X Y Z A changes.
 pub(crate) fn rapid_keeps_to_path(machine: &Machine, from: &Axes, to: &Axes) -> bool {
-    machine.rapid_is_straight || (0..4).filter(|&k| (to[k] - from[k]).abs() > SAME).count() <= 1
+    machine.rapid_is_straight || (0..4).filter(|&k| (to[k] - from[k]).abs() > FLOAT_ERROR).count() <= 1
 }

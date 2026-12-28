@@ -29,7 +29,7 @@ use super::block::{check_smoothieware, without_bom, Block, LineResult, G92};
 use super::turns::TurnsCommands;
 use super::{
     after_drop_turns, after_return_a, ControllerState, Feed, Firmware, Line, LineContent,
-    Modes, Motion, Move, Plane, Program, Warning, AXIS_LETTERS, SAME,
+    Modes, Motion, Move, Plane, Program, Warning, AXIS_LETTERS, SAME_POSITION,
 };
 use crate::geom::{Axes, AxisSet, Error, LineId, MoveId, Result};
 
@@ -505,7 +505,7 @@ impl Interpreter {
     /// The F in effect for this move: mm/min, or degrees/min when only A moves.
     fn speed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
         // Unit conversions leave a restated position a hair off.
-        let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
+        let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME_POSITION;
         let straight = matches!(motion, Motion::Rapid | Motion::Linear);
         let only_rotary = straight && !(0..3).any(goes) && goes(3);
         let f_word = match motion {

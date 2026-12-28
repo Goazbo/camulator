@@ -40,7 +40,7 @@ pub(crate) fn check_retract(
     // Returning early, the estimate need not go through the moves.
     let Some(z) = retract_z else { return Ok(()) };
     let allowed = heights(program, machine, stock);
-    if z < allowed.lowest - super::SAME {
+    if z < allowed.lowest - super::FLOAT_ERROR {
         // Rounded up, so that the named height works.
         let lowest = (allowed.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
         return Err(Error::new(format!(
