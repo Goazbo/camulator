@@ -58,6 +58,7 @@ impl Job {
         limits: &Limits,
         progress: &dyn Progress,
     ) -> Result<(Simulation, Comparison)> {
+        // The program in segments, and the stock in slabs.
         let cancelled = || progress.cancelled();
         let (machine, stock) = (&self.machine, &self.stock);
         let segments = split(&program, machine, stock, self.granularity, &cancelled)?;
@@ -65,6 +66,9 @@ impl Job {
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };
 
+
+        // Each slab is simulated and analyzed, the original beside it too: the
+        // progress counts these stages.
         let settings = self.used_analysis();
         let stages = slabs.len() * if original.is_some() { 3 } else { 2 };
         let mut started = 0;
@@ -78,10 +82,13 @@ impl Job {
             Ok::<_, Error>(grid)
         };
 
+
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
-        let mut kept = None;
+        let mut viewed = None;
         for slab in slabs {
+            // With the layers on each side that the comparison looks into;
+            // only those of the slab itself are counted.
             let loaded = slab.start.saturating_sub(halo)..layers.min(slab.end + halo);
             let counted = slab.start - loaded.start..slab.end - loaded.start;
             let beside = match original {
@@ -95,15 +102,18 @@ impl Job {
                 let output = Simulated { grid: &grid, segments: &segments };
                 comparison.add(original, output, counted, tools, progress)?;
             }
-            // The first slab starts where the whole grid does.
-            let view = match &mut kept {
+
+            // Keep what is needed to look at it. The first slab starts where the
+            // whole grid does.
+            let view = match &mut viewed {
                 Some(view) => view,
-                None => kept.insert(View::new(&grid, layers, limits.view_voxels)?),
+                None => viewed.insert(View::new(&grid, layers, limits.view_voxels)?),
             };
             view.copy(&grid, loaded.start, slab);
         }
+
         // There is at least one slab.
-        let view = kept.ok_or_else(|| Error::new("the stock has no voxels"))?;
+        let view = viewed.ok_or_else(|| Error::new("the stock has no voxels"))?;
         let analysis = tally.finish(&segments, view.voxel);
         Ok((Simulation { program, segments, grid: view.grid, analysis }, comparison))
     }

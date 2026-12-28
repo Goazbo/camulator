@@ -48,6 +48,7 @@ pub struct Job {
 }
 
 #[derive(Debug)]
+/// A program run over the stock: what `simulate` returns.
 pub struct Simulation {
     pub program: Program,
     pub segments: Vec<Segment>,
@@ -68,11 +69,17 @@ impl Simulation {
 }
 
 #[derive(Debug)]
+/// What `optimize` returns.
 pub struct Optimized {
+    /// The new program.
     pub gcode: String,
+    /// What is changed in which line of the original.
     pub plan: Plan,
+    /// Of the new program.
     pub simulation: Simulation,
+    /// Does the new program cut like the original?
     pub report: Report,
+    /// What retract height the program allows and calls for.
     pub heights: Heights,
     /// The retract height used.
     pub retract_z: f64,
@@ -96,6 +103,7 @@ impl Job {
         replace_file(path, text.as_bytes()).map_err(|e| cannot_save(&e))
     }
 
+    /// Runs the program over the stock and judges every part of it.
     pub fn simulate(&self, progress: &dyn Progress) -> Result<Simulation> {
         self.simulate_within(&Limits::default(), progress)
     }
@@ -106,7 +114,7 @@ impl Job {
         if let Some(problem) = checked.problems.iter().find(|p| p.stops == Stops::Simulate) {
             return Err(problem.error());
         }
-        // Without a program there is such a problem.
+        // A program that does not parse is such a problem, so there is one here.
         let program = checked.program.ok_or_else(|| Error::new("the program does not parse"))?;
         Ok(self.run_pipeline(program, None, &self.cutters(), limits, progress)?.0)
     }
@@ -129,6 +137,8 @@ impl Job {
         if before.misses_stock() {
             return Err(Error::new(MISSES_STOCK));
         }
+
+        // Decide what to change, and write the new program.
         let tools = self.cutters();
         let plan = plan(
             &before.program,
@@ -139,10 +149,15 @@ impl Job {
             &self.optimize,
         )?;
         let gcode = emit(&before.program, &plan, &self.machine)?;
+
+        // Read it back as a controller would and simulate it beside the
+        // original, to compare the two.
         let original = Some(before.segments.as_slice());
         let program = parse(&gcode, self.start, &self.machine.dialect)?;
         let (simulation, comparison) =
             self.run_pipeline(program, original, &tools, limits, progress)?;
+
+        // The voxels only show the stock: also see that it goes nowhere new.
         let heights = heights(&before.program, &self.machine, &self.stock);
         let retract_z = self.optimize.retract_z.unwrap_or(heights.recommended);
         let out_of_bounds = bounds(
@@ -159,6 +174,7 @@ impl Job {
         Ok(Optimized { gcode, plan, simulation, report, heights, retract_z })
     }
 
+    /// The shape of each tool, which is all a simulation needs of it.
     fn cutters(&self) -> ToolMap {
         self.tools.iter().map(|(&number, tool)| (number, tool.shape.clone())).collect()
     }

@@ -51,10 +51,12 @@ impl Problem {
     }
 }
 
+/// The problems found so far, in the order of the checks.
 #[derive(Default)]
 struct Problems(Vec<Problem>);
 
 impl Problems {
+    /// Notes the error of `result`, if it is one.
     fn add(&mut self, stops: Stops, setting: impl Into<String>, result: Result<()>) {
         if let Err(Error { message, line }) = result {
             self.0.push(Problem { message, line, setting: setting.into(), stops });
@@ -71,9 +73,16 @@ impl Job {
     /// only too late, also those of tools that no move uses. An empty program
     /// is no problem here. The first of a kind is the error of its run.
     pub fn check(&self) -> Checked {
-        use Stops::{Optimize, Simulate};
         let mut found = Problems::default();
+        self.check_setup(&mut found);
+        let program = self.check_program(&mut found);
+        self.check_optimize(program.as_ref(), &mut found);
+        Checked { problems: found.0, program }
+    }
 
+    /// The settings that a simulation needs and that stand on their own.
+    fn check_setup(&self, found: &mut Problems) {
+        use Stops::Simulate;
         let stock = self.stock.validate_by_path();
         let stock_fine = stock.is_ok();
         if let Err((path, error)) = stock {
@@ -82,9 +91,7 @@ impl Job {
         if stock_fine {
             found.add(Simulate, "voxel", self.check_voxel_fits());
         }
-        let machine = self.machine.validate();
-        let machine_fine = machine.is_ok();
-        found.add(Simulate, "machine", machine);
+        found.add(Simulate, "machine", self.machine.validate());
         for (number, tool) in &self.tools {
             let named = |e: Error| Error::new(format!("tool T{number}: {}", e.message));
             let valid = tool.shape.validate().map_err(named);
@@ -96,7 +103,12 @@ impl Job {
         }
         let margin = zero_or_more("air margin", self.analysis.air_margin);
         found.add(Simulate, "analysis.air_margin", margin);
+    }
 
+    /// What depends on the program, and the sizes it is cut into. Returns the
+    /// program if it parses.
+    fn check_program(&self, found: &mut Problems) -> Option<Program> {
+        use Stops::Simulate;
         let program = match parse(&self.gcode, self.start, &self.machine.dialect) {
             Ok(program) => Some(program),
             Err(e) => {
@@ -110,13 +122,18 @@ impl Job {
         };
         found.add(Simulate, "granularity", positive("segment length", self.granularity));
         if let Some(program) = &program {
-            self.check_cutters(program, &mut found);
+            self.check_cutters(program, found);
         }
         // Only if the voxel size passed the check above, which says it better.
-        if stock_fine && !found.has("voxel") {
+        if self.stock.validate().is_ok() && !found.has("voxel") {
             found.add(Simulate, "voxel", dims(&self.stock, self.voxel).map(drop));
         }
+        program
+    }
 
+    /// What only optimizing needs.
+    fn check_optimize(&self, program: Option<&Program>, found: &mut Problems) {
+        use Stops::Optimize;
         let OptimizeSettings { plunge_gap, lead_in, retract_z, .. } = self.optimize;
         let gaps = [("plunge gap", "plunge_gap", plunge_gap), ("lead-in", "lead_in", lead_in)];
         for (name, field, gap) in gaps {
@@ -127,7 +144,7 @@ impl Job {
                 found.add(Optimize, format!("optimize.{field}"), Err(error));
             }
         }
-        if let Some(program) = &program {
+        if let Some(program) = program {
             found.add(Optimize, "gcode", check_mm(program));
         }
         for (setting, error) in setting_problems(&self.optimize) {
@@ -136,14 +153,16 @@ impl Job {
                 found.add(Optimize, setting, Err(error));
             }
         }
-        if let Some(program) = &program {
+        // The retract height is judged against the stock as this machine turns
+        // it, so both must be in order.
+        if let Some(program) = program {
             let setting = "optimize.retract_z";
-            if stock_fine && machine_fine && !found.has(setting) {
+            let judged = self.stock.validate().is_ok() && self.machine.validate().is_ok();
+            if judged && !found.has(setting) {
                 let height = check_retract(program, &self.machine, &self.stock, retract_z);
                 found.add(Optimize, setting, height);
             }
         }
-        Checked { problems: found.0, program }
     }
 
     /// A tool number without a tool, for the first feed move of each that goes
