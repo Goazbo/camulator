@@ -141,11 +141,25 @@ impl Comparison {
             for y in 0..ny {
                 for z in 0..nz {
                     let i = y * nz + z;
-                    let around = previous[i] | current[i] | next[i];
-                    // Read once: this is most of the work.
                     let voxel = Compared { at: [x, y, z], was: a.get(x, y, z), is: b.get(x, y, z) };
-                    self.count_difference(original, output, voxel, around, tools, progress)?;
-                    self.note_new_rapid(original, output, voxel, tools, progress)?;
+                    // At the surface: something around it is of the other kind.
+                    let material = voxel.was == MATERIAL;
+                    let other = if material { EMPTY } else { SOLID };
+                    let at_surface = (previous[i] | current[i] | next[i]) & other != 0;
+                    self.surface_voxels += u64::from(at_surface);
+
+                    // Only the few voxels that these tests let through take
+                    // longer: a grid has hundreds of millions.
+                    if material != (voxel.is == MATERIAL) {
+                        if at_surface {
+                            self.surface_differences += 1;
+                        } else {
+                            self.look_deeper(original, output, voxel, tools, progress)?;
+                        }
+                    }
+                    if let Some(segment) = rapid(output.segments, voxel.is) {
+                        self.note_new_rapid(segment, original, output, voxel, tools, progress)?;
+                    }
                 }
             }
             std::mem::swap(&mut previous, &mut current);
@@ -158,42 +172,29 @@ impl Comparison {
         Ok(())
     }
 
-    /// Counts the voxel if it is at the surface, and if one of the two results
-    /// has material there and the other does not. `around` are the kinds of
-    /// voxel around it in the original's result.
-    fn count_difference(
+    /// Counts a voxel that differs away from the surface, unless the program that
+    /// left it all but cuts it.
+    fn look_deeper(
         &mut self,
         original: Simulated,
         output: Simulated,
         voxel: Compared,
-        around: u8,
         tools: &ToolMap,
         progress: &dyn Progress,
     ) -> Result<()> {
-        let material = voxel.was == MATERIAL;
-        // At the surface: something around it is of the other kind.
-        let other = if material { EMPTY } else { SOLID };
-        let at_surface = around & other != 0;
-        self.surface_voxels += u64::from(at_surface);
-        if material == (voxel.is == MATERIAL) {
-            return Ok(());
-        }
-        if at_surface {
-            self.surface_differences += 1;
-        } else {
-            // By the program that left it.
-            let left_by = if material { original.segments } else { output.segments };
-            if !self.reaches(original.grid, voxel.at, left_by, tools, progress)? {
-                self.deep_differences += 1;
-            }
+        // By the program that left it.
+        let left_by = if voxel.was == MATERIAL { original.segments } else { output.segments };
+        if !self.reaches(original.grid, voxel.at, left_by, tools, progress)? {
+            self.deep_differences += 1;
         }
         Ok(())
     }
 
-    /// Notes the line of the output if its G0 is the first to cut this voxel,
-    /// and no G0 was in the original.
+    /// `segment` is a G0 of the output, the first to cut this voxel. Notes its
+    /// line if no G0 was the first there in the original.
     fn note_new_rapid(
         &mut self,
+        segment: &Segment,
         original: Simulated,
         output: Simulated,
         voxel: Compared,
@@ -201,7 +202,6 @@ impl Comparison {
         progress: &dyn Progress,
     ) -> Result<()> {
         let Compared { at, was, is } = voxel;
-        let Some(segment) = rapid(output.segments, is) else { return Ok(()) };
         if rapid(original.segments, was).is_some() || self.rapid_lines.contains(&segment.line) {
             return Ok(());
         }

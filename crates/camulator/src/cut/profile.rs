@@ -111,7 +111,8 @@ impl Profile {
     /// surface above or below it: the floor, everything above which is swept too.
     /// At zero or below, the point itself is swept. None if the cutter never
     /// comes over or under the point.
-    #[inline]
+    // The innermost step of all: a call here makes a simulation a fifth slower.
+    #[inline(always)]
     pub(super) fn floor(&self, point: Motion) -> Option<f64> {
         // Across the tool: the point is at `a` from the axis and moves by `e`.
         // Along it: the tip is, seen from the point, at z0 and goes to z0 + dz.
