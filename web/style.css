@@ -1,3 +1,6 @@
+/* How the page looks, for index.html and what the scripts add to it. */
+
+/* The colors, light and dark, and the few sizes used all over. */
 :root {
   color-scheme: light dark;
   --bg: #f1f2f3; --panel: #fff; --text: #1d1f23; --dim: #565a64; --line: #d5d7dc; --edge: #b9bcc4;
@@ -19,11 +22,23 @@
     --g: #84c6d0; --m: #d4ab74; --fs: #b1afe6; --ijk: #c5a9c0;
   }
 }
+/* The page: a column of header, message and the three columns of main. */
 * { box-sizing: border-box; }
+/* Also hides what a rule shows as flex or grid. */
 [hidden] { display: none !important; }
 html { height: 100%; }
 /* Below this the columns would cover each other, so the page scrolls. */
-body { margin: 0; height: 100%; min-width: 800px; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 13px/1.35 system-ui, sans-serif; accent-color: var(--accent); }
+body {
+  margin: 0;
+  height: 100%;
+  min-width: 800px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.35 system-ui, sans-serif;
+  accent-color: var(--accent);
+}
 h1 { font-size: 15px; margin: 0 var(--s2) 0 0; }
 h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin: 0 0 var(--s2); }
 h3 { font-size: 13px; margin: var(--s2) 0 var(--s1); }
@@ -31,29 +46,57 @@ p { margin: var(--s1) 0; }
 
 /* Controls */
 button, input, select { font: inherit; color: inherit; }
-button, select, input:not([type=range], [type=checkbox], [type=file]) { background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); height: 26px; padding: 0 var(--s2); }
+/* Buttons, lists and text fields look alike, and are as high as each other. */
+button, select, input:not([type=range], [type=checkbox], [type=file]) {
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  height: 26px;
+  padding: 0 var(--s2);
+}
 input:not([type=range], [type=checkbox], [type=file]) { padding: 0 6px; }
 input[type=file] { font-size: 12px; }
-input[type=file]::file-selector-button { font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); height: 26px; margin-right: var(--s2); cursor: pointer; }
+input[type=file]::file-selector-button {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  height: 26px;
+  margin-right: var(--s2);
+  cursor: pointer;
+}
 input[type=checkbox] { margin: 0 2px 0 0; }
 button:enabled, select:enabled { cursor: pointer; }
 button:enabled:hover, select:enabled:hover { background: var(--hover); }
 button:disabled, select:disabled, input:disabled { opacity: .45; }
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
 button.primary:enabled:hover { background: var(--accent); filter: brightness(1.1); }
-button[aria-pressed=true], button[aria-pressed=true]:enabled:hover { background: var(--selected); border-color: var(--accent); }
+button[aria-pressed=true], button[aria-pressed=true]:enabled:hover {
+  background: var(--selected);
+  border-color: var(--accent);
+}
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 input:invalid, input.invalid, [aria-invalid=true] { border-color: var(--bad) !important; }
 #file[aria-invalid]::file-selector-button { border-color: var(--bad); }
+/* A problem of the estimate below its field. */
 .problem { font-size: 12px; overflow-wrap: anywhere; }
+/* Where the feed moves and the stock are. */
 #ranges table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
 #ranges caption { text-align: left; margin-top: var(--s2); }
 #ranges tr.apart { background: var(--marked); color: var(--bad); }
+/* Buttons joined into one, of which one or none is pressed. */
 .segmented { display: inline-flex; white-space: nowrap; }
 .segmented button { border-radius: 0; margin-left: -1px; position: relative; }
 .segmented button:first-child { border-radius: var(--radius) 0 0 var(--radius); margin: 0; }
 .segmented button:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
 .segmented button[aria-pressed=true], .segmented button:focus-visible { z-index: 1; }
+/* A checkbox with its label, and colored texts. */
 .check { display: inline-flex; align-items: center; gap: var(--s1); white-space: nowrap; }
 .note { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
 .bad { color: var(--bad); }
@@ -62,11 +105,37 @@ input:invalid, input.invalid, [aria-invalid=true] { border-color: var(--bad) !im
 table { border-collapse: collapse; }
 th, td { text-align: left; padding: 2px var(--s3) 2px 0; font-weight: normal; }
 
-/* Explanations */
+/* Explanations: the "?" beside a label, and the text that it shows (tips.js). */
 .name { display: inline-flex; align-items: center; gap: var(--s1); min-width: 0; }
-.help { flex: none; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--edge); color: var(--dim); font: 600 12px/14px system-ui, sans-serif; text-align: center; text-transform: none; cursor: help; user-select: none; }
+.help {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--edge);
+  color: var(--dim);
+  font: 600 12px/14px system-ui, sans-serif;
+  text-align: center;
+  text-transform: none;
+  cursor: help;
+  user-select: none;
+}
 .help:hover { color: var(--text); border-color: var(--accent); }
-.tip { position: fixed; z-index: 10; width: max-content; max-width: 320px; max-height: calc(100vh - 16px); overflow: auto; padding: var(--s2) var(--s3); background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); box-shadow: 0 2px 8px #0003; font-size: 12px; line-height: 1.45; }
+.tip {
+  position: fixed;
+  z-index: 10;
+  width: max-content;
+  max-width: 320px;
+  max-height: calc(100vh - 16px);
+  overflow: auto;
+  padding: var(--s2) var(--s3);
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  box-shadow: 0 2px 8px #0003;
+  font-size: 12px;
+  line-height: 1.45;
+}
 
 /* The bars */
 header, .bar, #message { display: flex; gap: var(--s2); align-items: center; padding: 6px 10px; }
@@ -84,11 +153,23 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 310px minma
 }
 
 /* The setup panel */
-#setup { overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); scroll-padding: var(--s2) 0; }
+#setup {
+  overflow-y: auto;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  scroll-padding: var(--s2) 0;
+}
 fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .group { padding: var(--s3) 10px; border-bottom: 1px solid var(--line); }
 .group p:last-child { margin-bottom: 0; }
-.field { display: grid; grid-template-columns: minmax(0, 1fr) 84px 44px; column-gap: 6px; align-items: center; min-height: 30px; }
+/* A row of label, input and unit; a list spans the last two columns. */
+.field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 44px;
+  column-gap: 6px;
+  align-items: center;
+  min-height: 30px;
+}
 .field > select { grid-column: 2 / -1; width: 100%; min-width: 0; padding: 0 2px; }
 .field > input { width: 100%; min-width: 0; }
 .field > i { font-style: normal; font-size: 12px; color: var(--dim); }
@@ -98,6 +179,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 /* The browser's "No file chosen" stays away: the line below names the file. */
 #file { width: 90px; color: transparent; vertical-align: middle; }
 #jobButtons { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); }
+/* A row for each tool of the program. */
 #tools { width: 100%; margin-bottom: var(--s2); }
 #tools th { width: 1%; white-space: nowrap; }
 #tools th, #tools td { vertical-align: baseline; }
@@ -111,25 +193,80 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 #center .bar button { white-space: nowrap; }
 /* The one under the picture stays one row, whatever the slider's text is. */
 #center #canvasBox + .bar { flex-wrap: nowrap; }
+/* Its room is kept, so that the bar keeps its height. */
 #percentiles.off { visibility: hidden; }
 #toolPaths { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; }
+/* The picture, with the note and the legend over it. */
 #canvasBox { flex: 1; min-height: 0; position: relative; background: var(--view); }
 #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
-#viewNote { position: absolute; top: 40%; width: 100%; text-align: center; color: var(--dim); pointer-events: none; white-space: pre-wrap; }
+#viewNote {
+  position: absolute;
+  top: 40%;
+  width: 100%;
+  text-align: center;
+  color: var(--dim);
+  pointer-events: none;
+  white-space: pre-wrap;
+}
 #slider { flex: 1; min-width: 60px; }
 #sliderText { min-width: 150px; font-variant-numeric: tabular-nums; }
-#pickInfo { padding: 0 10px; min-height: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#legend { position: absolute; top: var(--s2); left: var(--s2); width: 190px; padding: 6px var(--s2); font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); pointer-events: none; }
+#pickInfo {
+  padding: 0 10px;
+  min-height: 17px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#legend {
+  position: absolute;
+  top: var(--s2);
+  left: var(--s2);
+  width: 190px;
+  padding: 6px var(--s2);
+  font-size: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  pointer-events: none;
+}
 #ramp { display: block; height: 10px; margin-top: var(--s1); }
 #swatches i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; }
 
-/* Gcode */
-#side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--panel); }
-#gcode { flex: 1; min-height: 100px; overflow: auto; position: relative; font: 12px/18px ui-monospace, monospace; }
+/* The gcode list: gcode.js places a row for each line in sight, and colors its words. */
+#side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+#gcode {
+  flex: 1;
+  min-height: 100px;
+  overflow: auto;
+  position: relative;
+  font: 12px/18px ui-monospace, monospace;
+}
 #gcode:focus-visible { outline-offset: -2px; }
-.row { position: absolute; left: 0; min-width: 100%; height: 18px; white-space: pre; display: flex; cursor: pointer; }
+.row {
+  position: absolute;
+  left: 0;
+  min-width: 100%;
+  height: 18px;
+  white-space: pre;
+  display: flex;
+  cursor: pointer;
+}
 .row:hover { background: var(--hover); }
-.row b { flex: none; width: 58px; text-align: right; padding-right: 6px; color: var(--dim); font-weight: normal; }
+.row b {
+  flex: none;
+  width: 58px;
+  text-align: right;
+  padding-right: 6px;
+  color: var(--dim);
+  font-weight: normal;
+}
 .row i { flex: none; width: 44px; font-style: normal; }
 .row .x { color: var(--x); }
 .row .y { color: var(--y); }
@@ -142,6 +279,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .row .ijk { color: var(--ijk); }
 .row .n, .row .c { color: var(--dim); }
 .row .c { font-style: italic; }
+/* A line of a bin of the histogram, the selected one, and what became of a line. */
 .row.marked { background: var(--marked); box-shadow: inset 3px 0 var(--over); }
 .row.selected { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
 .row.Split i { color: var(--warn); }
@@ -152,55 +290,164 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .row.Deleted > span { text-decoration: line-through; }
 
 /* The results, under the gcode */
-#results { height: 50%; display: flex; flex-direction: column; min-height: 0; border-top: 1px solid var(--edge); }
+#results {
+  height: 50%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--edge);
+}
+/* What must be seen whatever tab is open. */
 #alerts { padding: var(--s1) 10px; max-height: 40%; overflow-y: auto; flex: none; }
-#serious button { display: block; width: 100%; height: auto; padding: var(--s1) var(--s2); margin-top: var(--s1); text-align: left; color: var(--bad); border-color: var(--bad); border-left-width: 4px; font-weight: 600; }
-#tabs { display: flex; flex: none; padding: 0 10px; gap: 2px; border-bottom: 1px solid var(--line); background: var(--bg); }
-#tabs [role=tab] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; height: 30px; color: var(--dim); }
+#serious button {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: var(--s1) var(--s2);
+  margin-top: var(--s1);
+  text-align: left;
+  color: var(--bad);
+  border-color: var(--bad);
+  border-left-width: 4px;
+  font-weight: 600;
+}
+/* The tabs, and the mark of one that holds something to see. */
+#tabs {
+  display: flex;
+  flex: none;
+  padding: 0 10px;
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+#tabs [role=tab] {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  height: 30px;
+  color: var(--dim);
+}
 #tabs [role=tab]:hover { background: var(--hover); color: var(--text); }
-#tabs [role=tab][aria-selected=true] { border-bottom-color: var(--accent); color: var(--text); font-weight: 600; }
-#tabs b:not(:empty) { display: inline-block; width: 15px; height: 15px; margin-left: 5px; border-radius: 50%; border: 1px solid; font-size: 12px; line-height: 13px; }
+#tabs [role=tab][aria-selected=true] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
+}
+#tabs b:not(:empty) {
+  display: inline-block;
+  width: 15px;
+  height: 15px;
+  margin-left: 5px;
+  border-radius: 50%;
+  border: 1px solid;
+  font-size: 12px;
+  line-height: 13px;
+}
 [role=tabpanel] { flex: 1; min-height: 0; overflow-y: auto; padding: var(--s2) 10px; }
 [role=tabpanel]:focus-visible { outline-offset: -2px; }
-#summary:not(:empty) + .empty, #report:not(:empty) + .empty, #histogramBox:not([hidden]) + .empty { display: none; }
+/* The note on what to do goes once there is something to show. */
+#summary:not(:empty) + .empty, #report:not(:empty) + .empty, #histogramBox:not([hidden]) + .empty {
+  display: none;
+}
 #summary td, #report td { font-variant-numeric: tabular-nums; }
 #histogramBox h3 { margin-top: 0; }
 button.goline, button.link { height: auto; padding: 0 6px; margin: 1px 0; }
+/* The load: the buttons of the tools, the histogram and the load limit. */
 #toolRow { display: flex; flex-wrap: wrap; gap: var(--s1); }
 #toolRow button.limited::after { content: " ●"; color: var(--over); }
 #histogram { display: flex; height: 80px; align-items: stretch; border-bottom: 1px solid var(--line); }
-#histogram button { flex: 1; height: auto; min-width: 0; border: 0; border-radius: 0; padding: 0; background: none; display: flex; flex-direction: column; justify-content: flex-end; }
+#histogram button {
+  flex: 1;
+  height: auto;
+  min-width: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
 #histogram button i { background: var(--accent); width: calc(100% - 1px); }
 #histogram button:hover, #histogram button[aria-pressed=true] { background: var(--selected); }
 #histogram button.over i { background: var(--over); }
 #plot { position: relative; }
-#limitLine { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); pointer-events: none; }
+#limitLine {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--text);
+  pointer-events: none;
+}
 /* Wider than the bars by the thumb, so that the middle of the thumb is at the limit. */
 #slowRange { display: block; width: calc(100% + 16px); margin: 2px -8px 0; }
-.setting { display: flex; justify-content: space-between; align-items: center; gap: var(--s2); max-width: 270px; margin: var(--s1) 0; padding-left: 20px; }
+.setting {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--s2);
+  max-width: 270px;
+  margin: var(--s1) 0;
+  padding-left: 20px;
+}
 .setting input[type=number] { width: 88px; flex: none; }
 .axis { display: flex; justify-content: space-between; color: var(--dim); font-size: 12px; }
 #histLines button { margin: 2px var(--s1) 2px 0; font-size: 12px; }
 
-/* Dialogs */
-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--edge); border-radius: 6px; width: 620px; box-shadow: 0 4px 20px #0004; }
+/* Dialogs: a list on the left, the form of the chosen entry on the right. */
+dialog {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  width: 620px;
+  box-shadow: 0 4px 20px #0004;
+}
 dialog h2 { margin-bottom: var(--s3); }
 dialog .columns { display: flex; gap: 16px; }
 dialog .columns > div { width: 240px; }
 dialog select[size] { width: 100%; height: auto; margin-bottom: 6px; }
 dialog form { flex: 1; }
-dialog form label { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--s1); gap: var(--s2); }
+dialog form label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: var(--s1);
+  gap: var(--s2);
+}
 dialog form input, dialog form select { width: 150px; }
+/* The machine editor is wider, and its form has columns. */
 #machineEditor { width: 900px; }
 #machineEditor .columns > div { width: 270px; flex: none; }
 @media (max-width: 1100px) { #machineEditor .columns > div { width: 230px; } }
-#machForm { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0 20px; align-content: start; min-width: 0; }
+#machForm {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0 20px;
+  align-content: start;
+  min-width: 0;
+}
 #machForm > p { grid-column: 1 / -1; margin: 0 0 var(--s2); }
 #machForm section + section { border-top: 1px solid var(--line); margin-top: var(--s2); }
 #machForm label { margin: 0; justify-content: flex-start; }
 #machForm input:not([type=checkbox]) { width: 100%; min-width: 0; }
 #machForm select, #machForm textarea { width: 100%; }
 #machForm input[type=checkbox] { width: auto; justify-self: start; }
-#machForm textarea { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: var(--radius); padding: 4px 6px; resize: vertical; display: block; }
-#machForm input:read-only:not([type=checkbox]), #machForm textarea:read-only { color: var(--dim); background: var(--bg); }
+#machForm textarea {
+  font: inherit;
+  color: inherit;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: var(--radius);
+  padding: 4px 6px;
+  resize: vertical;
+  display: block;
+}
+#machForm input:read-only:not([type=checkbox]), #machForm textarea:read-only {
+  color: var(--dim);
+  background: var(--bg);
+}
 #machForm .field.wide { margin-bottom: var(--s1); }
