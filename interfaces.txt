@@ -61,6 +61,8 @@ errors, to catch typing mistakes.
 
   Tool library, data_dir/tools.json      {"tools": [Tool]}
 
+  The server's job, data_dir/job.json    Job
+
   Machine, data_dir/machines/*.json
     name
     notes               where the numbers come from; shown to the user
@@ -104,7 +106,8 @@ errors, to catch typing mistakes.
 
 --- web API ---
 
-One job in memory, lost on restart. Bodies are JSON (UTF-8) unless noted;
+One job, kept over restarts in data_dir/job.json; the results of runs are lost
+then. Bodies are JSON (UTF-8) unless noted;
 requests with a body carry Content-Length; a job body may be many MB. No
 chunked encoding: responses have Content-Length, and the events stream ends
 with the connection. No keep-alive is needed: the server may take one request
@@ -134,7 +137,8 @@ Job
                              discards the optimized result, and the
                              simulation unless only "optimize" differs. 409
                              while a run is going. A refused PUT changes
-                             nothing.
+                             nothing, also one whose job cannot be written
+                             (500).
   GET  /api/job/estimate     200 {"bytes": number | null,
                                   "tools_used": [T] | null,
                                   "retract": {"lowest", "recommended",
@@ -166,7 +170,8 @@ Job
                              number without a tool is not listed (see
                              tools_used), though it stops a simulation.
 
-First start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
+Start: the job of data_dir/job.json. One that cannot be read is renamed to
+job.unreadable.json. Without one, as at the first start: gcode "", tools {}, a voxel size whose estimate is under 100 MB,
 and a machine that GET /api/machines lists (if there is no machines directory,
 it is created with a generic 3 axis profile).
 

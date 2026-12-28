@@ -1237,7 +1237,7 @@ fn files_in_place(server: &Server) -> Check {
     let outer = names(&server.dir.0);
     let data = names(&server.data());
     let good = outer == ["data", "secret.txt"]
-        && data.iter().all(|n| n == "machines" || n == "tools.json")
+        && data.iter().all(|n| ["job.json", "machines", "tools.json"].contains(&n.as_str()))
         && std::fs::read_to_string(server.dir.file("secret.txt")).ok().as_deref() == Some(SECRET);
     if good {
         Ok(())

@@ -1489,3 +1489,69 @@ fn a_program_that_misses_the_stock_says_so_and_is_not_optimized() {
     let failed = events.failed("optimize");
     assert!(failed["message"].as_str().unwrap().contains("never touches the stock"), "{failed}");
 }
+
+// the job is kept
+
+/// A second server on the data directory of `server`, as after a restart.
+fn restarted(server: Server) -> Server {
+    Server::in_dir(server.dir)
+}
+
+#[test]
+fn the_job_is_kept_over_a_restart() {
+    let server = Server::new();
+    let file = server.dir.data().join("job.json");
+    assert!(!file.exists());
+    server.set_job(&job(SLOT));
+    assert_eq!(Job::load(&file).unwrap(), serde_json::from_value(job(SLOT)).unwrap());
+    let server = restarted(server);
+    assert_eq!(server.fetch("/api/job"), job(SLOT));
+    // The results are gone.
+    server.get("/api/result").error(409);
+}
+
+#[test]
+fn an_unreadable_job_file_is_put_aside_and_the_first_job_used() {
+    let first = Server::new().fetch("/api/job");
+    for broken in ["", "{\"gcode\": ", "[1]"] {
+        let dir = TempDir::new();
+        std::fs::create_dir_all(dir.data()).unwrap();
+        std::fs::write(dir.data().join("job.json"), broken).unwrap();
+        let server = Server::in_dir(dir);
+        assert_eq!(server.fetch("/api/job"), first, "{broken:?}");
+        let aside = server.dir.data().join("job.unreadable.json");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), broken);
+        assert!(!server.dir.data().join("job.json").exists());
+    }
+}
+
+#[test]
+fn a_job_that_cannot_be_written_is_not_taken() {
+    let server = Server::new();
+    server.set_job(&job(SLOT));
+    let file = server.dir.data().join("job.json");
+    std::fs::remove_file(&file).unwrap();
+    // Nothing can be renamed over a directory.
+    std::fs::create_dir(&file).unwrap();
+    let message = server.put("/api/job", &job(AIR)).error(500)["message"].to_string();
+    assert!(message.contains("job.json"), "{message}");
+    assert_eq!(server.fetch("/api/job"), job(SLOT));
+}
+
+#[test]
+fn of_jobs_put_at_once_the_one_held_is_on_disk() {
+    let server = Server::new();
+    for round in 0..10 {
+        std::thread::scope(|scope| {
+            for client in 0..4 {
+                let server = &server;
+                // Some long, so that they take longer to write than others.
+                let comment = "(a line)\n".repeat(if client % 2 == 0 { 20_000 } else { 1 });
+                scope.spawn(move || server.set_job(&job(&format!("({round} {client})\n{comment}"))));
+            }
+        });
+        let held = server.fetch("/api/job");
+        let saved = Job::load(&server.dir.data().join("job.json")).unwrap();
+        assert_eq!(serde_json::to_value(saved).unwrap(), held);
+    }
+}

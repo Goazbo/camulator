@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::http::{Connection, Failure, Head, Response};
 use crate::presets::presets;
-use crate::{begin, results, run, stream_events, Outcome, Server, Task};
+use crate::{begin, results, run, stream_events, Outcome, Server, Task, JOB_FILE};
 
 type Answer = Result<Response, Failure>;
 
@@ -153,10 +153,12 @@ fn get_job(server: &Server) -> Answer {
 fn put_job(server: &Server, body: &[u8]) -> Answer {
     let mut job: Job = serde_json::from_slice(body)
         .map_err(|e| Failure::new(400, format!("not a job: {e}")))?;
-    let mut state = server.state();
-    if state.running.is_some() {
+    let _changing = server.changing();
+    if server.state().running.is_some() {
         return Err(Failure::new(409, "the job cannot be changed during a run"));
     }
+    job.save(&server.data_dir.join(JOB_FILE)).map_err(bad_file)?;
+    let mut state = server.state();
     // A simulation can take hours and does not depend on the optimize settings:
     // it stays unless something else differs.
     let optimize = std::mem::replace(&mut job.optimize, state.job.optimize.clone());
@@ -337,6 +339,7 @@ fn busy() -> Failure {
 }
 
 fn simulate(server: &Arc<Server>) -> Answer {
+    let changing = server.changing();
     let mut state = server.state();
     if state.running.is_some() {
         return Err(busy());
@@ -344,13 +347,14 @@ fn simulate(server: &Arc<Server>) -> Answer {
     let old = (state.simulation.take(), state.optimized.take());
     let job = Arc::clone(&state.job);
     let reporter = begin(server, &mut state, Task::Simulate);
-    drop(state);
+    drop((state, changing));
     // Before the run allocates its grid, and without the lock.
     drop(old);
     spawn(server, move || run(&reporter, |p| job.simulate(p).map(Outcome::Simulated)))
 }
 
 fn optimize(server: &Arc<Server>) -> Answer {
+    let changing = server.changing();
     let mut state = server.state();
     if state.running.is_some() {
         return Err(busy());
@@ -361,7 +365,7 @@ fn optimize(server: &Arc<Server>) -> Answer {
     let old = state.optimized.take();
     let job = Arc::clone(&state.job);
     let reporter = begin(server, &mut state, Task::Optimize);
-    drop(state);
+    drop((state, changing));
     drop(old);
     spawn(server, move || {
         run(&reporter, |p| job.optimize(&before, p).map(|o| Outcome::Optimized(Box::new(o))))
