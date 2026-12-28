@@ -2206,6 +2206,15 @@ def new_program(b, work):
     b.key("Home", 36)
     b.click("#line2")
     b.wait("document.querySelector('#line2.selected')")
+    # The rows are drawn anew while the button is down, as when a list still scrolls.
+    x, y = b.js("""(() => { const r = document.querySelector('#line5').getBoundingClientRect();
+        return [r.x + 20, r.y + r.height / 2]; })()""")
+    b.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+    b.js("document.querySelector('#gcode').dispatchEvent(new Event('scroll'))")
+    b.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
+    b.wait("document.querySelector('#line5.selected')", 10)
+    b.click("#line2")
+    b.wait("document.querySelector('#line2.selected')")
     looks(b, "after")
     b.click("#before")
     shows(b, old)

@@ -97,9 +97,11 @@ export function createGcode(onChoose) {
 
   list.onscroll = drawRows;
   new ResizeObserver(drawRows).observe(list);
-  list.onclick = (event) => {
+  // Not onclick: that never comes if the rows are drawn anew while the button is
+  // down, as while the list still scrolls.
+  list.onmouseup = (event) => {
     const row = event.target.closest(".row");
-    if (row) choose(Number(row.dataset.line), false);
+    if (row && event.button === 0) choose(Number(row.dataset.line), false);
   };
   list.onkeydown = (event) => {
     const page = Math.floor(list.clientHeight / ROW) - 1;
