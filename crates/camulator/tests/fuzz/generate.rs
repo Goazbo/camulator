@@ -417,6 +417,10 @@ impl<'a> Writer<'a> {
             self.motion = Some(1);
         }
         self.position_all();
+        // Else many programs never touch the stock, and are only refused.
+        if !self.r.chance(8) {
+            self.plunge();
+        }
         let noisy = self.r.chance(5);
         // Some programs are in G93 as a whole, others in parts.
         if self.r.chance(4) {
@@ -477,6 +481,15 @@ impl<'a> Writer<'a> {
                 self.raw("G0 X0 A720");
             }
         }
+    }
+
+    /// A cut into the middle of the stock, where every axis is stated.
+    fn plunge(&mut self) {
+        let [x, y, z] = [0, 1, 2].map(|k| (self.low[k] + self.high[k]) / 2.0);
+        self.go(0, [Some(x), Some(y), None, None]);
+        let depth = self.r.between(z, self.high[2]);
+        self.go(1, only(2, depth));
+        self.lift();
     }
 
     /// Passes back and forth, at depths partly in air.

@@ -815,7 +815,8 @@ fn is_above(step: &Step, at: [f64; 4], tol: f64) -> bool {
             let goal = [at[0], at[1], at[3] + 360.0 * n as f64];
             let start = [from[0], from[1], from[3]];
             let dot: f64 = (0..3).map(|k| (goal[k] - start[k]) * d[k]).sum();
-            good((dot / length).clamp(0.0, 1.0))
+            // Where the line is steep, rounding X or Y moves the nearest place up.
+            around((dot / length).clamp(0.0, 1.0))
         });
     }
     // An arc: the best of many places, then closer around it.
