@@ -35,7 +35,6 @@ fn run() -> Outcome<()> {
     let address = camulator_server::start(ServerConfig { address: any_port, data_dir })?;
     let home = format!("http://{address}/");
 
-
     // A window that shows its page.
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
@@ -55,7 +54,6 @@ fn run() -> Outcome<()> {
             }
         });
     let webview = system::attach(builder, &window)?;
-
 
     event_loop.run(move |event, _, control_flow| {
         // Both live as long as the loop.

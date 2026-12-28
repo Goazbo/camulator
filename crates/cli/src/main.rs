@@ -215,7 +215,8 @@ fn gcode_as_job(path: &Path) -> Option<String> {
     })
 }
 
-/// Refuses to write over what is read. Canonical paths, so that links and other spellings are found.
+/// Refuses to write over what is read. Canonical paths, so that links and other
+/// spellings are found.
 fn check_not_an_input(out: &Path, input: &Input) -> Outcome {
     // A file that does not exist yet is not an input.
     let Ok(target) = out.canonicalize() else { return Ok(()) };

@@ -81,7 +81,6 @@ impl Job {
             Ok::<_, Error>(grid)
         };
 
-
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
         let mut viewed = None;

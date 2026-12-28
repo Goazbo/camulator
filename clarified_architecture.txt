@@ -782,6 +782,7 @@ open source simulator runs the original and the optimized gcode, and the two
 resulting stocks must match, within output rounding. This catches mistakes that
 camulator's own simulation would share with its verification.
 
+7.1 The mesh of the 3D view
 
 The 3D view uses a mesh of the voxel faces between material and no material.
 Each face is two triangles with four vertices of its own, wound
