@@ -832,6 +832,7 @@ All that would stop a run is shown before it, each at its field, and the header
 says in a few words why Simulate or Optimize is off. Below the stock, the X, Y
 and Z of the feed moves stand beside those of the stock, to see a wrong zero; a
 program that never touches the stock gets a red warning and is not optimized.
+"Save job" and "Open job" keep the whole setup as a file.
 
 A voxel larger than a fifth of the narrowest tool tip in use gets a warning, with
 a tenth as the suggestion. That is a rule of thumb [ASSUMED]: what small tools

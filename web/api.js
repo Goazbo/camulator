@@ -48,6 +48,13 @@ export async function request(method, path, body) {
 
 export const getJson = async (path) => (await request("GET", path)).json();
 
+/// Has the browser save the blob as a file of this name.
+export function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  el("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
 /// "1 line", "2 lines".
 export const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 

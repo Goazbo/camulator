@@ -27,8 +27,9 @@ analyze   simulates the program: times, stock removed, G0 that cuts
 optimize  writes the program with less air cutting to OUT
 serve     starts the web page and prints its address, to open in a browser
 
-JOB is a JSON file that holds the program, stock, machine, tools and settings.
-The web page keeps its own as job.json in the data directory of camulator.
+JOB is a JSON file that holds the program, stock, machine, tools and settings,
+as the web page's \"Save job\" button writes it. The page
+keeps its own as job.json in the data directory of camulator.
 
 --gcode FILE    use this program instead of the one in JOB
 --histogram     also how long each tool cuts at which load

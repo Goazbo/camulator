@@ -1,7 +1,7 @@
 // The left panel. Holds the job as edited here. The machine editor is in
 // machines.js, the tool library in tools.js.
 
-import { $, el, getJson, fixed, same, counted } from "./api.js";
+import { $, el, request, getJson, fixed, same, counted, download } from "./api.js";
 import { machineDialog, listedName, differing } from "./machines.js";
 import { describe, libraryDialog } from "./tools.js";
 
@@ -289,8 +289,12 @@ export function createSetup(app) {
 
   // The file
 
+  const storedFile = () => JSON.parse(localStorage.getItem("camulator.file") ?? "null");
+  const storeFile = (name, length) => localStorage.setItem("camulator.file", JSON.stringify({ name, length }));
+  const stem = (name) => name.replace(/\.[^.]*$/, "");
+
   function fileName() {
-    const stored = JSON.parse(localStorage.getItem("camulator.file") ?? "null");
+    const stored = storedFile();
     return stored && stored.length === job?.gcode.length ? stored.name : "program.nc";
   }
 
@@ -305,7 +309,7 @@ export function createSetup(app) {
       return;
     }
     app.message(null);
-    localStorage.setItem("camulator.file", JSON.stringify({ name: file.name, length: text.length }));
+    storeFile(file.name, text.length);
     // The same program again: its estimate and results stay.
     if (text === job.gcode) return draw();
     job.gcode = text;
@@ -314,9 +318,57 @@ export function createSetup(app) {
     changed();
   }
 
+  // A job as a file: the same JSON as the server's.
+
+  $("#saveJob").onclick = async () => {
+    if (!(await app.flush())) return;
+    try {
+      const response = await request("GET", "/api/job");
+      download(await response.blob(), `${stem(fileName())}.job.json`);
+    } catch (error) {
+      app.message(error.message);
+    }
+  };
+
+  async function openJob(file) {
+    if (!file || !job || $("#lock").disabled) return;
+    const refused = (reason) => app.message(`${file.name} was not opened: ${reason}`);
+    let opened;
+    try {
+      opened = JSON.parse(await file.text());
+    } catch {
+      return refused("it is not a job file.");
+    }
+    // What is not yet sent would replace it.
+    if (!(await app.flush())) return;
+    try {
+      // The server checks the form, and keeps its job if it refuses.
+      await request("PUT", "/api/job", opened);
+      app.message(null);
+      await app.reload();
+    } catch (error) {
+      return refused(error.message);
+    }
+    // The job has no name for its program: that of the job file, unless the
+    // name there is belongs to it.
+    const programName = file.name.replace(/(\.job)?\.json$/i, "");
+    const stored = storedFile();
+    if (!stored || stored.length !== opened.gcode.length || stem(stored.name) !== programName) {
+      storeFile(`${programName}.nc`, opened.gcode.length);
+    }
+    draw();
+  }
+
+  $("#openJob").onclick = () => $("#jobFile").click();
+  $("#jobFile").onchange = (event) => { openJob(event.target.files[0]); event.target.value = ""; };
   $("#file").onchange = (event) => { open(event.target.files[0]); event.target.value = ""; };
   addEventListener("dragover", (event) => event.preventDefault());
-  addEventListener("drop", (event) => { event.preventDefault(); open(event.dataTransfer.files[0]); });
+  addEventListener("drop", (event) => {
+    event.preventDefault();
+    const file = event.dataTransfer.files[0];
+    if (/\.json$/i.test(file?.name)) openJob(file);
+    else open(file);
+  });
 
   // Estimate and tools
 

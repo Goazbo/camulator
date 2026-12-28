@@ -29,6 +29,11 @@
       <h2>Program</h2>
       <input id="file" type="file" accept=".nc,.gcode,.ngc,.tap,.txt,.cnc" aria-label="Gcode file (or drop it on the page)">
       <span class="note">or drop a file</span>
+      <div id="jobButtons">
+        <button id="saveJob" type="button">Save job</button>
+        <button id="openJob" type="button">Open job</button>
+        <input id="jobFile" type="file" accept=".json" hidden>
+      </div>
       <p id="fileInfo" class="note">No file loaded.</p>
       <div id="jobError"></div>
     </section>

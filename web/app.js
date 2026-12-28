@@ -2,7 +2,7 @@
 // The setup panel is in setup.js, everything that shows results in results.js,
 // the slowing down for load in slow.js.
 
-import { $, ask, el, request, getJson } from "./api.js";
+import { $, ask, request, getJson, download } from "./api.js";
 import { createSetup } from "./setup.js";
 import { createResults } from "./results.js";
 import { createSlow } from "./slow.js";
@@ -25,7 +25,7 @@ createTips();
 const slow = createSlow({ job: () => setup.job, update: buttons,
   changed: () => { results.drawReport(); changed(); } });
 const results = createResults({ message: showMessage, slow, update: buttons });
-const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true), unplaced: showProblems });
+const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true), unplaced: showProblems, flush, reload });
 
 /// Text in which equal jobs are equal, whatever the order of their keys.
 const canonical = (value) => JSON.stringify(value, (key, v) =>
@@ -175,10 +175,8 @@ $("#save").onclick = async () => {
   buttons();
   try {
     const response = await request("GET", `/api/optimized/gcode?override=${!passed}`);
-    const url = URL.createObjectURL(await response.blob());
     const name = setup.fileName().replace(/(\.[^.]*)?$/, (extension) => `.opt${extension || ".nc"}`);
-    el("a", { href: url, download: name }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    download(await response.blob(), name);
   } catch (error) {
     report(error);
   }

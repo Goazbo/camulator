@@ -97,6 +97,7 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .field.wide > select { width: 100%; margin-top: var(--s1); }
 /* The browser's "No file chosen" stays away: the line below names the file. */
 #file { width: 90px; color: transparent; vertical-align: middle; }
+#jobButtons { display: flex; gap: var(--s2); align-items: center; margin-top: var(--s2); }
 #tools { width: 100%; margin-bottom: var(--s2); }
 #tools th { width: 1%; white-space: nowrap; }
 #tools th, #tools td { vertical-align: baseline; }

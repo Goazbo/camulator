@@ -1904,6 +1904,59 @@ def wrong_setup(b, work):
     b.wait("document.querySelector('#ranges').hidden")
 
 
+def job_becomes_saved(b, expected):
+    end = time.time() + 10
+    while server_job(b) != expected:
+        assert time.time() < end, server_job(b)
+        b.sleep(0.1)
+
+
+def job_files(b, work):
+    """Save job and Open job: the whole setup as a file."""
+    open_page(b, work, lambda job, presets: (pocket(job, presets), job.update(gcode="")))
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    status(b, "Simulate first")
+    first = server_job(b)
+    downloads = work / "downloads"
+    b.call("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+    b.click("#saveJob")
+    saved = downloads / "gen_3axis_pocket_air.job.json"
+    end = time.time() + 10
+    while not saved.exists() and time.time() < end:
+        b.sleep(0.1)
+    assert json.loads(saved.read_text()) == first
+    b.shot("job_buttons")
+    # The button opens the file chooser of the hidden input.
+    b.js("document.querySelector('#jobFile').onclick = (e) => { window.chooser = true; e.preventDefault(); }")
+    b.click("#openJob")
+    b.wait("window.chooser")
+
+    # What the server refuses changes nothing, and says why.
+    for name, content, why in (("typo.job.json", json.dumps(dict(first, voxle=1)), "voxle"),
+                               ("notes.json", "not json", "not a job file")):
+        (work / name).write_text(content)
+        b.files("#jobFile", work / name)
+        b.wait(f"document.querySelector('#message span').textContent.includes('{name} was not opened')")
+        assert why in text(b, "#message") and server_job(b) == first, text(b, "#message")
+        assert text(b, "#fileInfo").startswith("gen_3axis_pocket_air.nc")
+
+    other = dict(first, gcode="G0 X1\nG0 X2\n", voxel=0.5)
+    (work / "part.job.json").write_text(json.dumps(other))
+    b.files("#jobFile", work / "part.job.json")
+    job_becomes_saved(b, other)
+    b.wait("document.querySelector('#fileInfo').textContent === 'part.nc: 2 lines'")
+    assert value(b, path("voxel")) == "0.5" and "G0 X2" in text(b, "#gcode")
+    assert b.js("document.querySelector('#message').hidden")
+
+    # Dropped on the page, a job is opened as one.
+    b.js(f"""(() => {{ const data = new DataTransfer();
+        data.items.add(new File([{json.dumps(saved.read_text())}], "again.job.json"));
+        document.body.dispatchEvent(new DragEvent("drop", {{bubbles: true, dataTransfer: data}})); }})()""")
+    job_becomes_saved(b, first)
+    b.wait("document.querySelector('#fileInfo').textContent.startsWith('again.nc: 92')")
+    looks(b, "job")
+
+
 def gcode_colors(b, work):
     open_page(b, work, pocket)
     tokens(b, work)
@@ -2018,7 +2071,8 @@ def machine_profiles(b, work):
 
 def restart(b, work):
     """A server that was restarted keeps the job, not the results."""
-    url = open_page(b, work, pocket)
+    url = open_page(b, work, lambda job, presets: (pocket(job, presets), job.update(gcode="")))
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
     optimize(b)
     check_errors(b)
     SERVERS[0].kill()
@@ -2027,7 +2081,7 @@ def restart(b, work):
     assert disabled(b, "#simulate") and b.js("document.querySelector('#lock').disabled")
     SERVERS[0], _ = serve(work / "data", url.removeprefix("http://"))
     status(b, "Simulate first")
-    assert text(b, "#fileInfo") == "program.nc: 92 lines"
+    assert text(b, "#fileInfo") == "gen_3axis_pocket_air.nc: 92 lines"
     b.wait("!document.querySelector('#summary table, #report table')")
     assert not b.js("!!document.querySelector('#summary table, #report table')")
     b.errors.clear()  # of the time without a server
@@ -2035,7 +2089,7 @@ def restart(b, work):
 
 STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
          library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change, cancel_and_memory,
-         bad_files, problems_at_fields, wrong_setup, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
+         bad_files, problems_at_fields, wrong_setup, job_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
 
 
