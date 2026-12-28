@@ -965,37 +965,64 @@ def camulator(args, jobpath, out, *extra):
 def check(tools, args, job, jobtext, name="case"):
     """Runs camulator on the job and judges what it wrote."""
     result = Outcome()
-    out = tools.out
-    base = os.path.join(out, name)
+    base = os.path.join(tools.out, name)
     with open(base + ".job.json", "w") as f:
         json.dump(clean(job), f)
     with open(base + ".nc", "w", newline="") as f:
         f.write(job["gcode"])
     with open(base + ".ref.job", "w") as f:
         f.write(jobtext)
-    optimized = base + ".opt.nc"
-    p = camulator(args, base + ".job.json", optimized)
-    refused = False
-    if p.returncode == 1 and re.search(r"(?m)^error: ", p.stderr):
-        if "failed verification" in p.stderr:
-            result.problems["camulator's own verification failed"] = p.stderr.strip()[-600:]
-            refused = True
-            p = camulator(args, base + ".job.json", optimized, "--override")
-            if p.returncode != 0:
-                return result
-        else:
-            reason = re.sub(r"\d+(\.\d+)?", "N", p.stderr.strip().split("\n")[-1])[:90]
-            result.seen["refused: " + reason] += 1
-            return result
-    elif p.returncode != 0:
-        result.problems[f"exit {p.returncode}"] = p.stderr.strip()[-600:]
+    ran = optimize(args, base, result)
+    if ran is None:
         return result
-    if not os.path.exists(optimized):
-        result.problems["exit 0 without output"] = p.stdout
+    said, refused = ran
+    output = result.output
+    count_cases(result, job, output, said)
+    if output == job["gcode"]:
+        result.seen["output is the input"] += 1
         return result
-    with open(optimized, newline="") as f:
-        output = result.output = f.read()
+    check_text(result, job, output, said)
+    sims = simulate_both(tools, job, output, base, name, result)
+    if sims is None:
+        return result
+    check_stock_and_moves(tools.checker, result, job, said, base, *sims)
+    if refused and len(result.problems) == 1:
+        result.seen["verification failed, but refsim finds no difference"] += 1
+    return result
 
+
+def optimize(args, base, result):
+    """Runs camulator and puts what it wrote into result.output. Returns what it
+    said and whether its own verification refused the output, or None if there
+    is no output to judge."""
+    optimized = base + ".opt.nc"
+    first = camulator(args, base + ".job.json", optimized)
+    refused = False
+    written = first
+    if first.returncode == 1 and re.search(r"(?m)^error: ", first.stderr):
+        if "failed verification" not in first.stderr:
+            reason = re.sub(r"\d+(\.\d+)?", "N", first.stderr.strip().split("\n")[-1])[:90]
+            result.seen["refused: " + reason] += 1
+            return None
+        result.problems["camulator's own verification failed"] = first.stderr.strip()[-600:]
+        refused = True
+        # Written anyway, for the other judge.
+        written = camulator(args, base + ".job.json", optimized, "--override")
+        if written.returncode != 0:
+            return None
+    elif first.returncode != 0:
+        result.problems[f"exit {first.returncode}"] = first.stderr.strip()[-600:]
+        return None
+    if not os.path.exists(optimized):
+        result.problems["exit 0 without output"] = written.stdout
+        return None
+    with open(optimized, newline="") as f:
+        result.output = f.read()
+    return written.stdout, refused
+
+
+def count_cases(result, job, output, said):
+    """Counts what kind of case this is, to show what the run has covered."""
     if re.search(r"\bG93\b", job["gcode"]):
         result.seen["programs with G93"] += 1
         if output != job["gcode"]:
@@ -1003,17 +1030,18 @@ def check(tools, args, job, jobtext, name="case"):
     counted = {"rapid": "feed moves in air made G0", "relink": "air passes replaced by a retract",
                "slow": "cuts slowed down"}
     for what, label in counted.items():
-        m = re.search(label + r": (\d+)", p.stdout)
+        m = re.search(label + r": (\d+)", said)
         if m and int(m[1]):
             result.seen[what + " edits"] += 1
-    if output == job["gcode"]:
-        result.seen["output is the input"] += 1
-        return result
+
+
+def check_text(result, job, output, said):
+    """What can be judged from the output's text and camulator's report."""
     if e2e.own_feed(job["machine"]["dialect"]):
         result.seen["edited with a speed of G0 of its own"] += 1
-        wrong = wrong_rapids(job, output)
-        if wrong:
-            result.problems["G0 speed"] = wrong
+        wrong_g0 = wrong_rapids(job, output)
+        if wrong_g0:
+            result.problems["G0 speed"] = wrong_g0
     had = set(job["gcode"].splitlines())
     new = [line for line in output.splitlines() if line not in had]
     if any(re.match(r"G0?[23] ", line) for line in new):
@@ -1025,8 +1053,8 @@ def check(tools, args, job, jobtext, name="case"):
         if word in job["gcode"]:
             result.seen["compared or refused with " + word.strip()] += 1
     for word in ("before", "after"):
-        if not re.search(rf"(?m)^.*{word}.*\d\.\d\d min", p.stdout):
-            result.problems["message"] = f"no '{word} ... min' line: {p.stdout!r}"
+        if not re.search(rf"(?m)^.*{word}.*\d\.\d\d min", said):
+            result.problems["message"] = f"no '{word} ... min' line: {said!r}"
     limit = job["machine"]["dialect"]["max_line_length"]
     if limit:
         # a line that was too long before may have its A word rewritten
@@ -1036,6 +1064,10 @@ def check(tools, args, job, jobtext, name="case"):
             if len(line) > max(limit, long.get(bare(line), 0)):
                 result.problems["line too long"] = line
 
+
+def simulate_both(tools, job, output, base, name, result):
+    """The input and the output through rs274 and refsim: their two results, and
+    what A was where turns must be gone. None if one of them does not run."""
     machine, start = job["machine"], job["start"]
     jobfile = base + ".ref.job"
     sims = []
@@ -1053,23 +1085,31 @@ def check(tools, args, job, jobtext, name="case"):
                 result.seen["input: " + re.sub(r"\d+(\.\d+)?", "N", message)[:80]] += 1
             else:
                 result.problems["rs274 refuses the output"] = str(e).strip()[-600:]
-            return result
-    before, after = sims
-    if tools.checker.compare(before, after)[0]:
-        e2e.remove(before, after)
-        tools.step = FINE_STEP
-        try:
-            before, after = [tools.checker.simulate(base + f".{tag}.flat.nc", jobfile, machine,
-                                                    start, f"{name}.{tag}")
-                             for tag in ("orig", "opt")]
-        finally:
-            tools.step = STEP
-        if not tools.checker.compare(before, after)[0]:
-            result.seen["difference gone with finer poses in refsim"] += 1
+            return None
+    if not tools.checker.compare(*sims)[0]:
+        return (*sims, lost)
+    # A difference may come from the poses that refsim takes: again with more.
+    e2e.remove(*sims)
+    tools.step = FINE_STEP
+    try:
+        finer = [tools.checker.simulate(base + f".{tag}.flat.nc", jobfile, machine, start,
+                                        f"{name}.{tag}")
+                 for tag in ("orig", "opt")]
+    finally:
+        tools.step = STEP
+    if not tools.checker.compare(*finer)[0]:
+        result.seen["difference gone with finer poses in refsim"] += 1
+    return (*finer, lost)
+
+
+def check_stock_and_moves(checker, result, job, said, base, before, after, lost):
+    """Judges the two simulations: the stock that is left, rapids that cut, the
+    time, feeds, the range of the moves and the turns of A."""
+    machine = job["machine"]
     result.seen["compared"] += 1
     if max(before.rapid) > RAPID_SLACK:
         result.seen["input rapids cut"] += 1
-    problems, difference = tools.checker.compare(before, after)
+    problems, difference = checker.compare(before, after)
     for problem in problems:
         kind = "rapids cut more" if problem.startswith("rapids") else problem
         result.problems[kind] = f"{problem}; {difference}"
@@ -1080,15 +1120,15 @@ def check(tools, args, job, jobtext, name="case"):
         surface = job["machine"]["rotary"]["feed_rule"] == "SurfaceSpeed"
         if after.time > before.time * (1.05 if surface else 1.011) + 0.05:
             result.problems["slower"] = f"{before.time:.2f} -> {after.time:.2f} s"
-    wrong = wrong_feeds(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"), job)
-    if wrong:
-        result.problems["feed"] = wrong
-    used = re.search(r"(?m)^retract height (-?[\d.]+) mm", p.stdout)
-    wrong = out_of_range(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"),
-                         float(used[1]) if used else 0.0,
-                         machine["rotary"].get("endless", False), machine["decimals"])
-    if wrong:
-        result.problems["out of range"] = wrong
+    wrong_feed = wrong_feeds(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"), job)
+    if wrong_feed:
+        result.problems["feed"] = wrong_feed
+    used = re.search(r"(?m)^retract height (-?[\d.]+) mm", said)
+    outside = out_of_range(moves_of(base + ".orig.canon"), moves_of(base + ".opt.canon"),
+                           float(used[1]) if used else 0.0,
+                           machine["rotary"].get("endless", False), machine["decimals"])
+    if outside:
+        result.problems["out of range"] = outside
     one, two = lost["orig"], lost["opt"]
     if len(one) != len(two) or any(abs(a - b) > 2 * 10.0 ** -machine["decimals"]
                                    for a, b in zip(one, two)):
@@ -1099,9 +1139,6 @@ def check(tools, args, job, jobtext, name="case"):
         result.problems["stock differs"] += "; " + place
         result.depth, result.seen_depth = depth
     e2e.remove(before, after)
-    if refused and len(result.problems) == 1:
-        result.seen["verification failed, but refsim finds no difference"] += 1
-    return result
 
 
 def read_dex(path):

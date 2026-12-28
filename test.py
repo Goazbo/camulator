@@ -65,6 +65,7 @@ def used_modules(module):
 
 
 def inputs(target):
+    """The files that a long test depends on."""
     data = [p for p in (CRATE / "tests/data").iterdir() if p.is_file()]
     if target == "reference":
         reference = (CRATE / "tests/reference").rglob("*")
@@ -91,6 +92,7 @@ def inputs(target):
 
 
 def fingerprint(target):
+    """One hash of all of them, to see whether any has changed."""
     digest = hashlib.sha256()
     for path in sorted(set(inputs(target))):
         content = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -99,11 +101,13 @@ def fingerprint(target):
 
 
 def is_due(target):
+    """Whether something has changed since it last passed, see the top."""
     stamp = STAMPS / target
     return not stamp.exists() or stamp.read_text() != fingerprint(target)
 
 
 def long_targets():
+    """The modules with long tests, and the other things that have them."""
     tests = {m: CRATE / f"tests/{m}.rs" for m in MODULES}
     return [m for m, p in tests.items() if p.exists() and LONG in p.read_text()] + ["server"] + EXTERNAL
 
@@ -116,6 +120,7 @@ def limit_memory(memory=MEMORY):
 
 
 def run(*command):
+    """Whether the command succeeds, run with limited memory."""
     return subprocess.run([str(c) for c in command], cwd=ROOT, preexec_fn=limit_memory).returncode == 0
 
 
