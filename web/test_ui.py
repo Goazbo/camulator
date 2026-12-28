@@ -374,7 +374,7 @@ def tabbing(b):
     # And after a change of the machine.
     b.js("document.querySelector('#machine').focus()")
     old = value(b, "#machine")
-    other = b.js("[...document.querySelector('#machine').options].find(o => o.text.startsWith('Tormach')).value")
+    other = b.js("[...document.querySelector('#machine').options].find(o => o.text.includes('Tormach')).value")
     b.enter("#machine", other, "change")
     b.sleep(1.5)
     assert b.js("document.activeElement.id") == "machine"
@@ -844,7 +844,7 @@ def inverse_time(b, work):
     """A G93 program loads and runs, on a controller that knows G93."""
     program = work / "inverse_time.nc"
     program.write_text(INVERSE_TIME)
-    tormach = "[...document.querySelector('#machine').options].find(o => o.text.startsWith('Tormach')).value"
+    tormach = "[...document.querySelector('#machine').options].find(o => o.text.includes('Tormach')).value"
     b.enter("#machine", b.js(tormach), "change")
     b.files("#file", program)
     b.wait("document.querySelector('#fileInfo').textContent.includes('inverse_time')")
@@ -879,6 +879,12 @@ def edited_machine(b):
     while server_job(b)["machine"]["max_rate"][0] != old - 1:
         assert time.time() < end, server_job(b)["machine"]
         b.sleep(0.1)
+
+
+def in_list(name):
+    """A machine's name as the lists show it."""
+    mark = " (AI, unverified)"
+    return f"{mark[1:]} {name.replace(mark, '')}" if mark in name else name
 
 
 def options(b, selector):
@@ -938,7 +944,8 @@ def machine_editor(b, work):
     job_becomes(b, "max_rate", z1["max_rate"])
     open_editor(b)
     own = ["Odd", z1["name"]]
-    built = [m["name"] for m in presets]
+    built = [in_list(m["name"]) for m in presets]
+    assert any(name.startswith("(AI, unverified) ") for name in built), built
     assert options(b, "#machList") == own + built
     assert b.js("[...document.querySelectorAll('#machList optgroup')].map((g) => g.label)") == ["Your profiles", "Built in"]
     # The job's profile is shown.
@@ -967,17 +974,17 @@ def machine_editor(b, work):
         b.click("#machCopy")
         name = f"{preset['name']} (copy)"
         assert value(b, "#machName") == name and not disabled(b, "#machSave")
-        assert name + " (not saved)" in options(b, "#machList")
+        assert in_list(name) + " (not saved)" in options(b, "#machList")
         save_machine(b)
         new = [f for f in files() if f not in ("My mill.json", "makera-z1-pro.json")]
         assert len(new) == 1 and re.fullmatch(r"[a-z0-9-]+\.json", new[0]), new
         assert json.loads((machines / new[0]).read_text()) == dict(preset, name=name)
         # At once in the list of the panel.
-        assert name in options(b, "#machine")
+        assert in_list(name) in options(b, "#machine")
         b.click("#machDelete")
         answer(b, "yes")
-        b.wait(f"![...document.querySelector('#machList').options].some((o) => o.text === {json.dumps(name)})")
-        assert files() == ["My mill.json", "makera-z1-pro.json"] and name not in options(b, "#machine")
+        b.wait(f"![...document.querySelector('#machList').options].some((o) => o.text === {json.dumps(in_list(name))})")
+        assert files() == ["My mill.json", "makera-z1-pro.json"] and in_list(name) not in options(b, "#machine")
 
     # A new one.
     before = server_job(b)["machine"]
@@ -1149,7 +1156,7 @@ def machine_editor(b, work):
     b.js("document.activeElement.blur()")
     for wide, high in ((1000, 700), (1500, 900)):
         b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
-        for name, which in (("own", z1["name"]), ("builtin", presets[1]["name"])):
+        for name, which in (("own", z1["name"]), ("builtin", in_list(presets[1]["name"]))):
             choose(b, "#machList", which)
             b.js("document.querySelector('#machineEditor').scrollTop = 0")
             b.sleep(0.3)
@@ -1731,13 +1738,18 @@ def four_axis(b, work):
     b.wait("!document.querySelector('#rotary').hidden && document.querySelector('#tool2') !== null")
     # What comes with the program is offered after the user's own, and marked.
     pick = "[...document.querySelector('%s').options]"
+    # The size is added only to a name that does not say it.
+    tools = options(b, "#tool1")
+    assert {"Flat 6 (flat 6 mm)", "6 mm flat (AI, unverified)", "6 mm ball (AI, unverified)",
+            "1/8 in flat (AI, unverified) (flat 3.175 mm)",
+            "R0.5 mm tapered ball (AI, unverified) (tapered ball 3.175 mm 8°)"} <= set(tools), tools
     preset = b.js(f"{pick % '#tool1'}.find(o => o.text.startsWith('6 mm flat (AI, unverified)')).value")
     b.enter("#tool1", preset, "change")
     assert b.js("document.querySelector('#tool1').selectedOptions[0]?.text.includes('AI, unverified')")
     assert seen(b, "#tools td .warn") and "AI, unverified" in text(b, "#tools td .warn")
     assert b.js(f"{pick % '#machine'}.filter(o => o.text === 'Makera Z1 Pro').length") == 1
     z1 = b.js("document.querySelector('#machine').value")
-    b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('Tormach 1100M, microARC 4 (AI')).value"), "change")
+    b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('(AI, unverified) Tormach 1100M, microARC 4')).value"), "change")
     b.wait("document.querySelector('#notes').textContent.startsWith('AI, unverified')")
     assert seen(b, "#machineMark") and "AI, unverified" in text(b, "#machineMark")
     # The long notes of a machine are in sight as a whole, or can be scrolled.

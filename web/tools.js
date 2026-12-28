@@ -11,7 +11,13 @@ const sizes = (shape) => {
   return `${kind === "TaperedBall" ? "tapered ball" : kind.toLowerCase()} ${number(value.diameter)} mm` +
     (value.angle === undefined ? "" : ` ${number(value.angle)}°`);
 };
-export const describe = (tool) => `${tool.name || tool.id} (${sizes(tool.shape)})`;
+/// Its name, and its size where the name does not say it.
+export function describe(tool) {
+  const name = tool.name || tool.id;
+  const [kind, { diameter }] = Object.entries(tool.shape)[0];
+  const says = new RegExp(`(^|[^\\d./])${diameter} mm ${kind === "TaperedBall" ? "tapered ball" : kind}\\b`, "i");
+  return says.test(name) ? name : `${name} (${sizes(tool.shape)})`;
+}
 
 /// What keeps the tool from being saved, as [field, why], or null. The rules
 /// are those of the server.

@@ -2,7 +2,7 @@
 // machines.js, the tool library in tools.js.
 
 import { $, el, getJson, fixed, same } from "./api.js";
-import { machineDialog } from "./machines.js";
+import { machineDialog, listedName } from "./machines.js";
 import { describe, libraryDialog } from "./tools.js";
 
 const WARN_BYTES = 2e9;
@@ -144,10 +144,10 @@ export function createSetup(app) {
 
   function drawMachines() {
     const list = $("#machine");
-    list.replaceChildren(...machines.map((m, i) => el("option", { value: i }, m.name)));
+    list.replaceChildren(...machines.map((m, i) => el("option", { value: i }, listedName(m.name))));
     // The job's machine may differ from the profile of its name.
     const index = machines.findIndex((m) => job && same(m, job.machine));
-    if (index < 0 && job) list.append(el("option", { value: -1 }, `${job.machine.name} (as in the job)`));
+    if (index < 0 && job) list.append(el("option", { value: -1 }, `${listedName(job.machine.name)} (as in the job)`));
     list.value = index;
   }
 
