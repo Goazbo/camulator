@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use crate::cut::CURVE_TOLERANCE;
 use crate::gcode::{Move, Program};
-use crate::geom::{Error, LineId, Result, Vec3};
+use crate::geom::{Error, Interval, LineId, Result, Vec3};
 use crate::machine::Machine;
 use crate::segment::Segment;
 use crate::sim::{self, Progress, ToolMap};
@@ -47,12 +47,13 @@ pub fn bounds(
 
 /// The lowest and highest of each axis among the places of the program that
 /// are certain.
-fn ranges(program: &Program) -> [[f64; 2]; 4] {
-    let mut ranges = [[f64::INFINITY, f64::NEG_INFINITY]; 4];
+fn ranges(program: &Program) -> [Interval; 4] {
+    // Nothing yet: joined with anything, it is that.
+    let mut ranges = [Interval { low: f64::INFINITY, high: f64::NEG_INFINITY }; 4];
     for m in &program.moves {
         for (range, certain) in ranges.iter_mut().zip(certain_of(m)) {
-            if let Some([low, high]) = certain {
-                *range = [range[0].min(low), range[1].max(high)];
+            if let Some(way) = certain {
+                *range = range.join(way);
             }
         }
     }
@@ -60,13 +61,13 @@ fn ranges(program: &Program) -> [[f64; 2]; 4] {
 }
 
 /// Of each axis, the lowest and highest that the move certainly goes to.
-fn certain_of(m: &Move) -> [Option<[f64; 2]>; 4] {
+fn certain_of(m: &Move) -> [Option<Interval>; 4] {
     let extent = m.extent();
     std::array::from_fn(|k| {
         if m.certain[k] {
             Some(extent[k])
         } else {
-            m.stated[k].then_some([m.end[k]; 2])
+            m.stated[k].then_some(Interval::new(m.end[k], m.end[k]))
         }
     })
 }
@@ -79,7 +80,7 @@ fn out_of_range(
     lines: &mut BTreeSet<LineId>,
 ) {
     let mut allowed = ranges(original);
-    allowed[2][1] = allowed[2][1].max(retract_z);
+    allowed[2].high = allowed[2].high.max(retract_z);
     let limited_a = machine.rotary.as_ref().is_some_and(|a| !a.endless);
     // The output is rounded, more where lines must be short.
     let tolerance = match machine.dialect.max_line_length {
@@ -87,10 +88,14 @@ fn out_of_range(
         None => 1e-5,
     };
     for m in &output.moves {
-        let outside = certain_of(m).iter().zip(allowed).enumerate().any(|(k, (at, [low, high]))| {
+        let outside = certain_of(m).iter().zip(allowed).enumerate().any(|(k, (at, range))| {
             let counts = k < 3 || limited_a;
             // An axis that the original never states has no range.
-            counts && low <= high && at.is_some_and(|[a, b]| a < low - tolerance || b > high + tolerance)
+            counts
+                && range.low <= range.high
+                && at.is_some_and(|way| {
+                    way.low < range.low - tolerance || way.high > range.high + tolerance
+                })
         });
         if outside {
             lines.insert(m.line);
@@ -169,33 +174,35 @@ impl Block<'_> {
         let program = self.original.program;
         let ranges = ranges(program);
         let margin = radius + 2.0 * voxel;
-        let [low_x, high_x] = ranges[0];
-        if low_x > high_x {
+        if ranges[0].low > ranges[0].high {
             return None;
         }
-        let x = [low_x + zero[0] - margin, high_x + zero[0] + margin];
+        let x = Interval {
+            low: ranges[0].low + zero[0] - margin,
+            high: ranges[0].high + zero[0] + margin,
+        };
         let top = self.retract_z + zero[2];
         match self.machine.rotary.as_ref().filter(|_| program.rotates()) {
             Some(rotary) => {
                 let [y, z] = rotary.center;
                 let r = top - z;
                 (r > 0.0).then(|| Shape {
-                    low: [x[0], y - r, z - r],
-                    high: [x[1], y + r, z + r],
+                    low: [x.low, y - r, z - r],
+                    high: [x.high, y + r, z + r],
                     // Travel at the retract height passes at this radius.
                     radius: Some(([y, z], r - (voxel / 2.0).max(4.0 * CURVE_TOLERANCE))),
                 })
             }
             None => {
-                let [low_y, high_y] = ranges[1];
-                let tip = ranges[2][0] + zero[2];
-                if low_y > high_y || !tip.is_finite() {
+                let ys = ranges[1];
+                let tip = ranges[2].low + zero[2];
+                if ys.low > ys.high || !tip.is_finite() {
                     return None;
                 }
                 let bottom = tip.min(self.stock.bounds().min[2]) - 2.0 * voxel;
                 Some(Shape {
-                    low: [x[0], low_y + zero[1] - margin, bottom],
-                    high: [x[1], high_y + zero[1] + margin, top],
+                    low: [x.low, ys.low + zero[1] - margin, bottom],
+                    high: [x.high, ys.high + zero[1] + margin, top],
                     radius: None,
                 })
             }

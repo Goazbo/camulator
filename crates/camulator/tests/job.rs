@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use camulator::analysis::{highest_loads, Analysis, Class, Settings};
 use camulator::emit::emit;
 use camulator::gcode::{parse, LineContent, Motion};
-use camulator::geom::{Axes, LineId};
+use camulator::geom::{Axes, LineId, Interval};
 use camulator::job::{
     estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation, Stops,
 };
@@ -1963,7 +1963,7 @@ fn a_program_whose_feed_moves_all_miss_the_stock_is_not_optimized() {
 
 #[test]
 fn the_ranges_show_where_the_feed_moves_and_the_stock_are() {
-    let some = |low: f64, high: f64| Some([low, high]);
+    let some = |low: f64, high: f64| Some(Interval { low, high });
     for (gcode, wanted) in [
         ("", None),
         ("G0 X1 Y2 Z3\n", None),

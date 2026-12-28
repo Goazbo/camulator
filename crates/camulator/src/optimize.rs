@@ -82,7 +82,7 @@ pub fn heights(program: &Program, machine: &Machine, stock: &Stock) -> Heights {
     let lowest = machine.clearance_z(stock, MIN_GAP, program.rotates());
     let moves = program.moves.iter().filter_map(|m| {
         if m.certain[2] {
-            Some(m.extent()[2][1])
+            Some(m.extent()[2].high)
         } else {
             m.stated[2].then_some(m.end[2])
         }

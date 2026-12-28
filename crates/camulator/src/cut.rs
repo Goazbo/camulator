@@ -13,7 +13,7 @@ mod profile;
 use std::ops::Range;
 
 use self::profile::Profile;
-use crate::geom::{Pose, Vec3, ON_SURFACE};
+use crate::geom::{Interval, Pose, Vec3, ON_SURFACE};
 use crate::segment::{Path, Segment};
 use crate::tool::CutterShape;
 use crate::voxel::VoxelGrid;
@@ -158,7 +158,8 @@ impl<'a> Sweep<'a> {
         // The largest error of a single piece. It is affine in the point, so it
         // is largest at a corner of a box around all that is swept.
         let points: Vec<Vec3> = poses.iter().flat_map(|pose| self.outline(pose)).collect();
-        let limits = [0, 1, 2].map(|i| extent(points.iter().map(|p| p[i]), self.reach));
+        let limits: [[f64; 2]; 3] =
+            [0, 1, 2].map(|i| extent(points.iter().map(|p| p[i]), self.reach).into());
         let mut worst: f64 = 0.0;
         for n in 0..8 {
             let corner = [0, 1, 2].map(|i| limits[i][n >> i & 1]);
@@ -197,7 +198,7 @@ impl<'a> Sweep<'a> {
     }
 
     /// The voxels along one axis whose centers are within low..=high.
-    fn span(&self, axis: usize, [low, high]: [f64; 2]) -> Range<usize> {
+    fn span(&self, axis: usize, Interval { low, high }: Interval) -> Range<usize> {
         let count = self.dims[axis] as f64;
         let index = |value: f64| (value - self.origin[axis]) / self.size;
         let skipped = self.first[axis] as f64;
@@ -245,7 +246,9 @@ impl<'a> Sweep<'a> {
         if self.margin == 0.0 && upright(piece) {
             // Seen from height zero, the floor is a height in the grid.
             let floor = self.floor(motion(piece, [px, py, 0.0]));
-            return floor.map_or(0..0, |height| self.span(2, [height, f64::INFINITY]));
+            return floor.map_or(0..0, |height| {
+                self.span(2, Interval { low: height, high: f64::INFINITY })
+            });
         }
         // How near the axis comes in X, and so how wide the cutter is here.
         let [a, b] = piece.map(|pose| pose.tip[0] - px);
@@ -261,12 +264,12 @@ impl<'a> Sweep<'a> {
             let [_, sin, cos] = pose.axis;
             [(across - v[1], sin), (across + v[1], -sin), (v[2] + self.margin + ON_SURFACE, cos)]
         });
-        let mut z = [f64::NEG_INFINITY, f64::INFINITY];
+        let mut z = Interval { low: f64::NEG_INFINITY, high: f64::INFINITY };
         for i in 0..3 {
-            let [first, second] = [at_least_zero(ends[0][i]), at_least_zero(ends[1][i])];
-            z = [z[0].max(first[0].min(second[0])), z[1].min(first[1].max(second[1]))];
+            let either = at_least_zero(ends[0][i]).join(at_least_zero(ends[1][i]));
+            z = Interval { low: z.low.max(either.low), high: z.high.min(either.high) };
         }
-        self.span(2, [z[0] - TINY, z[1] + TINY])
+        self.span(2, Interval { low: z.low - TINY, high: z.high + TINY })
     }
 
     /// The height, seen from the point, above which the piece sweeps the point
@@ -282,43 +285,43 @@ impl<'a> Sweep<'a> {
         pieces.iter().any(|piece| {
             let (from, step) = motion(piece, p);
             self.floor((from, step)).map_or(false, |floor| floor <= 0.0)
-                || self.margin > 0.0 && self.within_margin(from, step, [0.0, 1.0])
+                || self.margin > 0.0 && self.within_margin(from, step, Interval { low: 0.0, high: 1.0 })
         })
     }
 
     /// The distance to the cutter changes no faster than the point moves, which
     /// rules out whole ranges of t at once.
-    fn within_margin(&self, from: Vec3, step: Vec3, t: [f64; 2]) -> bool {
-        let middle = (t[0] + t[1]) / 2.0;
+    fn within_margin(&self, from: Vec3, step: Vec3, t: Interval) -> bool {
+        let middle = (t.low + t.high) / 2.0;
         let p = [0, 1, 2].map(|i| from[i] + step[i] * middle);
         let radial = p[0].hypot(p[1]);
-        let half = (t[1] - t[0]) / 2.0 * step.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let half = (t.high - t.low) / 2.0 * step.iter().map(|c| c * c).sum::<f64>().sqrt();
         if !self.cutter.contains(radial, p[2], self.margin + half.max(MARGIN_TOLERANCE)) {
             return false;
         }
         half <= MARGIN_TOLERANCE
             || self.cutter.contains(radial, p[2], self.margin + MARGIN_TOLERANCE)
-            || self.within_margin(from, step, [t[0], middle])
-            || self.within_margin(from, step, [middle, t[1]])
+            || self.within_margin(from, step, Interval { high: middle, ..t })
+            || self.within_margin(from, step, Interval { low: middle, ..t })
     }
 }
 
 /// The smallest and largest value, widened by `by`.
-fn extent(values: impl Iterator<Item = f64>, by: f64) -> [f64; 2] {
-    let [low, high] = values
-        .fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], v| [low.min(v), high.max(v)]);
-    [low - by, high + by]
+fn extent(values: impl Iterator<Item = f64>, by: f64) -> Interval {
+    let nothing = Interval { low: f64::INFINITY, high: f64::NEG_INFINITY };
+    let all = values.fold(nothing, Interval::include);
+    Interval { low: all.low - by, high: all.high + by }
 }
 
 /// The z for which `value + z * rate >= 0`. Empty is (inf, -inf).
-fn at_least_zero((value, rate): (f64, f64)) -> [f64; 2] {
+fn at_least_zero((value, rate): (f64, f64)) -> Interval {
     if rate > 0.0 {
-        [-value / rate, f64::INFINITY]
+        Interval { low: -value / rate, high: f64::INFINITY }
     } else if rate < 0.0 {
-        [f64::NEG_INFINITY, -value / rate]
+        Interval { low: f64::NEG_INFINITY, high: -value / rate }
     } else if value >= 0.0 {
-        [f64::NEG_INFINITY, f64::INFINITY]
+        Interval { low: f64::NEG_INFINITY, high: f64::INFINITY }
     } else {
-        [f64::INFINITY, f64::NEG_INFINITY]
+        Interval { low: f64::INFINITY, high: f64::NEG_INFINITY }
     }
 }

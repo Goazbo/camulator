@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::geom::{Axes, Error, LineId, MoveId, Result, Vec3};
+use crate::geom::{Axes, Error, Interval, LineId, MoveId, Result, Vec3};
 
 mod arc;
 mod block;
@@ -188,21 +188,20 @@ impl Move {
         at
     }
 
-    /// The lowest and highest of each axis along the way.
-    pub fn extent(&self) -> [[f64; 2]; 4] {
-        let mut extent: [[f64; 2]; 4] = std::array::from_fn(|k| {
-            [self.start[k].min(self.end[k]), self.start[k].max(self.end[k])]
-        });
+    /// The lowest and highest of each axis along the way: X, Y, Z and A as in
+    /// Axes.
+    pub fn extent(&self) -> [Interval; 4] {
+        let mut extent = std::array::from_fn(|k| Interval::new(self.start[k], self.end[k]));
         if let Motion::Arc { plane, center, sweep } = self.motion {
             let [u, v, _] = plane_axes(plane);
             let from = (self.start[v] - center[v]).atan2(self.start[u] - center[u]).to_degrees();
             // Where the arc is farthest along an axis: every quarter of a turn.
-            let (low, high) = (from.min(from + sweep), from.max(from + sweep));
-            let mut quarter = (low / 90.0).ceil();
-            while quarter * 90.0 <= high {
+            let angles = Interval::new(from, from + sweep);
+            let mut quarter = (angles.low / 90.0).ceil();
+            while quarter * 90.0 <= angles.high {
                 let at = self.at((quarter * 90.0 - from) / sweep);
                 for k in [u, v] {
-                    extent[k] = [extent[k][0].min(at[k]), extent[k][1].max(at[k])];
+                    extent[k] = extent[k].include(at[k]);
                 }
                 quarter += 1.0;
             }

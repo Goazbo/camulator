@@ -1,8 +1,41 @@
 //! Vectors, axis values, tool poses, ids, errors and checks of settings.
 
+use serde::Serialize;
+
 pub type Vec3 = [f64; 3];
 /// X Y Z A, absolute, in program coordinates.
 pub type Axes = [f64; 4];
+
+/// The lowest and highest value of something.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(into = "[f64; 2]")]
+pub struct Interval {
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Interval {
+    /// Of the two values, in either order.
+    pub fn new(a: f64, b: f64) -> Interval {
+        Interval { low: a.min(b), high: a.max(b) }
+    }
+
+    /// Widened to include the value.
+    pub fn include(self, value: f64) -> Interval {
+        Interval { low: self.low.min(value), high: self.high.max(value) }
+    }
+
+    /// The smallest that includes both.
+    pub fn join(self, other: Interval) -> Interval {
+        Interval { low: self.low.min(other.low), high: self.high.max(other.high) }
+    }
+}
+
+impl From<Interval> for [f64; 2] {
+    fn from(interval: Interval) -> [f64; 2] {
+        [interval.low, interval.high]
+    }
+}
 
 pub type LineId = u32;
 pub type MoveId = u32;

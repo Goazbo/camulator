@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use super::Job;
 use crate::gcode::{parse, Motion, Program};
-use crate::geom::{positive, sane, zero_or_more, Error, LineId, Result};
+use crate::geom::{positive, sane, zero_or_more, Error, Interval, LineId, Result};
 use crate::optimize::{check_mm, check_retract, setting_problems, OptimizeSettings, MIN_GAP};
 use crate::voxel::dims;
 
@@ -39,7 +39,7 @@ pub struct Checked {
 
 /// The lowest and highest X, Y and Z, in program coordinates. None for an axis
 /// that is not known.
-pub type Range = [Option<[f64; 2]>; 3];
+pub type Range = [Option<Interval>; 3];
 
 /// Of the feed moves and of the stock, to see whether the zero is right.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -193,15 +193,14 @@ impl Job {
             for axis in 0..3 {
                 // As the retract height: the way if the start is known, or only
                 // the end that the line states.
-                let [low, high] = if m.certain[axis] {
+                let way = if m.certain[axis] {
                     extent[axis]
                 } else if m.stated[axis] {
-                    [m.end[axis]; 2]
+                    Interval::new(m.end[axis], m.end[axis])
                 } else {
                     continue;
                 };
-                let [from, to] = moved[axis].unwrap_or([low, high]);
-                moved[axis] = Some([from.min(low), to.max(high)]);
+                moved[axis] = Some(moved[axis].map_or(way, |so_far| so_far.join(way)));
             }
         }
         if moved == [None; 3] {
@@ -210,7 +209,9 @@ impl Job {
         let zero = self.stock.program_zero();
         let bounds = self.stock.bounds();
         let mut stock: Range =
-            std::array::from_fn(|i| Some([bounds.min[i] - zero[i], bounds.max[i] - zero[i]]));
+            std::array::from_fn(|i| {
+            Some(Interval::new(bounds.min[i] - zero[i], bounds.max[i] - zero[i]))
+        });
         if program.rotates() {
             for range in [&mut moved, &mut stock] {
                 range[1] = None;
