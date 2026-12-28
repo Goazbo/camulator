@@ -140,13 +140,6 @@ pub struct FWord {
     pub written: f64,
 }
 
-impl FWord {
-    /// An F written in mm.
-    pub(crate) fn in_mm(value: f64) -> FWord {
-        FWord { mm: value, written: value }
-    }
-}
-
 /// Something odd in a line that does not stop the program from being read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Warning {

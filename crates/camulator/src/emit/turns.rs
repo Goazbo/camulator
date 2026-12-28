@@ -47,14 +47,14 @@ impl Writer<'_> {
         match a.on_a {
             OnA::Returns => self.return_a(line)?,
             OnA::DropsTurns => self.drop_turns(line.id),
-            OnA::Renames => self.behind.program = 0,
+            OnA::Renames => self.output.behind.program = 0,
             OnA::Homes => {
                 // Input and output are now at the same place on the machine.
-                self.behind.program -= self.behind.machine;
-                self.behind.machine = 0;
+                self.output.behind.program -= self.output.behind.machine;
+                self.output.behind.machine = 0;
             }
             // Only an A in G90 is a place, which is turns off.
-            OnA::MovesTo(number) if line.state_after.absolute && self.behind.program != 0 => {
+            OnA::MovesTo(number) if line.state_after.absolute && self.output.behind.program != 0 => {
                 return self.with_a_turned(line, number);
             }
             OnA::MovesTo(_) | OnA::Untouched => {}
@@ -65,7 +65,7 @@ impl Writer<'_> {
     /// The line with the number at `span`, its A word's, less the skipped turns.
     fn with_a_turned<'l>(&self, line: &'l Line, span: Range<usize>) -> Result<Cow<'l, str>> {
         let text = line.text.as_str();
-        let turned = with_turns(text, span, self.behind.program);
+        let turned = with_turns(text, span, self.output.behind.program);
         let length = |written: &str| written.trim_end_matches(['\r', '\n']).len();
         let limit = self.machine.dialect.max_line_length.unwrap_or(usize::MAX);
         if length(&turned) > limit && length(&turned) > length(text) {
@@ -80,8 +80,8 @@ impl Writer<'_> {
     /// and the line finds nothing left to turn. Input and output are 0 turns
     /// apart after it.
     fn return_a(&mut self, line: &Line) -> Result<()> {
-        let skipped = self.behind;
-        self.behind = TurnsBehind::default();
+        let skipped = self.output.behind;
+        self.output.behind = TurnsBehind::default();
         let Some(previous) = (line.id as usize).checked_sub(1) else {
             return Ok(());
         };
@@ -101,7 +101,6 @@ impl Writer<'_> {
         self.begin_wrap()?;
         let to = number(ours - way, COORDINATE_DECIMALS);
         self.push_words(&["G0".to_string(), format!("A{to}")])?;
-        self.modes.motion = Some(0);
         self.end_wrap()?;
         self.restore(before, NextLine::MayRelyOnMotion)
     }
@@ -117,11 +116,11 @@ impl Writer<'_> {
         let Some(seen) = last_known else {
             return;
         };
-        let skipped_degrees = 360.0 * self.behind.program as f64;
+        let skipped_degrees = 360.0 * self.output.behind.program as f64;
         let apart = after_drop_turns(seen) - after_drop_turns(seen - skipped_degrees);
         let left = (apart / 360.0).round() as i64;
         // The controller forgets as many on the machine as in the program.
-        self.behind.machine -= self.behind.program - left;
-        self.behind.program = left;
+        self.output.behind.machine -= self.output.behind.program - left;
+        self.output.behind.program = left;
     }
 }

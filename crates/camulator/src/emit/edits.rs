@@ -2,7 +2,7 @@
 //! that they only cover a part of.
 
 use super::line::MotionLine;
-use super::{Writer, NONE};
+use super::{Writer, NO_AXES};
 use crate::gcode::{plane_axes, Feed, Line, LineContent, Motion, Move};
 use crate::geom::{Axes, AxisSet, Result};
 use crate::optimize::{relink_path, Cursor, Edit, RelinkPath, Replacement};
@@ -107,31 +107,31 @@ impl Writer<'_> {
         // The axes that a replaced line states are stated again, Z on the way up
         // and down, the others on the way over.
         let replaced = &self.program.moves[first.id as usize..=last.id as usize];
-        let stated = replaced.iter().fold(NONE, |so_far, m| so_far.or(m.stated));
+        let stated = replaced.iter().fold(NO_AXES, |so_far, m| so_far.or(m.stated));
         let only_z = AxisSet([false, false, stated[2], false]);
         let but_z = AxisSet([stated[0], stated[1], false, stated[3]]);
         let speed = self.program.new_rapid(first.line);
         self.motion_line(MotionLine::rapid(start, path.up, only_z, speed))?;
         self.motion_line(MotionLine::rapid(path.up, path.over, but_z, speed))?;
-        self.motion_line(MotionLine::rapid(path.over, path.down, NONE, speed))?;
+        self.motion_line(MotionLine::rapid(path.over, path.down, NO_AXES, speed))?;
         self.motion_line(MotionLine {
             motion: Motion::Linear,
             from: path.down,
             to: path.end,
-            stated: NONE,
+            stated: NO_AXES,
             feed: Some(Feed::Speed(plunge_feed)),
         })?;
         self.stated_written = Some(last.id);
         // Only now: the lines above are written with their turns already off.
-        self.behind.program += i64::from(turns);
-        self.behind.machine += i64::from(turns);
+        self.output.behind.program += i64::from(turns);
+        self.output.behind.machine += i64::from(turns);
         Ok(())
     }
 
     /// The axes the move's line states, unless a new line has had them already.
     fn stated_of(&self, m: &Move) -> AxisSet {
         if self.stated_written == Some(m.id) {
-            NONE
+            NO_AXES
         } else {
             m.stated
         }

@@ -1,26 +1,32 @@
 //! Program + edit plan -> gcode text.
 //!
-//! The writer goes through the input lines. A line without an edit is kept, as it
-//! is or nearly. The lines of an edit are replaced by new ones, after which the
-//! writer restores the modes that they had set. All along it follows what the
-//! controller that reads the output remembers (Writer::modes), so that every
-//! line it writes or keeps means what it should.
+//! The writer goes through the input lines and does one of three things: it
+//! keeps a line, as it is or nearly (`keep`), it replaces the lines of edits
+//! with new ones (`replace`, edits.rs), and then it restores the modes that the
+//! replaced lines had set (`restore`). What the output's controller remembers
+//! is followed by reading every line as it is written (Writer::output), so that
+//! every line written or kept means what it should.
 //!
-//! For example, where the plan makes "G1 X30 F500" rapid from X23.5 on:
+//! For example, where the plan makes "G1 X30 F500" rapid from X24 on:
 //!
 //! ```text
-//! input            output
-//! G1 X30 F500      G1 X23.5 F500    the part that is kept (edits.rs)
-//!                  G0 X30           the new line (motion.rs)
-//! G1 X-20          ...              G1 is restored if needed (restore.rs)
+//! input          output          the output's controller after the line
+//! G91            G91             G91, no motion mode yet                kept
+//! G1 X30 F500    G90             G90, and a G91 is owed (wrapped)       replaced
+//!                G1 X24 F500     G1, F500: the part of the move to keep
+//!                G0 X30          G0: the new line
+//!                G91             G91, nothing owed
+//!                G1              G1, as the next line relies on it      restored
+//! X5             X5              G1, G91: it means what it did          kept
 //! ```
 //!
 //! The parts: check.rs refuses a plan that does not fit the program, line.rs
-//! makes the text of single lines, turns.rs rewrites A words of kept lines.
+//! makes the text of single lines, motion.rs writes new moves, turns.rs
+//! rewrites A words of kept lines, state.rs is where the output has got to.
 
 use std::borrow::Cow;
 
-use crate::gcode::{a_line, Line, LineContent, Modes, Move, OnA, Plane, Program};
+use crate::gcode::{a_line, Line, LineContent, Move, OnA, Program};
 use crate::geom::{Axes, AxisSet, Error, LineId, MoveId, Result};
 use crate::machine::Machine;
 use crate::optimize::{Cursor, Plan};
@@ -30,10 +36,12 @@ mod edits;
 mod line;
 mod motion;
 mod restore;
+mod state;
 mod turns;
 
 use check::check_plan;
-use line::{ending, fitted, number, with_code, MotionLine};
+use line::{ending, fitted, number, with_code};
+use state::OutputState;
 use turns::TurnsBehind;
 
 struct Writer<'a> {
@@ -46,23 +54,10 @@ struct Writer<'a> {
     /// The input line that new lines replace.
     source: LineId,
 
-    // What the controller that reads `out` remembers, as far as it matters.
-    /// No motion mode also after a line with only an F, which is a G1 to some.
-    modes: Modes,
-    /// A G90 has been written into a G91 section, for new lines, which are
-    /// absolute. G91 follows them.
-    wrapped: bool,
-
-    // Where `out` differs from the input, because of the edits so far.
-    /// The turns of A that relinks have skipped.
-    behind: TurnsBehind,
+    /// What the lines in `out` add up to.
+    output: OutputState,
     /// M2 or M30 has been kept while A words were rewritten.
     ended: bool,
-    /// Where new lines that lost decimals have left the machine, less where the
-    /// program is.
-    drift: Axes,
-    /// The last new move, with the turns taken off.
-    last: MotionLine,
     /// The last move whose stated axes have been written.
     stated_written: Option<MoveId>,
 }
@@ -75,7 +70,7 @@ enum NextLine {
     MayRelyOnMotion,
 }
 
-const NONE: AxisSet = AxisSet::NONE;
+const NO_AXES: AxisSet = AxisSet::NONE;
 
 /// The program with the plan's edits, as text. An empty plan returns the input
 /// byte for byte. Otherwise the program must be in mm. Coordinates are written
@@ -132,19 +127,8 @@ impl<'a> Writer<'a> {
             out: String::new(),
             newline: if newline.is_empty() { "\n" } else { newline },
             source: 0,
-            modes: Modes {
-                motion: None,
-                plane: Plane::XY,
-                absolute: true,
-                inverse_time: false,
-                feed: None,
-                rapid_feed: None,
-            },
-            wrapped: false,
-            behind: TurnsBehind::default(),
+            output: OutputState::new(),
             ended: false,
-            drift: [0.0; 4],
-            last: MotionLine::rapid([0.0; 4], [0.0; 4], NONE, None),
             stated_written: None,
         }
     }
@@ -168,7 +152,7 @@ impl<'a> Writer<'a> {
     /// Writes an input line that no edit covers. It is changed only where the
     /// edits before it would change what it means.
     fn keep(&mut self, line: &Line) -> Result<()> {
-        let skipped = self.behind != TurnsBehind::default() && !self.ended;
+        let skipped = self.output.behind != TurnsBehind::default() && !self.ended;
         let turned = if skipped {
             self.turned(line)?
         } else {
@@ -181,8 +165,7 @@ impl<'a> Writer<'a> {
             },
             None => turned,
         };
-        self.modes.read(&written, self.machine.dialect.firmware.own_rapid_feed());
-        self.out.push_str(&written);
+        self.put(&written);
         self.follow_ending(line);
         Ok(())
     }
@@ -195,7 +178,7 @@ impl<'a> Writer<'a> {
         };
         let m: &Move = &self.program.moves[id as usize];
         let mode = line.state_after.motion;
-        let relies = !m.states_motion && self.modes.motion != mode;
+        let relies = !m.states_motion && self.output.modes.motion != mode;
         // The return_a line is a move that relies on no motion code.
         let is_return = || matches!(a_line(text, &self.machine.dialect).on_a, OnA::Returns);
         mode.filter(|_| relies && !is_return())
@@ -226,25 +209,31 @@ impl<'a> Writer<'a> {
     /// New lines state places, so they are written in G90. In a G91 section a
     /// G90 goes before them, and end_wrap goes back.
     fn begin_wrap(&mut self) -> Result<()> {
-        if !self.modes.absolute && !self.wrapped {
+        if !self.output.modes.absolute {
             self.push_words(&["G90".to_string()])?;
-            self.wrapped = true;
+            self.output.wrapped = true;
         }
         Ok(())
     }
 
     fn end_wrap(&mut self) -> Result<()> {
-        if self.wrapped {
+        if self.output.wrapped {
             self.push_words(&["G91".to_string()])?;
-            self.wrapped = false;
+            self.output.wrapped = false;
         }
         Ok(())
+    }
+
+    /// Writes the text of a line, which the output's controller then takes in.
+    fn put(&mut self, text: &str) {
+        self.output.modes.read(text, self.machine.dialect.firmware.own_rapid_feed());
+        self.out.push_str(text);
     }
 
     fn push_words(&mut self, words: &[String]) -> Result<()> {
         match fitted(words, self.machine) {
             Some(line) => {
-                self.out.push_str(&line);
+                self.put(&line);
                 self.out.push_str(self.newline);
                 Ok(())
             }

@@ -2,78 +2,52 @@
 
 use super::line::{fitted, inverse_time, number, MotionLine, COORDINATE_DECIMALS};
 use super::Writer;
-use crate::gcode::{FWord, Feed, Motion, AXIS_LETTERS};
+use crate::gcode::{Feed, Motion, AXIS_LETTERS};
 use crate::geom::{Error, Result};
 
 /// Of each line that states drifted axes in G93: too short to matter, yet not
 /// so fast that F would be unusable.
 const CORRECTION_MINUTES: f64 = 1e-6;
 
-/// A position off by no more than this on each axis is the same to the parser,
-/// whose limit is 1e-6 over two axes. 6 decimals always keep within it.
-const SAME_PLACE: f64 = 6e-7;
-
 impl Writer<'_> {
     /// Writes a move, unless it has no word to say. False if not written.
     pub(super) fn motion_line(&mut self, mut line: MotionLine) -> Result<bool> {
         // A as the output has it.
-        let skipped_degrees = 360.0 * self.behind.program as f64;
+        let skipped_degrees = 360.0 * self.output.behind.program as f64;
         line.from[3] -= skipped_degrees;
         line.to[3] -= skipped_degrees;
 
         let own_f = self.own_f(line.feed)?;
         let (code, words) =
-            line.words(self.machine, self.shift(), self.modes.plane, own_f.as_deref());
-        self.follow_drift(&line, &words);
+            line.words(self.machine, self.shift(), self.output.modes.plane, own_f.as_deref());
+        self.output.follow(line, &words, self.shift());
         if words.is_empty() {
             return Ok(false);
         }
 
-        // The controller's modes are now those of this line.
-        if let Motion::Arc { plane, .. } = line.motion {
-            if code > 1 {
-                self.modes.plane = plane;
-            }
-        }
         let f_word = self.feed_word(line.feed, own_f, code)?;
         self.begin_wrap()?;
-        self.modes.motion = Some(code);
-        self.push_with_feed(words, f_word)?;
+        self.push_with_feed(code, words, f_word)?;
         Ok(true)
-    }
-
-    /// An axis with a word is as far off as the word is rounded. One without
-    /// stays where it was, although the program may go a hair further.
-    fn follow_drift(&mut self, line: &MotionLine, words: &[String]) {
-        let shift = self.shift();
-        for (k, &letter) in AXIS_LETTERS.iter().enumerate() {
-            let written = words.iter().find_map(|w| w.strip_prefix(char::from(letter)));
-            // Our own numbers always read back.
-            self.drift[k] = match written.and_then(|text| text.parse::<f64>().ok()) {
-                Some(value) => value - (line.to[k] - shift[k]),
-                None => self.drift[k] + line.from[k] - line.to[k],
-            };
-        }
-        self.last = *line;
     }
 
     /// Lines kept after new ones start where the program is: a circle would not
     /// close, or an arc would have another center. So what new lines lost by
     /// getting fewer decimals is made up with lines of their own.
     pub(super) fn arrive(&mut self) -> Result<()> {
-        let off: Vec<usize> = (0..4).filter(|&k| self.drift[k].abs() > SAME_PLACE).collect();
+        let off = self.output.drifted();
         if off.is_empty() {
             return Ok(());
         }
 
         // No arc: for so short a way a straight line serves.
-        let code = u8::from(self.last.motion != Motion::Rapid);
+        let last = self.output.last;
+        let code = u8::from(last.motion != Motion::Rapid);
         let shift = self.shift();
-        let to = self.last.to;
         let words: Vec<String> = off
             .iter()
             .map(|&k| {
-                let value = number(to[k] - shift[k], COORDINATE_DECIMALS);
+                let value = number(last.to[k] - shift[k], COORDINATE_DECIMALS);
                 format!("{}{value}", char::from(AXIS_LETTERS[k]))
             })
             .collect();
@@ -84,7 +58,7 @@ impl Writer<'_> {
         };
 
         // In G93 the time of so short a way is all but nothing.
-        let feed = self.last.feed.map(|feed| match feed {
+        let feed = last.feed.map(|feed| match feed {
             Feed::Minutes(_) => Feed::Minutes(CORRECTION_MINUTES),
             other => other,
         });
@@ -101,10 +75,9 @@ impl Writer<'_> {
         for line in lines {
             self.begin_wrap()?;
             let f_word = self.feed_word(feed, own_f.clone(), code)?;
-            self.modes.motion = Some(code);
-            self.push_with_feed(line, f_word)?;
+            self.push_with_feed(code, line, f_word)?;
         }
-        self.drift = [0.0; 4];
+        self.output.arrived();
         Ok(())
     }
 
@@ -117,15 +90,6 @@ impl Writer<'_> {
         match inverse_time(minutes) {
             Some(word) => Ok(Some(word)),
             None => Err(Error::at(self.source, "an inverse time feed cannot be written")),
-        }
-    }
-
-    /// What the controller has for the speed of G0, or of the other moves.
-    fn current_feed(&mut self, code: u8) -> &mut Option<FWord> {
-        if code == 0 && self.machine.dialect.firmware.own_rapid_feed() {
-            &mut self.modes.rapid_feed
-        } else {
-            &mut self.modes.feed
         }
     }
 
@@ -145,38 +109,41 @@ impl Writer<'_> {
             return Ok(own_f);
         };
         let text = self.number(speed);
-        let current = *self.current_feed(code);
+        // What the controller has for the speed of G0, or of the other moves.
+        let modes = &self.output.modes;
+        let own_speed = code == 0 && self.machine.dialect.firmware.own_rapid_feed();
+        let current = if own_speed { modes.rapid_feed } else { modes.feed };
         if current.is_some_and(|old| self.number(old.mm) == text) {
             return Ok(None);
         }
         match text.parse::<f64>() {
-            Ok(value) if value > 0.0 => {
-                *self.current_feed(code) = Some(FWord::in_mm(value));
-                Ok(Some(format!("F{text}")))
-            }
+            Ok(value) if value > 0.0 => Ok(Some(format!("F{text}"))),
             _ => Err(Error::at(self.source, "a feed rate rounds to zero")),
         }
     }
 
     /// Writes G93 or G94 if the controller is not in that mode.
     pub(super) fn set_feed_mode(&mut self, inverse_time: bool) -> Result<()> {
-        if self.modes.inverse_time != inverse_time {
+        if self.output.modes.inverse_time != inverse_time {
             self.push_words(&[if inverse_time { "G93" } else { "G94" }.to_string()])?;
-            self.modes.inverse_time = inverse_time;
-            self.modes.feed = None;
         }
         Ok(())
     }
 
     /// A move line. In G94, F goes on a line of its own before it if need be,
     /// that of a G0 with its G code: a bare F would be that of G1.
-    fn push_with_feed(&mut self, mut words: Vec<String>, feed: Option<String>) -> Result<()> {
+    fn push_with_feed(
+        &mut self,
+        code: u8,
+        mut words: Vec<String>,
+        feed: Option<String>,
+    ) -> Result<()> {
         if let Some(feed) = feed {
             words.push(feed);
             // An F that counts for its line only must stay on it.
-            if !self.modes.inverse_time && fitted(&words, self.machine).is_none() {
+            if !self.output.modes.inverse_time && fitted(&words, self.machine).is_none() {
                 let mut alone = words.split_off(words.len() - 1);
-                if self.modes.motion == Some(0) && self.machine.dialect.firmware.own_rapid_feed() {
+                if code == 0 && self.machine.dialect.firmware.own_rapid_feed() {
                     alone.insert(0, "G0".to_string());
                 }
                 self.push_words(&alone)?;
