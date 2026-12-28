@@ -12,6 +12,13 @@ pub(super) type LineResult<T> = std::result::Result<T, String>;
 
 // ---------------------------------------------------------------- tokens
 
+/// An upper case letter and its number, such as X12.5.
+#[derive(Clone, Copy, PartialEq)]
+struct Word {
+    letter: u8,
+    value: f64,
+}
+
 /// Reads the words of a line one after another, past spaces and comments.
 struct Scanner<'a> {
     text: &'a str,
@@ -43,8 +50,8 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The next upper case letter and its number. A '%' counts as a word too.
-    fn next_word(&mut self) -> LineResult<Option<(u8, f64)>> {
+    /// The next word. A '%' counts as a word too.
+    fn next_word(&mut self) -> LineResult<Option<Word>> {
         loop {
             self.skip_while(|b| b.is_ascii_whitespace());
             match self.peek() {
@@ -53,7 +60,7 @@ impl<'a> Scanner<'a> {
                 Some(b'(') => self.skip_comment(),
                 Some(b'%') => {
                     self.at += 1;
-                    return Ok(Some((b'%', 0.0)));
+                    return Ok(Some(Word { letter: b'%', value: 0.0 }));
                 }
                 Some(b'#' | b'[' | b']') => {
                     return Err("variables and expressions are not supported".into())
@@ -61,7 +68,7 @@ impl<'a> Scanner<'a> {
                 Some(b) if b.is_ascii_alphabetic() => {
                     self.at += 1;
                     let letter = b.to_ascii_uppercase();
-                    return Ok(Some((letter, self.number(letter)?)));
+                    return Ok(Some(Word { letter, value: self.number(letter)? }));
                 }
                 Some(_) => {
                     // `at` only ever stops on a character boundary.
@@ -104,7 +111,7 @@ impl<'a> Scanner<'a> {
 /// The bytes of the line that are the number of its A word.
 pub(super) fn a_number(text: &str) -> Option<Range<usize>> {
     let mut scanner = Scanner::new(text);
-    while let Ok(Some((letter, _))) = scanner.next_word() {
+    while let Ok(Some(Word { letter, .. })) = scanner.next_word() {
         if letter == b'A' {
             return Some(scanner.number_start..scanner.at);
         }
@@ -121,18 +128,18 @@ pub(super) fn a_number(text: &str) -> Option<Range<usize>> {
 /// while here the move is the last thing that a line does.
 pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
     let words = words_read_by_smoothieware(text)?;
-    if words.len() > 1 && words[0].0 == b'N' {
+    if words.len() > 1 && words[0].letter == b'N' {
         return Err("this machine ignores lines with a line number: remove the numbers".into());
     }
     check_word_order(&words)
 }
 
 /// The words of the line. Fails if the machine would not see one of them.
-fn words_read_by_smoothieware(text: &str) -> LineResult<Vec<(u8, f64)>> {
+fn words_read_by_smoothieware(text: &str) -> LineResult<Vec<Word>> {
     let mut words = Vec::new();
     let mut scanner = Scanner::new(text);
-    while let Some((letter, value)) = scanner.next_word()? {
-        if letter == b'%' {
+    while let Some(word) = scanner.next_word()? {
+        if word.letter == b'%' {
             continue;
         }
         // Back from the number over the spaces, to just after the letter.
@@ -144,21 +151,22 @@ fn words_read_by_smoothieware(text: &str) -> LineResult<Vec<(u8, f64)>> {
         if text[..letter_end].contains('(') {
             return Err("this machine ignores what follows a comment on the same line".into());
         }
-        words.push((letter, value));
+        words.push(word);
     }
     Ok(words)
 }
 
 /// Fails if a word would be dropped, or a command run after what it should come
 /// before.
-fn check_word_order(words: &[(u8, f64)]) -> LineResult<()> {
-    let has_m = words.iter().any(|w| w.0 == b'M');
+fn check_word_order(words: &[Word]) -> LineResult<()> {
+    let has_m = words.iter().any(|w| w.letter == b'M');
     // The G, M, T or S that the next words belong to. None is the motion in
     // effect.
     let mut command = None;
     // Whether axes or F came before.
     let mut used_axes_or_f = false;
-    for (i, &(letter, value)) in words.iter().enumerate() {
+    for (i, &word) in words.iter().enumerate() {
+        let Word { letter, value } = word;
         match letter {
             // G90 and G91 are taken to the front of the line, wherever they are.
             b'G' if i > 0 && (value == 90.0 || value == 91.0) => {}
@@ -170,14 +178,14 @@ fn check_word_order(words: &[(u8, f64)]) -> LineResult<()> {
                     char::from(letter)
                 ));
             }
-            b'G' | b'M' | b'T' => command = Some((letter, value)),
+            b'G' | b'M' | b'T' => command = Some(word),
             // S is a word of an M, but on its own at the start.
-            b'S' if i == 0 || has_m => command = Some((letter, value)),
+            b'S' if i == 0 || has_m => command = Some(word),
             b'X' | b'Y' | b'Z' | b'A' | b'F' | b'I' | b'J' | b'K' | b'R' => {
                 let of_an_arc = matches!(letter, b'I' | b'J' | b'K' | b'R');
                 let understood = match command {
                     // Motion, homing, G53 and the G92 family.
-                    Some((b'G', code)) => {
+                    Some(Word { letter: b'G', value: code }) => {
                         (0.0..=3.0).contains(&code)
                             || [28.0, 30.0, 53.0].contains(&code)
                             || code.floor() == 92.0
@@ -206,7 +214,7 @@ fn check_word_order(words: &[(u8, f64)]) -> LineResult<()> {
 /// The words of a line other than its line number, in a fixed order, so that
 /// two ways of writing the same command compare equal.
 #[derive(PartialEq)]
-pub(super) struct Words(Vec<(u8, f64)>);
+pub(super) struct Words(Vec<Word>);
 
 impl Words {
     /// The flag is true when a comment was left unclosed.
@@ -214,20 +222,20 @@ impl Words {
         let mut words = Vec::new();
         let mut scanner = Scanner::new(text);
         while let Some(word) = scanner.next_word()? {
-            if word.0 != b'N' {
+            if word.letter != b'N' {
                 words.push(word);
             }
         }
-        words.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        words.sort_by(|a, b| a.letter.cmp(&b.letter).then(a.value.total_cmp(&b.value)));
         Ok((Words(words), scanner.unclosed_comment))
     }
 
     pub(super) fn has(&self, letter: u8) -> bool {
-        self.0.iter().any(|word| word.0 == letter)
+        self.0.iter().any(|word| word.letter == letter)
     }
 
     pub(super) fn has_word(&self, letter: u8, value: f64) -> bool {
-        self.0.contains(&(letter, value))
+        self.0.contains(&Word { letter, value })
     }
 }
 
@@ -278,11 +286,11 @@ impl Block {
     pub(super) fn read(text: &str) -> LineResult<Block> {
         let mut block = Block::default();
         let mut scanner = Scanner::new(text);
-        while let Some((letter, value)) = scanner.next_word()? {
-            if letter == b'%' {
+        while let Some(word) = scanner.next_word()? {
+            if word.letter == b'%' {
                 block.other = true;
             } else {
-                block.add(letter, value)?;
+                block.add(word)?;
             }
         }
         block.unclosed_comment = scanner.unclosed_comment;
@@ -308,7 +316,8 @@ impl Block {
         }
     }
 
-    fn add(&mut self, letter: u8, value: f64) -> LineResult<()> {
+    fn add(&mut self, word: Word) -> LineResult<()> {
+        let Word { letter, value } = word;
         if letter != b'G' && letter != b'M' {
             let bit = 1 << (letter - b'A');
             if self.letters & bit != 0 {
