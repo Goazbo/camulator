@@ -404,6 +404,27 @@ def bar_height(b):
     b.call("Emulation.clearDeviceMetricsOverride")
 
 
+def one_tab_stop(b):
+    """The bars of the histogram are one stop of the Tab key, and the arrows move
+    among them."""
+    stops = lambda: b.js("[...document.querySelectorAll('#histogram button')].map((e) => e.tabIndex)")
+    at = lambda: b.js("[...document.querySelectorAll('#histogram button')].indexOf(document.activeElement)")
+    count = len(stops())
+    assert count == 50 and stops() == [0] + [-1] * 49, stops()
+    b.js("document.querySelector('#histogram button').focus()")
+    for key, code, bar in (("ArrowRight", 39, 1), ("ArrowRight", 39, 2), ("ArrowLeft", 37, 1), ("End", 35, 49),
+                           ("ArrowRight", 39, 0), ("ArrowLeft", 37, 49), ("Home", 36, 0), ("End", 35, 49)):
+        b.key(key, code)
+        assert at() == bar and stops() == [0 if i == bar else -1 for i in range(count)], (key, at(), stops())
+    # The bar moved to is the chosen one.
+    title = b.js("document.activeElement.title")
+    b.wait(f"document.querySelector('#histLines p')?.textContent.startsWith({json.dumps(title)})")
+    b.tab()
+    assert at() == -1, "Tab stayed in the histogram"
+    b.tab(back=True)
+    assert at() == 49
+
+
 def keyboard_tabs(b):
     """Starts on the simulation tab."""
     assert selected_tab(b) == "simulation"
@@ -686,6 +707,9 @@ def two_tools(b, work):
 
     b.click("#toolRow button:last-child")
     assert pressed(b) == ["T2"] and text(b, "#toolName") == "Ball 3"
+    one_tab_stop(b)
+    b.click("#toolRow button:first-child")
+    b.click("#toolRow button:last-child")
     assert bar_titles(b) != first
     highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools.map((t) => t.bins.at(-1).to))")
     assert highest[0] > 5 * highest[1], highest
@@ -1272,6 +1296,7 @@ def simulation(b, work):
     meshes = [u for _, u in b.requests if "/mesh" in u]
     assert "step=1" in meshes[-1] and "at=200" in meshes[-1] and len(meshes) <= 29, meshes
     show_tab(b, "load")
+    one_tab_stop(b)
     b.click("#histogram button:last-child")
     b.wait("document.querySelector('#histLines button') && document.querySelector('.row.marked')")
     b.click("#histLines button")

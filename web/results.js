@@ -252,15 +252,22 @@ export function createResults(app) {
     }
   }
   for (const tab of TABS) $(`#tab-${tab}`).onclick = () => openTab(tab);
-  $("#tabs").onkeydown = (event) => {
-    const at = TABS.indexOf(event.target.id.slice(4));
-    const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[event.key];
-    if (to === undefined) return;
-    event.preventDefault();
-    const name = TABS.at(to % TABS.length);
-    openTab(name);
-    $(`#tab-${name}`).focus();
-  };
+  /// In a row of buttons with one stop of the Tab key, the arrows, Home and End
+  /// move; `choose` takes the one moved to.
+  function arrows(row, choose) {
+    row.onkeydown = (event) => {
+      const buttons = [...row.children];
+      const at = buttons.indexOf(event.target);
+      const to = { ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: -1 }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      const button = buttons.at(to % buttons.length);
+      choose(button);
+      button.focus();
+    };
+  }
+  arrows($("#tabs"), (button) => openTab(button.id.slice(4)));
+  arrows($("#histogram"), (bar) => bar.click());
 
   /// Marks a tab that holds something to see: "bad", "warn" or "".
   function flag(name, level) {
@@ -324,9 +331,9 @@ export function createResults(app) {
     $("#histLines").replaceChildren();
     const most = Math.max(...bins.map((b) => b.minutes));
     $("#highest").textContent = `${fixed(highest[tool] ?? 0, 0)} mm³/min`;
-    const bars = bins.map((bin) => {
+    const bars = bins.map((bin, i) => {
       const text = `Load ${fixed(bin.from, 0)} to ${fixed(bin.to, 0)} mm³/min: ${fixed(bin.minutes, 3)} min`;
-      const bar = el("button", { title: text, ariaLabel: text, ariaPressed: "false" }, el("i"));
+      const bar = el("button", { title: text, ariaLabel: text, ariaPressed: "false", tabIndex: i ? -1 : 0 }, el("i"));
       // A bin with a little time must still be seen.
       bar.firstChild.style.height = bin.minutes ? `${Math.max(3, (100 * bin.minutes) / most)}%` : "0";
       bar.onclick = () => chooseBin(bar, bin, text);
@@ -338,11 +345,15 @@ export function createResults(app) {
 
   async function chooseBin(bar, bin, text) {
     const number = simulation;
-    for (const other of $("#histogram").children) other.ariaPressed = String(other === bar);
+    for (const other of $("#histogram").children) {
+      other.ariaPressed = String(other === bar);
+      other.tabIndex = other === bar ? 0 : -1;
+    }
     try {
       const tool = chosen;
       const answer = await getJson(`/api/result/lines?tool=${tool}&from=${bin.from}&to=${bin.to}`);
-      if (number !== simulation || tool !== chosen) return;
+      // The arrows may have moved on.
+      if (number !== simulation || tool !== chosen || bar.ariaPressed !== "true") return;
       const count = answer.lines.length;
       $("#histLines").replaceChildren(
         el("p", {}, `${text}. ${count} lines${count > LISTED ? `, the ${LISTED} highest listed` : ""}.`),
