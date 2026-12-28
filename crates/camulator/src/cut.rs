@@ -112,9 +112,9 @@ pub fn cut(grid: &VoxelGrid, segment: &Segment, cutter: &CutterShape) {
             match lean {
                 Lean::Upright => grid.cut_run(x, y, run, segment.id),
                 Lean::Steady => {
-                    let first =
+                    let lowest =
                         grid.find(x, y, run.clone(), open, Direction::Up, &mut swept);
-                    if let Some(first) = first {
+                    if let Some(first) = lowest {
                         let above = first + 1..run.end;
                         let last = grid.find(x, y, above, open, Direction::Down, &mut swept);
                         grid.cut_run(x, y, first..last.unwrap_or(first) + 1, segment.id);

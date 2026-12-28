@@ -75,9 +75,9 @@ impl Job {
     pub fn check(&self) -> Checked {
         let mut found = Problems::default();
         self.check_setup(&mut found);
-        let program = self.check_program(&mut found);
-        self.check_optimize(program.as_ref(), &mut found);
-        Checked { problems: found.0, program }
+        let parsed = self.check_program(&mut found);
+        self.check_optimize(parsed.as_ref(), &mut found);
+        Checked { problems: found.0, program: parsed }
     }
 
     /// The settings that a simulation needs and that stand on their own.
@@ -109,7 +109,7 @@ impl Job {
     /// program if it parses.
     fn check_program(&self, found: &mut Problems) -> Option<Program> {
         use Stops::Simulate;
-        let program = match parse(&self.gcode, self.start, &self.machine.dialect) {
+        let parsed = match parse(&self.gcode, self.start, &self.machine.dialect) {
             Ok(program) => Some(program),
             Err(e) => {
                 // A command line that cannot be read is the machine's problem,
@@ -121,18 +121,18 @@ impl Job {
             }
         };
         found.add(Simulate, "granularity", positive("segment length", self.granularity));
-        if let Some(program) = &program {
+        if let Some(program) = &parsed {
             self.check_cutters(program, found);
         }
         // Only if the voxel size passed the check above, which says it better.
         if self.stock.validate().is_ok() && !found.has("voxel") {
             found.add(Simulate, "voxel", dims(&self.stock, self.voxel).map(drop));
         }
-        program
+        parsed
     }
 
     /// What only optimizing needs.
-    fn check_optimize(&self, program: Option<&Program>, found: &mut Problems) {
+    fn check_optimize(&self, parsed: Option<&Program>, found: &mut Problems) {
         use Stops::Optimize;
         let OptimizeSettings { plunge_gap, lead_in, retract_z, .. } = self.optimize;
         let gaps = [("plunge gap", "plunge_gap", plunge_gap), ("lead-in", "lead_in", lead_in)];
@@ -145,7 +145,7 @@ impl Job {
                 found.add(Optimize, format!("optimize.{field}"), Err(error));
             }
         }
-        if let Some(program) = program {
+        if let Some(program) = parsed {
             found.add(Optimize, "gcode", check_mm(program));
         }
         for (setting, error) in setting_problems(&self.optimize) {
@@ -156,7 +156,7 @@ impl Job {
         }
         // The retract height is judged against the stock as this machine turns
         // it, so both must be in order.
-        if let Some(program) = program {
+        if let Some(program) = parsed {
             let setting = "optimize.retract_z";
             let judged = self.stock.validate().is_ok() && self.machine.validate().is_ok();
             if judged && !found.has(setting) {

@@ -338,8 +338,8 @@ fn largest_cluster(a: &VoxelGrid, b: &VoxelGrid, layers: Range<usize>) -> u64 {
         }
 
         // The slice whose blocks are now complete.
-        let center = x.checked_sub(REACH).filter(|center| layers.contains(center));
-        let Some(center) = center else { continue };
+        let complete = x.checked_sub(REACH).filter(|layer| layers.contains(layer));
+        let Some(center) = complete else { continue };
         for (i, _) in slices[center % WIDTH].iter().enumerate().filter(|(_, &d)| d != 0) {
             let (y, z) = (i / nz, i % nz);
             let count = (y.saturating_sub(REACH)..ny.min(y + REACH + 1))

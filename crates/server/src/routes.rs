@@ -488,11 +488,12 @@ fn optimization(server: &Server) -> Result<Arc<Optimized>, Failure> {
 
 /// The verification report and the fate of each line.
 fn optimized(server: &Server) -> Answer {
-    let (before, after) = {
+    // Both under one lock, so that they belong together.
+    let both = {
         let state = server.state();
         (state.simulation.clone(), state.optimized.clone())
     };
-    let (Some(before), Some(after)) = (before, after) else { return Err(no_optimized()) };
+    let (Some(before), Some(after)) = both else { return Err(no_optimized()) };
     ok(results::optimized(&before, &after))
 }
 

@@ -99,8 +99,8 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
 
 /// Serves every connection on a thread of its own, for as long as the program runs.
 fn accept(listener: &TcpListener, server: &Arc<Server>) {
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else {
+    for incoming in listener.incoming() {
+        let Ok(stream) = incoming else {
             // Out of file handles, for one. Do not spin on it.
             std::thread::sleep(Duration::from_millis(100));
             continue;

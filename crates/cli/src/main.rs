@@ -289,8 +289,8 @@ fn finish(
     writeln!(out, "after {:.2} min", report.minutes_after)?;
     report_changes(optimized, loads_before, out)?;
     writeln!(out, "retract height {:.2} mm", optimized.retract_z)?;
-    let highest = optimized.heights.highest.filter(|&h| optimized.retract_z > h + 1e-6);
-    if let Some(highest) = highest {
+    let below = optimized.heights.highest.filter(|&h| optimized.retract_z > h + 1e-6);
+    if let Some(highest) = below {
         writeln!(out, "the original never goes this high (highest Z {highest:.2} mm)")?;
     }
     writeln!(out, "Chuck, clamps and soft jaws are not checked.")?;
@@ -317,12 +317,12 @@ fn report_changes(
         writeln!(out, "air passes replaced by a retract: {relinks}")?;
     }
 
-    let Some(loads_before) = loads_before else { return Ok(()) };
+    let Some(of_original) = loads_before else { return Ok(()) };
     let slowed = count(|r| matches!(r, Replacement::Slow { .. }));
     writeln!(out, "cuts slowed down: {slowed}")?;
     let simulated = &optimized.simulation;
     let loads_after = highest_loads(&simulated.analysis, &simulated.segments);
-    for (tool, before) in loads_before {
+    for (tool, before) in of_original {
         let after = loads_after.get(&tool).copied().unwrap_or(0.0);
         writeln!(out, "highest load of T{tool} before {before:.1} mm3/min")?;
         writeln!(out, "highest load of T{tool} after {after:.1} mm3/min")?;

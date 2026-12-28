@@ -142,8 +142,8 @@ impl Block<'_> {
             let feeds = self.original.segments.iter().filter(|s| !s.rapid);
             feeds.filter_map(|s| self.tools.get(&s.tool))
         };
-        let largest = used().max_by(|a, b| a.max_radius().total_cmp(&b.max_radius()));
-        let Some(largest) = largest else {
+        let widest = used().max_by(|a, b| a.max_radius().total_cmp(&b.max_radius()));
+        let Some(largest) = widest else {
             return Ok(());
         };
         let smallest = used().map(|c| 2.0 * c.max_radius()).fold(f64::INFINITY, f64::min);

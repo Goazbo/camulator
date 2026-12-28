@@ -92,15 +92,15 @@ impl Job {
             let loaded = slab.start.saturating_sub(halo)..layers.min(slab.end + halo);
             let counted = slab.start - loaded.start..slab.end - loaded.start;
             let beside = match original {
-                Some(original) => Some((original, simulate(loaded.clone(), original, stage())?)),
+                Some(whole) => Some((whole, simulate(loaded.clone(), whole, stage())?)),
                 None => None,
             };
             let grid = simulate(loaded.clone(), &segments, stage())?;
             tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
-            if let Some((original, grid_before)) = beside {
-                let original = Simulated { grid: &grid_before, segments: original };
+            if let Some((segments_before, grid_before)) = beside {
+                let before = Simulated { grid: &grid_before, segments: segments_before };
                 let output = Simulated { grid: &grid, segments: &segments };
-                comparison.add(original, output, counted, tools, progress)?;
+                comparison.add(before, output, counted, tools, progress)?;
             }
 
             // Keep what is needed to look at it. The first slab starts where the
