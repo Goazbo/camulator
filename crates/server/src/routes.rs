@@ -30,6 +30,8 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/api.js", SCRIPT, include_bytes!("../../../web/api.js")),
     ("/app.js", SCRIPT, include_bytes!("../../../web/app.js")),
     ("/results.js", SCRIPT, include_bytes!("../../../web/results.js")),
+    ("/layers.js", SCRIPT, include_bytes!("../../../web/layers.js")),
+    ("/report.js", SCRIPT, include_bytes!("../../../web/report.js")),
     ("/machines.js", SCRIPT, include_bytes!("../../../web/machines.js")),
     ("/setup.js", SCRIPT, include_bytes!("../../../web/setup.js")),
     ("/slow.js", SCRIPT, include_bytes!("../../../web/slow.js")),

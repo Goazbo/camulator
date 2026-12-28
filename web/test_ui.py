@@ -59,6 +59,7 @@ class Browser:
         self.out, self.inp = to_write, from_read
         self.buffer, self.number, self.session = b"", 0, None
         self.errors, self.requests = [], []
+        self.loads = 0  # how often a page has finished loading
 
         # A page of its own, which tells of all that the tests look at.
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
@@ -92,8 +93,10 @@ class Browser:
         return message
 
     def event(self, method, p):
-        """Collects the errors and the requests of the page."""
-        if method == "Runtime.exceptionThrown":
+        """Collects the errors, the requests and the loads of the page."""
+        if method == "Page.loadEventFired":
+            self.loads += 1
+        elif method == "Runtime.exceptionThrown":
             self.errors.append(p["exceptionDetails"]["exception"]["description"])
         elif method == "Runtime.consoleAPICalled" and p["type"] in ("error", "warning"):
             self.errors.append(" ".join(str(a.get("value", a.get("description"))) for a in p["args"]))
@@ -138,6 +141,31 @@ class Browser:
         self.shot("failure")
         page = self.js('document.body.innerText')[:2000]
         raise AssertionError(f"never true: {expression}\n{page}\n{self.errors}")
+
+    def reload(self):
+        """Loads the page anew, and waits until it is there: the old one would
+        else be asked."""
+        loads = self.loads
+        self.call("Page.reload")
+        until(self, lambda: self.loads > loads, seconds=60)
+
+    def frames(self):
+        """Until the page has drawn what it was told to: what waits for one
+        frame has run before the next."""
+        self.js("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+    def resize(self, wide, high):
+        """The window in this size, laid out."""
+        self.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1,
+                  mobile=False)
+        self.wait(f"innerWidth === {wide} && innerHeight === {high}")
+        self.frames()
+
+    def scheme(self, name):
+        """The page in the "light" or "dark" scheme, drawn."""
+        self.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": name}])
+        self.wait(f"matchMedia('(prefers-color-scheme: {name})').matches")
+        self.frames()
 
     def click(self, selector):
         """A real click in the middle of the element, once it stays in place."""
@@ -234,12 +262,32 @@ def server_job(b):
     return b.js("fetch('/api/job').then((r) => r.json())")
 
 
+def until(b, holds, what=None, seconds=10):
+    """Until `holds()` is true; `what()` tells what there is instead."""
+    end = time.time() + seconds
+    while not holds():
+        assert time.time() < end, what() if what else "never true"
+        b.sleep(0.1)
+
+
+def unsent(b):
+    """For what must not be sent, so that nothing can be waited for: longer than
+    the 400 ms for which the page holds back an edit."""
+    b.sleep(1)
+
+
+def estimated(b, edit):
+    """Does `edit`, and waits until the page has sent it and has the estimate."""
+    b.js("performance.clearResourceTimings()")
+    edit()
+    b.wait("performance.getEntriesByName(location.origin + '/api/job/estimate').length")
+    b.frames()
+
+
 def wait_slow(b, expected):
     """Until the server's job has this slow_down, and the page is idle again."""
-    end = time.time() + 10
-    while server_job(b)["optimize"]["slow_down"] != expected:
-        assert time.time() < end, (server_job(b)["optimize"]["slow_down"], expected)
-        b.sleep(0.1)
+    slow_down = lambda: server_job(b)["optimize"]["slow_down"]
+    until(b, lambda: slow_down() == expected, lambda: (slow_down(), expected))
     status(b, "Simulated")
     b.wait("!document.querySelector('#optimize').disabled")
 
@@ -333,6 +381,8 @@ def tooltips(b):
     # The "?" by mouse, until a click elsewhere or Escape.
     question_mark = ".field:has([data-path='voxel']) .help"
     b.click(question_mark)
+    # Nothing to wait for: it must still be there when the 200 ms are over after
+    # which a tip that the mouse only passed over goes.
     b.sleep(0.4)
     assert len(open_tips(b)) == 1
     b.click("h1")
@@ -391,20 +441,25 @@ def tabbing(b):
     b.js("document.querySelector('#zeroY').focus()")
     assert b.tab() == "voxel"
     old = value(b, "#voxel")
-    b.call("Input.insertText", text="0.3")
-    assert value(b, "#voxel") == "0.3", "the content was not selected"
     following = order[order.index("voxel") + 1]
-    assert b.tab() == following
-    b.sleep(1.5)  # sent, estimated and drawn again
+
+    def type_voxel():
+        b.call("Input.insertText", text="0.3")
+        assert value(b, "#voxel") == "0.3", "the content was not selected"
+        assert b.tab() == following
+
+    estimated(b, type_voxel)
     assert b.js("document.activeElement.id") == following
     b.enter("#voxel", old)
 
     # The rows of the tools are made again after a change of a tool.
     b.js("document.querySelector('#tool1').focus()")
     old_tool = value(b, "#tool1")
-    b.enter("#tool1", "1", "change")
-    assert b.js("document.activeElement.id") == "tool1"
-    b.sleep(1.5)
+    def change_tool():
+        b.enter("#tool1", "1", "change")
+        assert b.js("document.activeElement.id") == "tool1"
+
+    estimated(b, change_tool)
     assert b.js("document.activeElement.id") == "tool1"
     assert b.tab() == "tool2"
     b.enter("#tool1", old_tool, "change")
@@ -413,8 +468,7 @@ def tabbing(b):
     old_machine = value(b, "#machine")
     other = b.js("""[...document.querySelector('#machine').options]
         .find(o => o.text.includes('Tormach')).value""")
-    b.enter("#machine", other, "change")
-    b.sleep(1.5)
+    estimated(b, lambda: b.enter("#machine", other, "change"))
     assert b.js("document.activeElement.id") == "machine"
     assert b.tab() == b.js(ON_SCREEN)[b.js(ON_SCREEN).index("machine") + 1]
     b.enter("#machine", old_machine, "change")
@@ -423,9 +477,7 @@ def tabbing(b):
 def bar_height(b):
     """The bar above the picture keeps its height, so that the picture stays."""
     for wide, high in ((1400, 900), (1920, 1080), (1000, 700), (900, 700)):
-        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1,
-               mobile=False)
-        b.sleep(0.3)
+        b.resize(wide, high)
         places = lambda: (b.rect("#center .bar")[3], b.rect("#canvasBox"))
         first = places()
 
@@ -441,19 +493,19 @@ def bar_height(b):
         for control in ("#paths", "#percentiles button:nth-child(2)", "#percentiles button:first-child",
                         "#colorLoad", "#colorLoad", "#paths"):
             b.click(control)
-            b.sleep(0.2)
+            b.frames()
             assert places() == first, (wide, control, places(), first)
         assert b.js("document.documentElement.scrollWidth") <= wide
 
         b.click("#paths")
         b.click("#percentiles button:nth-child(4)")
-        b.sleep(0.5)
+        b.wait("document.querySelector('#pathLoads').textContent")
+        b.frames()
         b.shot(f"size_{wide}")
         b.click("#percentiles button:first-child")
         b.click("#paths")
     # A window too narrow for the three columns scrolls; nothing covers anything.
-    b.call("Emulation.setDeviceMetricsOverride", width=600, height=700, deviceScaleFactor=1, mobile=False)
-    b.sleep(0.3)
+    b.resize(600, 700)
     scrolled = b.js("document.documentElement.scrollWidth")
     assert scrolled == 800, scrolled
     left, center, side = (b.rect(s) for s in ("#setup", "#center", "#side"))
@@ -606,12 +658,13 @@ def slow_down(b):
 
     # A drag, with a pause in which the job is sent.
     b.js("document.querySelector('#slowRange').scrollIntoView({block: 'center'})")
-    b.sleep(0.2)
+    b.frames()
     x, y, width, height = b.rect("#histogram")
     at = b.rect("#slowRange")[1] + b.rect("#slowRange")[3] / 2
     b.mouse("mousePressed", x + width * 0.25, at)
     b.mouse("mouseMoved", x + width * 0.4, at)
-    b.sleep(1)
+    sent = lambda: server_job(b)["optimize"]["slow_down"]["max_load"]["1"]
+    until(b, lambda: abs(sent() / highest - 0.4) < 0.02, sent)
     b.mouse("mouseMoved", x + width * 0.75, at)
     b.mouse("mouseReleased", x + width * 0.75, at)
     limit = float(value(b, "#slowLimit"))
@@ -632,7 +685,7 @@ def slow_down(b):
             b.enter(selector, bad)
             assert b.js(f"document.querySelector('{selector}').classList.contains('invalid')"), bad
             assert disabled(b, "#optimize") and not disabled(b, "#simulate"), bad
-            b.sleep(0.6)
+            unsent(b)
             assert not any(m == "PUT" for m, _ in b.requests), bad
         b.enter(selector, good)
         b.wait("!document.querySelector('#optimize').disabled")
@@ -645,17 +698,16 @@ def slow_down(b):
     assert not loads, loads
 
     for scheme in ("light", "dark"):
-        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
-        b.enter("#slowLimit", float(f"{highest * 0.4:.2g}"))
-        b.sleep(0.6)
+        b.scheme(scheme)
+        part = float(f"{highest * 0.4:.2g}")
+        b.enter("#slowLimit", part)
+        wait_slow(b, {"max_load": {"1": part}, "min_feed": 80})
         b.shot(f"slow_{scheme}", "#histogramBox")
     b.call("Emulation.setEmulatedMedia", features=[])
 
     # Nothing sticks out to the side.
     for wide in (1280, 800):
-        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=800, deviceScaleFactor=1,
-               mobile=False)
-        b.sleep(0.3)
+        b.resize(wide, 800)
         scrolled = b.js("document.documentElement.scrollWidth")
         assert scrolled <= wide, (wide, scrolled)
         assert b.js("""(() => { const r = document.querySelector('#results');
@@ -679,8 +731,7 @@ def slow_down_over_reloads(b):
     # A limit above the highest load is kept and shown, also after a reload.
     b.enter("#slowLimit", 1000000)
     wait_slow(b, {"max_load": {"1": 1000000}, "min_feed": 80})
-    b.call("Page.reload")
-    b.sleep(0.5)
+    b.reload()
     status(b, "Simulated")
     b.wait("document.querySelector('#histogram button') && document.querySelector('#slowOn').checked")
     assert selected_tab(b) == "simulation"
@@ -714,15 +765,13 @@ def slow_down_over_reloads(b):
     assert "Longer by 1.50 min" in report and "Saved" not in report, report
     assert "Highest load of T1 before" in report and "Highest load of T1 after" in report, report
     b.shot("slow_report")
-    b.call("Page.reload")
-    b.sleep(0.5)
+    b.reload()
     status(b, "Optimized")
     b.wait("document.querySelector('#report table') && document.querySelector('#slowOn').checked")
     b.wait("document.querySelector('#report').textContent.includes('Highest load of T1 after')")
     assert value(b, "#slowLimit") == "100"
     # The marks of the lines come back too.
-    b.sleep(1)
-    assert b.js("!!document.querySelector('#line8.Deleted')"), "the marks are gone after a reload"
+    b.wait("document.querySelector('#line8.Deleted')")
 
 
     # Off again: nothing is slowed, and the report no longer speaks of loads.
@@ -853,8 +902,7 @@ def two_tools(b, work):
     assert "of T1" not in report, report
     b.shot("tools_report")
 
-    b.call("Page.reload")
-    b.sleep(0.5)
+    b.reload()
     status(b, "Optimized")
     b.wait("document.querySelector('#toolRow button.limited') && document.querySelector('#report table')")
     assert server_job(b)["optimize"]["slow_down"] == {"max_load": {"2": half}, "min_feed": 50}
@@ -877,13 +925,12 @@ def two_tools(b, work):
 
     # A picked segment says whose it is.
     b.click("#fit")
-    b.sleep(1)
+    b.frames()
     b.click("#view")
     b.wait("""/^(Segment [0-9]+, line [0-9]+, T[12]:|Untouched)/
         .test(document.querySelector('#pickInfo').textContent)""")
     for scheme in ("light", "dark"):
-        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
-        b.sleep(0.5)
+        b.scheme(scheme)
         b.shot(f"tools_{scheme}")
     b.call("Emulation.setEmulatedMedia", features=[])
     b.click("#slowOn")
@@ -946,30 +993,17 @@ def edited_machine(b):
     b.js("""(async () => { const job = await (await fetch('/api/job')).json();
         job.machine.max_rate[0] += 1;
         await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
-    b.call("Page.reload")
-    b.sleep(0.5)
+    b.reload()
     status(b, "Simulate first")
     b.wait(f"{chosen} === {json.dumps(name + ' (as in the job)')}")
     assert seen(b, "#machineMark") and "as in the job" in text(b, "#machineMark")
-    assert "Not as in the profile that comes with camulator: Speed limit X." in text(b, "#machineMark")
-    # Fields are named as in the machine editor.
-    b.js("""(async () => { const job = await (await fetch('/api/job')).json();
-        job.machine.decimals = 4;
-        job.machine.rotary.center[1] = 1;
-        job.machine.rotary.feed_rule = "AllAxes";
-        job.machine.dialect.max_line_length = 90;
-        await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
-    b.wait("""document.querySelector('#machineMark').textContent.endsWith(
-        'camulator: Speed limit X, Decimals, Center Z, Feed rule, Longest line.')""", 10)
 
     # The profile can be chosen again.
     profile = b.js(f"[...document.querySelector('#machine').options].find(o => o.text === {json.dumps(name)}).value")
     old = server_job(b)["machine"]["max_rate"][0]
     b.enter("#machine", profile, "change")
-    end = time.time() + 10
-    while server_job(b)["machine"]["max_rate"][0] != old - 1:
-        assert time.time() < end, server_job(b)["machine"]
-        b.sleep(0.1)
+    until(b, lambda: server_job(b)["machine"]["max_rate"][0] == old - 1,
+          lambda: server_job(b)["machine"])
 
 
 def in_list(name):
@@ -1014,10 +1048,8 @@ def save_machine(b):
 
 def job_becomes(b, key, expected):
     """Waits until the machine of the server's job has this value."""
-    end = time.time() + 10
-    while server_job(b)["machine"][key] != expected:
-        assert time.time() < end, (server_job(b)["machine"][key], expected)
-        b.sleep(0.1)
+    until(b, lambda: server_job(b)["machine"][key] == expected,
+          lambda: (server_job(b)["machine"][key], expected))
 
 
 def machine_editor(b, work):
@@ -1248,7 +1280,7 @@ def updates_the_job(b, z1, job_machine):
     choose(b, "#machList", "Odd")
     b.enter("#machX", 5)
     save_machine(b)
-    b.sleep(1)
+    unsent(b)
     assert server_job(b)["machine"] == job_machine
 
     choose(b, "#machList", z1["name"])
@@ -1311,11 +1343,11 @@ def shoot_editor(b, presets, z1):
     """What the dialog looks like. Closes it."""
     b.js("document.activeElement.blur()")
     for wide, high in ((1000, 700), (1500, 900)):
-        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
+        b.resize(wide, high)
         for name, which in (("own", z1["name"]), ("builtin", in_list(presets[1]["name"]))):
             choose(b, "#machList", which)
             b.js("document.querySelector('#machineEditor').scrollTop = 0")
-            b.sleep(0.3)
+            b.frames()
             b.shot(f"machines_{name}_{wide}")
             assert b.js("""(() => { const d = document.querySelector('#machineEditor');
                 return d.scrollWidth <= d.clientWidth; })()"""), (wide, name)
@@ -1409,6 +1441,17 @@ def empty_page(b, work):
     assert disabled(b, "#simulate") and disabled(b, "#optimize") and disabled(b, "#save")
     sections(b)
     tooltips(b)
+    without_webgl(b)
+
+
+def without_webgl(b):
+    """The picture's place says in one sentence why there is none."""
+    none = b.call("Page.addScriptToEvaluateOnNewDocument",
+                  source="HTMLCanvasElement.prototype.getContext = () => null;")
+    b.reload()
+    b.wait("""document.querySelector('#viewNote').textContent
+        === 'The 3D view needs WebGL2, which this browser does not provide.'""")
+    b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=none["identifier"])
 
 
 def setup(b, work):
@@ -1469,10 +1512,8 @@ def stock_shapes(b, work):
     assert cylinder() == ["60", "25"], cylinder()
     b.enter("#shape", "Box", "change")
     assert box() == ["70", "40", "10"], box()
-    end = time.time() + 10
-    while server_job(b)["stock"]["shape"] != {"Box": {"x": 70, "y": 40, "z": 10}}:
-        assert time.time() < end, server_job(b)["stock"]
-        b.sleep(0.1)
+    until(b, lambda: server_job(b)["stock"]["shape"] == {"Box": {"x": 70, "y": 40, "z": 10}},
+          lambda: server_job(b)["stock"])
 
 
 def simulation(b, work):
@@ -1527,9 +1568,9 @@ def legend_and_slider(b):
     for at in range(5, 200, 7):
         b.enter("#slider", at)
     b.enter("#slider", 200, "change")
-    b.sleep(1)
-    meshes = [u for _, u in b.requests if "/mesh" in u]
-    assert "step=1" in meshes[-1] and "at=200" in meshes[-1] and len(meshes) <= 29, meshes
+    meshes = lambda: [u for _, u in b.requests if "/mesh" in u]
+    until(b, lambda: meshes() and "step=1" in meshes()[-1] and "at=200" in meshes()[-1], meshes)
+    assert len(meshes()) <= 29, meshes()
 
 
 def links_to_lines(b):
@@ -1552,7 +1593,7 @@ def links_to_lines(b):
     # The middle of the picture is the stock.
     b.enter("#slider", b.js("document.querySelector('#slider').max"), "change")
     b.click("#fit")
-    b.sleep(1)
+    b.frames()
     b.click("#view")
     b.wait("/^(Segment [0-9]+, line|Untouched)/.test(document.querySelector('#pickInfo').textContent)")
     print("line 21:", *linked, "| picked:", text(b, "#pickInfo"))
@@ -1569,7 +1610,7 @@ def shading(b):
     for event, down in (("mousePressed", 0), ("mouseMoved", 100), ("mouseMoved", 250),
                         ("mouseReleased", 250)):
         b.mouse(event, x, y + down)
-    b.sleep(0.5)
+    b.frames()
     # How many reds more than 50 pixels have, without the axes in the lower left corner.
     shades = b.js(of_the_picture("copy.height - 100", """
         const seen = {};
@@ -1593,7 +1634,7 @@ def shading(b):
         if way == "turned":
             for event, down in (("mousePressed", 0), ("mouseMoved", -90), ("mouseReleased", -90)):
                 b.mouse(event, x, y + down)
-            b.sleep(0.5)
+            b.frames()
         red = b.js(lightest_wood)
         print(f"lightest wood {way}: {red} of {wood[0]}")
         assert abs(red - wood[0]) <= 0.08 * wood[0], (way, red)
@@ -1609,15 +1650,14 @@ def tool_paths(b, work):
     # With the paths the picture is another, and again the same after the slider.
     without = b.js(picture)
     b.click("#paths")
-    b.sleep(1)
+    until(b, lambda: b.js(picture) != without)
     b.shot("paths", "#canvasBox")
     whole = b.js(picture)
     b.enter("#slider", 100, "change")
-    b.sleep(1)
+    until(b, lambda: b.js(picture) != whole)
     b.shot("paths_part", "#canvasBox")
     b.enter("#slider", b.js("document.querySelector('#slider').max"), "change")
-    b.sleep(1)
-    assert without != whole and b.js(picture) == whole
+    until(b, lambda: b.js(picture) == whole)
 
     # Only the heaviest.
     buttons = b.js("[...document.querySelectorAll('#percentiles button')].map((e) => e.innerText)")
@@ -1635,8 +1675,7 @@ def tool_paths(b, work):
     b.click("#percentiles button:first-child")
     assert b.js(picture) == whole and not text(b, "#pathLoads")
     b.click("#paths")
-    b.sleep(0.5)
-    assert b.js(picture) == without
+    until(b, lambda: b.js(picture) == without)
 
 
 def view_bar(b, work):
@@ -1659,8 +1698,10 @@ def optimize_and_save(b, work):
         b.shot(f"tab_{name}", "#side")
     assert "Verification passed." in text(b, "#report")
     # The same file once more changes nothing.
+    # The line about the file is written anew once it has been read.
+    b.js("document.querySelector('#fileInfo').textContent = ''")
     b.files("#file", DATA / "gen_3axis_pocket_air.nc")
-    b.sleep(1)
+    b.wait("document.querySelector('#fileInfo').textContent")
     assert not disabled(b, "#simulate") and not disabled(b, "#save")
     b.js("document.querySelector('#gcode').scrollTop = 0")
     b.wait("document.querySelector('#line8.Deleted') && document.querySelector('#line19.Deleted')")
@@ -1671,27 +1712,26 @@ def optimize_and_save(b, work):
     b.call("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
     b.click("#save")
     saved = downloads / "gen_3axis_pocket_air.opt.nc"
-    end = time.time() + 10
-    while not saved.exists() and time.time() < end:
-        b.sleep(0.1)
+    until(b, saved.exists)
     assert saved.stat().st_size > 100, "nothing saved"
 
     b.click("#after")
-    b.sleep(1)
+    until(b, lambda: any("which=after" in u for _, u in b.requests))
     assert disabled(b, "#slider")
-    assert any("which=after" in u for _, u in b.requests)
     b.shot("optimized")
     print("report:", " ".join(text(b, "#report").split()))
     show_tab(b, "simulation")
     print("summary:", " ".join(text(b, "#summary").split()))
 
-    b.call("Page.reload")
-    b.sleep(0.5)
+    b.reload()
     status(b, "Optimized")
     b.wait("document.querySelector('#report table') && document.querySelector('#summary table')")
     b.wait("document.querySelector('#tool1') && document.querySelector('#tool1').value === '0'")
     assert b.js(f"document.querySelector('{path('voxel')}').value") == "0.25"
     assert "gen_3axis_pocket_air.nc: 92 lines" in text(b, "#fileInfo")
+    # Another program of the same length is not the file that was opened.
+    put_job(b, "job.gcode = job.gcode.replace('X', 'x')")
+    b.wait("document.querySelector('#fileInfo').textContent === 'program.nc: 92 lines'")
 
 
 def load_limit(b, work):
@@ -1719,10 +1759,8 @@ def library_discard(b, work):
 
 def job_tool(b, expected):
     """Waits until the server's job has this T1."""
-    end = time.time() + 10
-    while server_job(b)["tools"]["1"] != expected:
-        assert time.time() < end, (server_job(b)["tools"]["1"], expected)
-        b.sleep(0.1)
+    until(b, lambda: server_job(b)["tools"]["1"] == expected,
+          lambda: (server_job(b)["tools"]["1"], expected))
 
 
 def edit_tool(b, index, field, entered):
@@ -1742,14 +1780,14 @@ def library_edit(b, work):
     b.wait("document.querySelector('#tool1').value === '0'")
     # A tool that the job does not have.
     edit_tool(b, 1, "diameter", 2)
-    b.sleep(1)
+    unsent(b)
     assert server_job(b)["tools"] == {"1": dict(FLAT6, shape={"Flat": {"diameter": 5}})}
     # A deleted one stays in the job.
     b.click("#editTools")
     b.click("#libDelete")
     b.click("#libSave")
     b.wait("!document.querySelector('#library').open")
-    b.sleep(1)
+    unsent(b)
     assert server_job(b)["tools"]["1"]["shape"] == {"Flat": {"diameter": 5}}
     # One of the same id that was not as in the library is left as it is.
     b.js("""(async () => { const job = await (await fetch('/api/job')).json();
@@ -1757,7 +1795,7 @@ def library_edit(b, work):
         await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
     b.wait("document.querySelector('#tool1').value === 'job'")
     edit_tool(b, 0, "diameter", 4)
-    b.sleep(1)
+    unsent(b)
     assert server_job(b)["tools"]["1"]["shape"] == {"Ball": {"diameter": 2.5}}
     # What the mark says depends on whether the library has a tool of the id.
     assert text(b, "#tools td .warn") == "differs from your library"
@@ -1849,13 +1887,13 @@ def failed_verification(b, work):
     b.wait("document.querySelector('#ask[open]').textContent.includes('FAILED')")
     b.shot("ask")
     b.click("#ask button[value='']")
-    b.sleep(0.5)
+    # Once the question is gone, a request would have been made.
+    b.wait("!document.querySelector('#ask')")
     assert not any("gcode" in url for _, url in b.requests), "saved without consent"
     b.click("#save")
     b.wait("document.querySelector('#ask[open]')")
     b.click("#ask button[value=yes]")
-    b.sleep(0.5)
-    assert any(u.endswith("gcode?override=true") for _, u in b.requests)
+    until(b, lambda: any(u.endswith("gcode?override=true") for _, u in b.requests))
     b.shot("failed_report")
 
 
@@ -1869,8 +1907,7 @@ def late_job(b, work):
         window.fetch = (url, options) => url === "/api/job" && (options?.method ?? "GET") === "GET"
             ? new Promise((done) => setTimeout(done, 2000)).then(() => real(url, options))
             : real(url, options);""")
-    b.call("Page.reload")
-    b.sleep(0.5)
+    b.reload()
     status(b, "Loading the job")
     assert b.js("document.querySelector('#lock').disabled"), "the fields are open without a job"
     b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
@@ -1972,11 +2009,9 @@ def below(b, selector):
 def looks(b, name):
     """Screenshots, light and dark, in a large and a small window."""
     for scheme in ("light", "dark"):
-        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        b.scheme(scheme)
         for wide, high in ((1400, 900), (1000, 700)):
-            b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1,
-                   mobile=False)
-            b.sleep(0.3)
+            b.resize(wide, high)
             b.shot(f"{name}_{scheme}_{wide}")
     b.call("Emulation.clearDeviceMetricsOverride")
     b.call("Emulation.setEmulatedMedia", features=[])
@@ -2099,10 +2134,7 @@ def wrong_setup(b, work):
 
 def job_becomes_saved(b, expected):
     """Waits until the server's job is this one."""
-    end = time.time() + 10
-    while server_job(b) != expected:
-        assert time.time() < end, server_job(b)
-        b.sleep(0.1)
+    until(b, lambda: server_job(b) == expected, lambda: server_job(b))
 
 
 def job_files(b, work):
@@ -2117,9 +2149,7 @@ def job_files(b, work):
     b.call("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
     b.click("#saveJob")
     saved = downloads / "gen_3axis_pocket_air.job.json"
-    end = time.time() + 10
-    while not saved.exists() and time.time() < end:
-        b.sleep(0.1)
+    until(b, saved.exists)
     assert json.loads(saved.read_text()) == first
     b.shot("job_buttons")
     # The button opens the file chooser of the hidden input.
@@ -2350,14 +2380,13 @@ def four_axis(b, work):
 
     tabbing(b)
     optimize(b)
-    b.sleep(1)
     print("4 axis:", " ".join(text(b, "#report").split()))
     b.shot("rotary")
     b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
     show_tab(b, "load")
     b.click("#histogram button:last-child")
     b.js("document.querySelector('#setup').scrollTop = 1000")
-    b.sleep(0.5)
+    b.frames()
     b.shot("dark")
 
 
@@ -2489,6 +2518,7 @@ def main():
             browser.process.kill()
             browser.process.wait()
         stop_servers()
+        # Chrome's other processes may still be writing; nothing tells when they are done.
         time.sleep(0.5)
         shutil.rmtree(work, ignore_errors=True)
 

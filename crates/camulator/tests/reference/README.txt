@@ -134,6 +134,11 @@ machine's limit. 4 processes (--workers) of at most 1 GB each. "--seed S --secon
 one case again. --jobs DIR checks the camulator job files in DIR first. Failures
 are made smaller and written to OUT/fail/: the job, the program, the output.
 
+Where the output differs from the input and passes, both are simulated once more
+with the machine somewhere else at the start and before each tool change or
+unknown M code, as the real one may be: the same stock, rapids cut no more. A
+comment (fuzz: machine moved) tells refsim that the next rapid only positions.
+
 40 % of the cases run on one of the machine profiles in machines/ as it is, the
 others on one with random settings.
 On a machine that knows G93, many programs are in G93 as a whole or in parts,

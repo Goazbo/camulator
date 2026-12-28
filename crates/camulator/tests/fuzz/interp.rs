@@ -291,13 +291,25 @@ fn sort_words(words: &[(char, f64)], line: usize) -> Result<Codes, String> {
 
 /// Every line of the program: the move it makes and the state after it.
 pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
+    read_moved(text, job, None)
+}
+
+/// The same with the machine `moved` to that place, as it really may be: at the
+/// start and after each M6 or unknown M code, after which only the machine knows
+/// where it stands. Moving it cuts nothing and changes no mode; every way from
+/// there is a real one.
+pub fn read_moved<'a>(
+    text: &'a str,
+    job: &Job,
+    moved: Option<Axes>,
+) -> Result<Vec<LineRead<'a>>, String> {
     let own_feed = job.machine.dialect.firmware.own_rapid_feed();
     let per_line = job.machine.dialect.firmware.seek_rate().is_some();
     let drop_turns = job.machine.dialect.drop_turns.as_deref().map(words);
     let return_a = job.machine.dialect.return_a.as_deref().map(words);
     let mentions_a = text.lines().any(|l| words(l).iter().any(|w| w.0 == 'A'));
     let mut s = After {
-        at: job.start,
+        at: moved.unwrap_or(job.start),
         known: [true; 4],
         motion: None,
         plane: 17,
@@ -354,7 +366,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     feed: s.rapid_feed,
                     inverse: false,
                     tool: loaded,
-                    known_way: certain[3] || from[3] == s.at[3],
+                    known_way: moved.is_some() || certain[3] || from[3] == s.at[3],
                     certain: true,
                     other: true,
                 });
@@ -370,6 +382,12 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
         s.absolute = codes.absolute.unwrap_or(s.absolute);
         selected = codes.tool.unwrap_or(selected);
         ended |= codes.end;
+        if let (true, Some(place)) = (codes.lost, moved) {
+            // The M code runs before the move of its line. Whole turns of A that
+            // a program has skipped stay skipped.
+            let turns = ((s.at[3] - place[3]) / 360.0).round();
+            s.at = [place[0], place[1], place[2], place[3] + 360.0 * turns];
+        }
 
         // With a seek rate, the F of a G0 line holds for it alone.
         let mut line_rapid = 0.0;
@@ -466,7 +484,7 @@ pub fn read<'a>(text: &'a str, job: &Job) -> Result<Vec<LineRead<'a>>, String> {
                     },
                     inverse: s.inverse && mode != 0,
                     tool: loaded,
-                    known_way: arc.is_some() || !(0..4).any(unknown),
+                    known_way: moved.is_some() || arc.is_some() || !(0..4).any(unknown),
                     certain: (0..4).all(|k| certain[k] || k == 3 && !mentions_a),
                     other: codes.other,
                 });

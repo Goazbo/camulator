@@ -394,12 +394,60 @@ def block_toolchange(p, thin):
     r = p.rng
     p.move(0, Z=p.safe)
     p.add(r.choice(("T2 M6", "M6 T2", "T1 M6")))
-    # where the machine is after it is not known to camulator: state it
+    # where the machine is after it is not known to camulator: state it, or some
+    if r.random() < 0.4:
+        partial_axes(p)
+        return
     p.add(f"G0 Z{num(r, p.safe, 3)}")
     p.pos["Z"] = float(p.lines[-1].split("Z")[1])
     p.move(0, X=r.uniform(p.x0, p.x1), Y=r.uniform(p.y0, p.y1))
     if p.rotary:
         p.move(0, A=p.pos["A"])
+
+
+def partial_axes(p):
+    """G0 that each state some axes only, as may follow a tool change."""
+    r = p.rng
+    for _ in range(r.randrange(1, 4)):
+        axis = r.choice("XYZA" if p.rotary else "XYZ")
+        to = {"X": lambda: r.uniform(p.x0 - 4, p.x1 + 4), "Y": lambda: r.uniform(p.y0, p.y1),
+              "Z": lambda: r.choice((p.safe, p.z1 - 1)), "A": lambda: r.uniform(-400, 400)}[axis]()
+        p.move(0, **{axis: to})
+
+
+def one_pass(p, y, z):
+    """Along X at this Y and depth, the tool left down at its end."""
+    p.move(0, Z=p.safe)
+    p.move(0, X=p.x0 - p.beyond() - 1, Y=y)
+    p.move(1, feed=p.new_feed(), Z=z)
+    p.move(1, X=p.x1 + p.beyond() + 1)
+
+
+def block_changed(p, thin):
+    """A tool change while the tool is down, then G0 that do not say Z and so
+    may cut, then a pass where they seem to have cut."""
+    r = p.rng
+    y, z = r.uniform(p.y0, p.y1), p.depth(thin)
+    one_pass(p, y, z)
+    if r.random() < 0.25:
+        p.move(0, Z=p.safe)
+    narrow, wide = p.by_width
+    p.add(r.choice((f"T{wide} M6", f"M6 T{wide}", "T1 M6")))
+    beside = y if r.random() < 0.25 else r.uniform(p.y0, p.y1)
+    if r.random() < 0.75:
+        p.move(0, X=p.x0 - 4, Y=beside)
+        p.move(0, X=p.x1 + 4)
+    else:
+        partial_axes(p)
+    p.move(0, Z=p.safe)
+    if r.random() < 0.75:
+        p.add(f"T{narrow} M6")
+    p.move(0, Z=p.safe)
+    # stated again, or nothing after the change is edited
+    if p.rotary and r.random() < 0.75:
+        p.move(0, A=p.pos["A"])
+    one_pass(p, y if r.random() < 0.3 else beside, z)
+    p.move(0, Z=p.safe)
 
 
 def block_g92(p, thin):
@@ -522,10 +570,20 @@ def generate(seed, profiles):
     drop, back = [turning and dialect.get(k) for k in ("drop_turns", "return_a")]
 
     p = Program(r, box, safe, turning, own)
+    # by the widest that each cuts
+    p.by_width = sorted(tools, key=lambda n: tools[n][1][2 if tools[n][0] == "taper" else 0])
     p.add("G21 G90 G17 G94")
+    # Now and then the only A of the program is stated from an unknown place,
+    # where it is no move.
+    once_a = not turning and r.random() < 0.12
+    if once_a:
+        p.add("G28")
     p.add("T1 M6")
-    p.add(f"G0 Z{safe}")
-    p.add(f"G0 X{num(r, box[0] - 3, 3)} Y{num(r, box[2], 3)}" + (" A0" if turning else ""))
+    if once_a:
+        p.add(f"G0 X{num(r, box[0] - 3, 3)} Y{num(r, box[2], 3)} Z{safe} A{r.choice((0, 45, 90, 180, -90))}")
+    else:
+        p.add(f"G0 Z{safe}")
+        p.add(f"G0 X{num(r, box[0] - 3, 3)} Y{num(r, box[2], 3)}" + (" A0" if turning else ""))
     p.pos.update({"Z": safe, "X": round(box[0] - 3, 3), "Y": round(box[2], 3)})
     p.add(f"F{p.new_feed()}")
     p.feed = int(p.lines[-1][1:])
@@ -534,9 +592,11 @@ def generate(seed, profiles):
     if turning:
         blocks += [block_turn] * 6 + [block_index] * 3
     g92 = r.random() < 0.12
+    if once_a:
+        block_changed(p, thin)
     for _ in range(r.randrange(2, 6)):
-        if r.random() < 0.1:
-            block_toolchange(p, thin)
+        if r.random() < 0.2:
+            r.choice((block_toolchange, block_changed))(p, thin)
         if not g92 and r.random() < 0.05:
             block_home(p, thin)
         if g92 and r.random() < 0.4:
@@ -742,22 +802,67 @@ def refjob_of(job):
 WORD = e2e.WORD
 
 
-def without_g92(text, start, lost=None):
+def may_move(code):
+    """Whether the machine may stand anywhere after this M code: a tool change,
+    or one that is not known."""
+    return code not in (0, 1, 2, 3, 4, 5, 7, 8, 9, 30)
+
+
+def moved_to(rng, job):
+    """A place about the stock, often inside it, for a machine that is not where
+    the program left it. A stays where the job says if the program never says
+    where it goes, as camulator takes it then."""
+    kind, v = refjob_of(job)["stock"]
+    if kind == "box":
+        low, high = v[:3], v[3:]
+    else:
+        x0, x1, radius, axis_y, axis_z = v
+        low, high = [x0, axis_y - radius, axis_z - radius], [x1, axis_y + radius, axis_z + radius]
+    z = rng.choice((rng.uniform(low[2], high[2]), rng.uniform(high[2], high[2] + 15)))
+    place = [rng.uniform(low[0] - 4, high[0] + 4), rng.uniform(low[1] - 2, high[1] + 2), z]
+    turns = any(k in "Aa" for code in re.sub(r"\([^)]*\)?|;.*", "", job["gcode"]).split("\n")
+                for k in code)
+    a = float(round(rng.uniform(-400, 400))) if turns else job["start"][3]
+    return [round(c, 3) for c in place] + [a]
+
+
+def without_g92(text, start, lost=None, place=None):
     """The same moves without G92 and G92.4 lines, which refsim cannot read:
     the shift they make is added to the absolute words after them. G92.4 A0 R0
     drops whole turns and turns A back to zero by the rest. Into lost
     goes A, as the program names it, at each tool change and homing of A and at
-    the end."""
+    the end. With `place`, the machine is moved there before each line with an
+    M code that may move it; refsim cuts nothing on the way."""
     pos = dict(zip("XYZA", start))  # as the program states it
     shift = dict.fromkeys("XYZA", 0.0)
     forgotten = 0.0  # degrees of A that the controller no longer counts
     absolute, motion, inverse, out = True, None, False, []
+    # after a move of the machine: the next move line may have to name its motion
+    unnamed = False
     for line in text.split("\n"):
         end = "\r" if line.endswith("\r") else ""
         code = re.sub(r"\([^)]*\)?|;.*", "", line).strip()
         words = [(k.upper(), float(v)) for k, v in WORD.findall(code)]
         gs = [v for k, v in words if k == "G"]
         axes = {k: v for k, v in words if k in "XYZA"}
+        if place and any(k == "M" and may_move(v) for k, v in words):
+            # XYZ as told; A by the whole turns that leave skipped ones skipped.
+            turns = round((pos["A"] + shift["A"] - place[3]) / 360)
+            there = dict(zip("XYZA", (*place[:3], place[3] + 360 * turns)))
+            out += ["(fuzz: machine moved)" + end,
+                    "G90 G0 " + " ".join(f"{k}{v:.6f}" for k, v in there.items()) + end]
+            out += ["G91" + end] * (not absolute)
+            for k, v in there.items():
+                pos[k] = v - shift[k]
+            unnamed = True
+        # The line that moves the machine leaves G0 as the motion mode. A G0 of
+        # its own would be an error beside G28, G53 or G92.
+        if unnamed and motion is not None and (axes or {k for k, _ in words} & set("IJKR")):
+            if not set(gs) & {0, 1, 2, 3, 28, 30, 53, 92, 92.4}:
+                line = re.sub(r"^(\s*(?:[Nn]\d+)?)", rf"\1 G{motion:g} ", line, count=1)
+                unnamed = False
+        if unnamed and set(gs) & {0, 1, 2, 3}:
+            unnamed = False
         # where that turn back exists, a line with only an F means G1
         bare = {k for k, _ in words} == {"F"}
         motion = 1 if bare else next((v for v in gs if v in (0, 1, 2, 3)), motion)
@@ -986,6 +1091,8 @@ def check(tools, args, job, jobtext, name="case"):
     if sims is None:
         return result
     check_stock_and_moves(tools.checker, result, job, said, base, *sims)
+    if not result.problems:
+        check_moved(tools, result, job, base, name)
     if refused and len(result.problems) == 1:
         result.seen["verification failed, but refsim finds no difference"] += 1
     return result
@@ -1065,26 +1172,41 @@ def check_text(result, job, output, said):
                 result.problems["line too long"] = line
 
 
-def simulate_both(tools, job, output, base, name, result):
+def check_moved(tools, result, job, base, name):
+    """The stock again with the machine somewhere else at the start and after
+    each tool change: the output must cut like the input wherever it stands."""
+    place = moved_to(random.Random(json.dumps([job["stock"], job["start"]])), job)
+    sims = simulate_both(tools, job, result.output, base, name, result, place)
+    if sims is None:
+        return
+    before, after, _ = sims
+    result.seen["compared with the machine moved"] += 1
+    compare_stock(tools.checker, result, before, after, f"with the machine at {place}: ")
+    e2e.remove(before, after)
+
+
+def simulate_both(tools, job, output, base, name, result, place=None):
     """The input and the output through rs274 and refsim: their two results, and
-    what A was where turns must be gone. None if one of them does not run."""
-    machine, start = job["machine"], job["start"]
+    what A was where turns must be gone. None if one of them does not run. With
+    `place`, the machine starts there and is moved there again, see without_g92."""
+    machine, start = job["machine"], place or job["start"]
+    cannot = "with the machine moved, " if place else ""
     jobfile = base + ".ref.job"
     sims = []
     lost = {"orig": [], "opt": []}
     for tag, text in (("orig", job["gcode"]), ("opt", output)):
         flat = base + f".{tag}.flat.nc"
         with open(flat, "w", newline="") as f:
-            f.write(without_g92(text, start, lost[tag]))
+            f.write(without_g92(text, start, lost[tag], place))
         try:
             sims.append(tools.checker.simulate(flat, jobfile, machine, start, f"{name}.{tag}"))
         except (RuntimeError, e2e.Failure, subprocess.TimeoutExpired) as e:
             message = str(e).strip().split("\n")[-1][:200]
             if tag == "orig":
-                result.seen["rs274 or refsim cannot run the input"] += 1
-                result.seen["input: " + re.sub(r"\d+(\.\d+)?", "N", message)[:80]] += 1
+                result.seen[cannot + "rs274 or refsim cannot run the input"] += 1
+                result.seen[cannot + "input: " + re.sub(r"\d+(\.\d+)?", "N", message)[:80]] += 1
             else:
-                result.problems["rs274 refuses the output"] = str(e).strip()[-600:]
+                result.problems["rs274 refuses the output"] = cannot + str(e).strip()[-600:]
             return None
     if not tools.checker.compare(*sims)[0]:
         return (*sims, lost)
@@ -1109,10 +1231,7 @@ def check_stock_and_moves(checker, result, job, said, base, before, after, lost)
     result.seen["compared"] += 1
     if max(before.rapid) > RAPID_SLACK:
         result.seen["input rapids cut"] += 1
-    problems, difference = checker.compare(before, after)
-    for problem in problems:
-        kind = "rapids cut more" if problem.startswith("rapids") else problem
-        result.problems[kind] = f"{problem}; {difference}"
+    compare_stock(checker, result, before, after)
     if job["optimize"]["slow_down"] is None:
         # The F of a split turning move is scaled when 1% off.
         # At a surface speed the firmware takes the radius once for each 5 mm,
@@ -1134,11 +1253,19 @@ def check_stock_and_moves(checker, result, job, said, base, before, after, lost)
                                    for a, b in zip(one, two)):
         result.problems["turns are left"] = f"A at tool changes and the end {one} became {two}"
     result.before_rapid = max(before.rapid)
+    e2e.remove(before, after)
+
+
+def compare_stock(checker, result, before, after, note=""):
+    """The stock that is left, and what rapids cut."""
+    problems, difference = checker.compare(before, after)
+    for problem in problems:
+        kind = "rapids cut more" if problem.startswith("rapids") else problem
+        result.problems[kind] = f"{note}{problem}; {difference}"
     if "stock differs" in result.problems:
         depth, place = where(before.dex, after.dex)
         result.problems["stock differs"] += "; " + place
         result.depth, result.seen_depth = depth
-    e2e.remove(before, after)
 
 
 def read_dex(path):

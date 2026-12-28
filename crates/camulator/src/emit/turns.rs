@@ -44,6 +44,7 @@ impl Writer<'_> {
         let text = line.text.as_str();
         let a = a_line(text, &self.machine.dialect);
         self.ended = a.ends_program;
+        let behind = self.output.behind.program;
         match a.on_a {
             OnA::Returns => self.return_a(line)?,
             OnA::DropsTurns => self.drop_turns(line.id),
@@ -54,7 +55,7 @@ impl Writer<'_> {
                 self.output.behind.machine = 0;
             }
             // Only an A in G90 is a place, which is turns off.
-            OnA::MovesTo(number) if line.state_after.absolute && self.output.behind.program != 0 => {
+            OnA::MovesTo(number) if line.state_after.absolute && behind != 0 => {
                 return self.with_a_turned(line, number);
             }
             OnA::MovesTo(_) | OnA::Untouched => {}

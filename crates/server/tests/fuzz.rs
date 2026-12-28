@@ -13,8 +13,9 @@
 //! CAMULATOR_FUZZ_SECONDS=0 with a seed runs that case alone. Failures are
 //! counted by kind, the text before the first colon; the requests of one of
 //! each are written to target/fuzz/, with the last job and its program. They
-//! are not made smaller: fuzz.py of the reference does that for programs. An abort (out of memory) takes the test
-//! with it: target/fuzz/running-<thread> then names the seed.
+//! are not made smaller: fuzz.py of the reference does that for programs. An
+//! abort (out of memory) takes the test with it: target/fuzz/running-<thread>
+//! then names the seed.
 
 #[path = "../../camulator/tests/common/mod.rs"]
 mod common;
@@ -41,12 +42,14 @@ use serde_json::{json, Value};
 /// No answer and no run of these small jobs takes this long.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const SECRET: &str = "TOPSECRET";
-const UI: [&[u8]; 7] = [
+const UI: [&[u8]; 9] = [
     include_bytes!("../../../web/index.html"),
     include_bytes!("../../../web/style.css"),
     include_bytes!("../../../web/api.js"),
     include_bytes!("../../../web/app.js"),
     include_bytes!("../../../web/results.js"),
+    include_bytes!("../../../web/layers.js"),
+    include_bytes!("../../../web/report.js"),
     include_bytes!("../../../web/setup.js"),
     include_bytes!("../../../web/view.js"),
 ];

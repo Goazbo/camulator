@@ -168,5 +168,6 @@ const FLOAT_ERROR: f64 = 1e-9;
 /// Does a G0 keep to the straight path between these points? On any machine it
 /// does if at most one of X Y Z A changes.
 pub(crate) fn rapid_keeps_to_path(machine: &Machine, from: &Axes, to: &Axes) -> bool {
-    machine.rapid_is_straight || (0..4).filter(|&k| (to[k] - from[k]).abs() > FLOAT_ERROR).count() <= 1
+    let changes = |&k: &usize| (to[k] - from[k]).abs() > FLOAT_ERROR;
+    machine.rapid_is_straight || (0..4).filter(changes).count() <= 1
 }

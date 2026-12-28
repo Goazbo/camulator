@@ -72,6 +72,15 @@ pub fn job(seed: u64) -> Job {
     ];
     let mut writer = Writer::new(&mut r, &machine, turning, low, high, count, start);
     writer.voxel = voxel;
+    let width = |n: &u32| match tools[n].shape {
+        CutterShape::Flat { diameter }
+        | CutterShape::Ball { diameter }
+        | CutterShape::V { diameter, .. }
+        | CutterShape::TaperedBall { diameter, .. } => diameter,
+    };
+    let by_width = |a: &&u32, b: &&u32| width(a).total_cmp(&width(b));
+    writer.widest = *tools.keys().max_by(by_width).unwrap() as usize;
+    writer.narrowest = *tools.keys().min_by(by_width).unwrap() as usize;
     writer.program();
     let gcode = writer.finish();
     let granularity = writer.r.between(0.3, 2.0);
@@ -178,6 +187,9 @@ struct Writer<'a> {
     voxel: f64,
     safe: f64,
     tools: usize,
+    /// The numbers of the tools that cut the widest and the narrowest.
+    widest: usize,
+    narrowest: usize,
     at: [f64; 4],
     shift: [f64; 4],
     absolute: bool,
@@ -225,6 +237,8 @@ impl<'a> Writer<'a> {
             voxel: 0.3,
             safe: (high[2] - low[2]).max(high[1] - low[1]) + high[2] + 2.0,
             tools,
+            widest: 1,
+            narrowest: 1,
             at: start,
             shift: [0.0; 4],
             absolute: true,
@@ -413,7 +427,16 @@ impl<'a> Writer<'a> {
         if !self.r.chance(8) {
             self.raw("G21 G90 G17");
         }
+        // Now and then the only A of the program is stated from an unknown
+        // place, where it is no move.
+        let once_a = self.r.chance(8);
+        if once_a {
+            self.raw("G28");
+        }
         self.change_tool(1);
+        if once_a {
+            self.state_a_once();
+        }
         self.raw("M3 S8000");
         let feed = self.feed();
         self.raw(&feed);
@@ -425,6 +448,9 @@ impl<'a> Writer<'a> {
         if !self.r.chance(8) {
             self.plunge();
         }
+        if once_a {
+            self.changed();
+        }
 
         let noisy = self.r.chance(5);
         // Some programs are in G93 as a whole, others in parts.
@@ -435,7 +461,7 @@ impl<'a> Writer<'a> {
             if self.r.chance(8) {
                 self.switch_mode();
             }
-            let choice = if noisy { 4 + self.r.below(8) } else { self.r.below(15) };
+            let choice = if noisy { 4 + self.r.below(8) } else { self.r.below(19) };
             match choice {
                 0 => self.raster(),
                 1 if self.rotary => self.flats(),
@@ -447,15 +473,17 @@ impl<'a> Writer<'a> {
                 7 => self.home(),
                 8 => {
                     self.lift();
-                    let number = 1 + self.r.below(self.tools);
-                    self.change_tool(number);
-                    if !self.r.chance(4) {
-                        self.position_all();
+                    self.change_to_any();
+                    match self.r.below(4) {
+                        0 => self.some_axes(),
+                        1 => {}
+                        _ => self.position_all(),
                     }
                 }
                 9 => self.odds(),
                 10 if self.rotary => self.spin(),
                 11 | 12 => self.skim(),
+                15.. => self.changed(),
                 _ => self.raster(),
             }
             if self.r.chance(3) {
@@ -486,6 +514,92 @@ impl<'a> Writer<'a> {
                 self.raw("G0 X0 A720");
             }
         }
+    }
+
+    fn change_to_any(&mut self) {
+        let number = 1 + self.r.below(self.tools);
+        self.change_tool(number);
+    }
+
+    /// The first move after G28 states every axis, A too, which the program
+    /// then never says again.
+    fn state_a_once(&mut self) {
+        let [x, y, _] = self.point();
+        let z = self.safe;
+        let a = self.r.pick(&[0.0, 45.0, 90.0, 180.0, -90.0]);
+        self.rotary = true;
+        self.go(0, [Some(x), Some(y), Some(z), Some(a)]);
+        self.rotary = false;
+        self.drop_turns = false;
+        self.return_a = false;
+    }
+
+    /// G0 and G1 that each state some axes only, as may follow a tool change:
+    /// where the others are, only the machine knows.
+    fn some_axes(&mut self) {
+        if !self.absolute {
+            self.raw("G90");
+            self.absolute = true;
+        }
+        for _ in 0..1 + self.r.below(3) {
+            let p = self.point();
+            let k = self.r.below(if self.rotary { 4 } else { 3 });
+            let to = if k == 3 { self.r.between(-400.0, 400.0).round() } else { p[k] };
+            let code = if self.r.chance(4) { 1 } else { 0 };
+            self.go(code, only(k, to));
+        }
+    }
+
+    /// One pass along X at this Y and depth, the tool left down at its end.
+    fn pass(&mut self, y: f64, z: f64) {
+        let margin = self.r.between(0.0, 8.0);
+        let (left, right) = (self.low[0] - margin, self.high[0] + margin);
+        self.lift();
+        self.go(0, [Some(left), Some(y), None, None]);
+        self.go(1, only(2, z));
+        self.go(1, only(0, right));
+    }
+
+    /// A tool change while the tool is down, then G0 that do not say Z and so
+    /// may cut, then a pass where they seem to have cut. That pass is often air
+    /// by the guess: the slot is wide and the tool in it narrow.
+    fn changed(&mut self) {
+        if !self.absolute {
+            self.raw("G90");
+            self.absolute = true;
+        }
+        let y = self.across(1, 0.0);
+        let z = self.high[2] - self.r.between(0.2, 3.0);
+        self.pass(y, z);
+        if self.r.chance(4) {
+            self.lift();
+        }
+        if self.r.chance(4) {
+            self.change_to_any();
+        } else {
+            self.change_tool(self.widest);
+        }
+        // Across the stock beside the pass, at the height the program last had.
+        let beside = if self.r.chance(4) { y } else { self.across(1, 0.0) };
+        if !self.r.chance(4) {
+            let (left, right) = (self.low[0] - 4.0, self.high[0] + 4.0);
+            self.go(0, [Some(left), Some(beside), None, None]);
+            self.go(0, only(0, right));
+        } else {
+            self.some_axes();
+        }
+        self.lift();
+        if !self.r.chance(4) {
+            self.change_tool(self.narrowest);
+        }
+        // Stated again, or nothing after the change is edited.
+        if self.rotary && !self.r.chance(4) {
+            let a = self.at[3];
+            self.go(0, only(3, a));
+        }
+        let over = if self.r.chance(3) { y } else { beside };
+        self.pass(over, z);
+        self.lift();
     }
 
     /// A cut into the middle of the stock, where every axis is stated.

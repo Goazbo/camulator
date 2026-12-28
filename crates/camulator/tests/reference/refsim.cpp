@@ -26,6 +26,8 @@
 //   - Unless --start is given, the first move only positions the tool and is
 //     not cut, because rs274 assumes a start at 0 0 0, which may be inside the
 //     stock.
+//   - After the comment (fuzz: machine moved), the next rapid only positions the
+//     tool too: fuzz.py's machine standing elsewhere.
 //   - rs274 prints 4 decimals, so inch programs are rounded to 0.0025 mm.
 //
 // Build: g++ -O2 -std=c++17 -pthread refsim.cpp -o refsim
@@ -458,7 +460,9 @@ static vector<Move> read_canon(const string &path, const Job &job, bool have_sta
             "START_SPINDLE_COUNTERCLOCKWISE", "STOP_SPINDLE_TURNING", "PROGRAM_STOP",
             "OPTIONAL_PROGRAM_STOP", "ENABLE_FEED_OVERRIDE", "DISABLE_FEED_OVERRIDE",
             "ENABLE_SPEED_OVERRIDE", "DISABLE_SPEED_OVERRIDE"};
-        if (name == "USE_LENGTH_UNITS") {
+        if (name == "COMMENT" && args == "\"fuzz: machine moved\"") {
+            first = true;
+        } else if (name == "USE_LENGTH_UNITS") {
             if (args.find("INCHES") != string::npos) unit = 25.4;
             else if (args.find("MM") != string::npos) unit = 1;
             else die("unknown units " + args);

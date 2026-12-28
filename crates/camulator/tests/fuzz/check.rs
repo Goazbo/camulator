@@ -10,6 +10,7 @@ use camulator::sim::Progress;
 use camulator::voxel::{create, VoxelGrid, MATERIAL};
 
 use crate::interp::{read, words, LineRead, Step};
+use crate::moved;
 use crate::truth::{truth, Truth};
 use crate::Events;
 
@@ -20,6 +21,8 @@ pub struct Extra {
     pub finer: Option<f64>,
     /// Compare runs with other worker counts and slabs.
     pub split: Option<(usize, u64)>,
+    /// Chooses the place the machine is moved to.
+    pub seed: u64,
 }
 
 struct Quiet;
@@ -78,7 +81,10 @@ pub fn check(job: &Job, extra: Extra, events: &mut Events) -> Result<bool, Strin
     // The stock first: that matters most.
     let texts = [job.gcode.as_str(), done.gcode.as_str()];
     let grids = [&before.grid, &done.simulation.grid];
-    stock(job, texts, &input, &output, grids, None, events)?;
+    stock(job, Some(texts), &input, &output, grids, None, events)?;
+    if done.gcode != job.gcode {
+        moved::check(job, extra, texts, events)?;
+    }
     if !done.report.passed {
         return Err(failed_report(job, &before, &done, &input, &output));
     }
@@ -98,7 +104,8 @@ pub fn check(job: &Job, extra: Extra, events: &mut Events) -> Result<bool, Strin
         events.add("compared on a finer grid".into());
         // Air is decided on the job's voxels, so what is thinner than those may
         // differ on finer ones.
-        stock(&fine, texts, &input, &output, [&a.grid, &b.grid], Some(0.87 * job.voxel), events)?;
+        let thick = Some(0.87 * job.voxel);
+        stock(&fine, Some(texts), &input, &output, [&a.grid, &b.grid], thick, events)?;
     }
     if let Some((workers, slab_bytes)) = extra.split {
         same_when_split(job, workers, slab_bytes, &before, &done)?;
@@ -196,7 +203,7 @@ fn failed_report(
 }
 
 /// Positions closer than this are the same, given how the output is written.
-fn tolerance(job: &Job) -> f64 {
+pub fn tolerance(job: &Job) -> f64 {
     // A line that would be too long loses decimals.
     match job.machine.dialect.max_line_length {
         Some(_) => 1.5 * 10f64.powi(-i32::from(job.machine.decimals)),
@@ -207,9 +214,10 @@ fn tolerance(job: &Job) -> f64 {
 /// Voxels that are material after one program and not after the other, judged
 /// by the exact shapes: a real difference, or a simulation that is wrong. With
 /// `thick`, a difference only counts if all that is within that far differs.
-fn stock(
+/// Without `texts`, the number of a voxel is the line that cut it.
+pub fn stock(
     job: &Job,
-    texts: [&str; 2],
+    texts: Option<[&str; 2]>,
     input: &[LineRead],
     output: &[LineRead],
     [a, b]: [&VoxelGrid; 2],
@@ -255,8 +263,8 @@ fn stock(
             differ.len(),
             grid(a),
             grid(b),
-            owner(job, texts[0], a.get(x, y, z)),
-            owner(job, texts[1], b.get(x, y, z)),
+            owner(job, texts.map(|t| t[0]), a.get(x, y, z)),
+            owner(job, texts.map(|t| t[1]), b.get(x, y, z)),
         );
         if was != Truth::Edge && is != Truth::Edge && was != is {
             // Past the stock's faces there is nothing to be thick.
@@ -282,10 +290,11 @@ fn stock(
 }
 
 /// For a message only: the line of the segment that cut a voxel.
-fn owner(job: &Job, text: &str, value: u32) -> String {
+fn owner(job: &Job, text: Option<&str>, value: u32) -> String {
     if value == MATERIAL {
         return "none".into();
     }
+    let Some(text) = text else { return value.to_string() };
     let program = camulator::gcode::parse(text, job.start, &job.machine.dialect);
     let segments = program.and_then(|p| {
         camulator::segment::split(&p, &job.machine, &job.stock, job.granularity, &|| false)
@@ -522,6 +531,13 @@ impl Relink {
 }
 
 /// The output's moves are the wanted ones, in order.
+/// The community firmware would run an arc in G93 that is shorter than the
+/// pieces it cuts arcs into at speed 0, so emit writes such a piece as a line.
+fn stalls(job: &Job, wanted: &Wanted, length: f64, radius: f64) -> bool {
+    let piece = 2.0 * (0.002 * (2.0 * radius - 0.002).max(0.002)).sqrt();
+    wanted.inverse && job.machine.dialect.firmware.seek_rate().is_some() && length < 1.02 * piece
+}
+
 fn same_moves(job: &Job, wanted: &[Wanted], output: &[LineRead]) -> Result<(), String> {
     let tol = tolerance(job);
     // Moves of no length may be left out on either side.
@@ -619,7 +635,8 @@ fn compare(job: &Job, w: &Wanted, s: &Step, tol: f64) -> Option<String> {
         }
         // A piece whose ends the controller cannot tell apart is written as G1.
         (Some((_, sweep, radius)), None)
-            if sweep.abs() * radius < 1.1 * 10f64.powi(-i32::from(job.machine.decimals)) => {}
+            if sweep.abs() * radius < 1.1 * 10f64.powi(-i32::from(job.machine.decimals))
+                || stalls(job, w, sweep.abs() * radius, radius) => {}
         _ => return Some("arc and line mixed up".into()),
     }
     if let Some((minutes, slow)) = w.minutes {
@@ -851,7 +868,10 @@ fn bounds(
                     ));
                 }
             }
-            if at[2] < retract - tol && !steps.iter().any(|s| is_above(s, at, tol)) {
+            // A line for a tiny arc, see stalls(), is this far beside it.
+            let community = job.machine.dialect.firmware.seek_rate().is_some();
+            let chord = if community && step.inverse && step.arc.is_none() { 0.002 } else { 0.0 };
+            if at[2] < retract - tol && !steps.iter().any(|s| is_above(s, at, tol + chord)) {
                 return Err(format!(
                     "goes where the input never went: output line {} at {at:?}, below {retract}",
                     step.line + 1
