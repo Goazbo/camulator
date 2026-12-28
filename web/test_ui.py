@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Clicks through the web UI in headless Chrome. Standard library only.
 
-    web/test_ui.py [SHOTS]
+    web/test_ui.py [SHOTS] [--only NAME]
 
 Needs target/release/camulator (cargo build --release -p camulator-cli) and
 Google Chrome. Starts its own server and browser with temporary directories.
-Screenshots go to the directory SHOTS, if given.
+Screenshots go to the directory SHOTS, if given. It runs in steps that do not
+depend on each other; --only runs one of them.
 """
+import argparse
 import base64
 import fcntl
 import json
@@ -15,14 +17,14 @@ import re
 import select
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates/camulator/tests/data"
-SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+SHOTS = None  # directory for screenshots, from the command line
 CHROME = shutil.which("google-chrome") or shutil.which("chromium")
 
 
@@ -1104,15 +1106,86 @@ def machine_editor(b, work):
     b.wait("!document.querySelector('#machineEditor').open")
 
 
-def flow(b, url, work, server_box):
+# The steps. Each has a server of its own with the job it starts from, so that it
+# can be run alone.
+
+FLAT6 = {"id": "tool1", "name": "Flat 6", "shape": {"Flat": {"diameter": 6}}}
+BALL3 = {"id": "tool2", "name": "Ball 3", "shape": {"Ball": {"diameter": 3}}}
+SERVERS = []  # of the step that runs
+
+
+def fetch(url, method="GET", body=None):
+    data = None if body is None else json.dumps(body).encode()
+    with urllib.request.urlopen(urllib.request.Request(url, data, method=method), timeout=30) as answer:
+        text = answer.read()
+    return json.loads(text) if text else None
+
+
+def open_page(b, work, job=None, tools=(FLAT6, BALL3)):
+    """A fresh server with these tools and, if given, `job(job, presets)` applied
+    to its first job; and the page on it. Returns its address."""
+    data = work / "data"
+    machines = data / "camulator/machines"
+    machines.mkdir(parents=True)
+    for profile in (ROOT / "machines").glob("*.json"):
+        shutil.copy(profile, machines)
+    (data / "camulator/tools.json").write_text(json.dumps({"tools": list(tools)}))
+    server, url = serve(data)
+    SERVERS.append(server)
+    if job:
+        first = fetch(url + "/api/job")
+        job(first, fetch(url + "/api/presets"))
+        fetch(url + "/api/job", "PUT", first)
+    # A port may be used again, and with it what the page has stored.
+    b.call("Storage.clearDataForOrigin", origin=url, storageTypes="all")
     b.call("Page.navigate", url=url)
-    status(b, "Ready")
+    b.wait("document.querySelector('#status')?.textContent === 'Ready'")
     b.wait("document.querySelector('#memory').textContent")  # the last thing to load
+    return url
+
+
+def program(name):
+    return (DATA / name).read_bytes().decode()
+
+
+def pocket(job, presets):
+    """The 3 axis program, ready to simulate."""
+    job.update(gcode=program("gen_3axis_pocket_air.nc"), tools={"1": FLAT6}, voxel=0.25)
+    job["stock"].update(shape={"Box": {"x": 60, "y": 40, "z": 10}}, xy_zero=[0, -20])
+    job["start"][2] = 30
+    job["analysis"]["air_margin"] = 0.25
+    job["optimize"]["plunge_feed"] = 150
+
+
+def run(b, button, word):
+    b.wait(f"!document.querySelector('{button}').disabled")
+    b.click(button)
+    status(b, word)
+
+
+def simulate(b):
+    run(b, "#simulate", "Simulated")
+    b.wait("document.querySelector('#summary table') && document.querySelector('#histogram button')")
+    b.wait("!document.querySelector('#viewNote').textContent")
+
+
+def optimize(b):
+    simulate(b)
+    run(b, "#optimize", "Optimized")
+    b.wait("document.querySelector('#report table') && !document.querySelector('#save').disabled")
+
+
+def empty_page(b, work):
+    open_page(b, work, tools=())
     assert disabled(b, "#simulate") and disabled(b, "#optimize") and disabled(b, "#save")
     sections(b)
     tooltips(b)
 
-    # The library: two tools.
+
+def setup(b, work):
+    """From nothing to a job that can be simulated: the library, the file, the
+    stock, the tool."""
+    open_page(b, work, tools=())
     b.click("#editTools")
     for name, kind, diameter in (("Flat 6", "Flat", 6), ("Ball 3", "Ball", 3)):
         b.click("#libAdd")
@@ -1127,11 +1200,11 @@ def flow(b, url, work, server_box):
 
     # The 3 axis program.
     b.files("#file", DATA / "gen_3axis_pocket_air.nc")
-    for name, value in (("stock.shape.Box.x", 60), ("stock.shape.Box.y", 40), ("stock.shape.Box.z", 10),
-                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", -20), ("start.2", 30),
-                        ("voxel", 0.25), ("analysis.air_margin", 0.25),
-                        ("optimize.plunge_feed", 150)):
-        b.enter(path(name), value)
+    for name, number in (("stock.shape.Box.x", 60), ("stock.shape.Box.y", 40), ("stock.shape.Box.z", 10),
+                         ("stock.xy_zero.0", 0), ("stock.xy_zero.1", -20), ("start.2", 30),
+                         ("voxel", 0.25), ("analysis.air_margin", 0.25),
+                         ("optimize.plunge_feed", 150)):
+        b.enter(path(name), number)
     # The retract height: empty is the recommended one, shown in the field.
     assert b.js("document.querySelector('#retract').value") == ""
     b.wait("document.querySelector('#retract').placeholder !== ''")
@@ -1146,10 +1219,11 @@ def flow(b, url, work, server_box):
     b.wait("!document.querySelector('#simulate').disabled")
     assert "MB" in text(b, "#memory")
 
-    b.click("#simulate")
-    status(b, "Simulated")
-    b.wait("document.querySelector('#summary table') && document.querySelector('#histogram button')")
-    b.wait("!document.querySelector('#viewNote').textContent")
+
+def simulation(b, work):
+    """The results: tabs, slider, colors, histogram, links, the view."""
+    open_page(b, work, pocket)
+    simulate(b)
     assert "Chuck, clamps and soft jaws are not checked." in text(b, "#results")
     keyboard_tabs(b)
     assert not seen(b, "#serious button") and flag(b, "simulation") == ""
@@ -1218,9 +1292,12 @@ def flow(b, url, work, server_box):
     b.shot("above", "#canvasBox")
     print("shades from above:", shades)
     assert shades > 6, shades  # 4 without the depth: two colors, the marked line and its edge
-    b.click("#colorLoad")
 
-    # The tool paths: every move that cuts, as far as the slider.
+
+def tool_paths(b, work):
+    """Every move that cuts, as far as the slider."""
+    open_page(b, work, pocket)
+    simulate(b)
     picture = """new Promise((done) => {
         document.querySelector("#fit").click();
         requestAnimationFrame(() => {
@@ -1258,12 +1335,20 @@ def flow(b, url, work, server_box):
     b.sleep(0.5)
     assert b.js(picture) == without
 
+
+def view_bar(b, work):
+    open_page(b, work, pocket)
+    simulate(b)
     bar_height(b)
 
-    # Optimize, save.
-    b.click("#optimize")
-    status(b, "Optimized")
-    b.wait("document.querySelector('#report table') && !document.querySelector('#save').disabled")
+
+def optimize_and_save(b, work):
+    """Also: a reload brings everything back."""
+    # The file is opened in the page, which then knows its name.
+    open_page(b, work, lambda job, presets: (pocket(job, presets), job.update(gcode="")))
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    b.wait("document.querySelector('#fileInfo').textContent.includes('pocket_air')")
+    optimize(b)
     assert selected_tab(b) == "optimization"
     for name in ("simulation", "load", "optimization"):
         show_tab(b, name)
@@ -1289,7 +1374,6 @@ def flow(b, url, work, server_box):
     show_tab(b, "simulation")
     print("summary:", " ".join(text(b, "#summary").split()))
 
-    # A reload brings everything back.
     b.call("Page.reload")
     b.sleep(0.5)
     status(b, "Optimized")
@@ -1298,9 +1382,16 @@ def flow(b, url, work, server_box):
     assert b.js(f"document.querySelector('{path('voxel')}').value") == "0.25"
     assert "gen_3axis_pocket_air.nc: 92 lines" in text(b, "#fileInfo")
 
+
+def load_limit(b, work):
+    open_page(b, work, pocket)
+    optimize(b)
     slow_down(b)
 
-    # Changes to the tool library are not lost without a question.
+
+def library_discard(b, work):
+    """Changes to the tool library are not lost without a question."""
+    open_page(b, work, pocket)
     b.click("#editTools")
     b.click("#libAdd")
     b.click("#libClose")
@@ -1313,7 +1404,11 @@ def flow(b, url, work, server_box):
     b.click("#ask button[value=yes]")
     b.wait("!document.querySelector('#library').open")
 
-    # A failed verification cannot be had from outside, so the page is told one.
+
+def failed_verification(b, work):
+    """It cannot be had from outside, so the page is told one."""
+    open_page(b, work, pocket)
+    simulate(b)
     b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
         const answer = await real(url, options);
         if (url !== "/api/optimized") return answer;
@@ -1340,8 +1435,13 @@ def flow(b, url, work, server_box):
     b.sleep(0.5)
     assert any(u.endswith("gcode?override=true") for _, u in b.requests)
     b.shot("failed_report")
-    # A job that is slow to arrive: until it is there, nothing can be entered,
-    # as it would be lost when the job fills the fields.
+
+
+def late_job(b, work):
+    """A job that is slow to arrive: until it is there, nothing can be entered,
+    as it would be lost when the job fills the fields."""
+    open_page(b, work, pocket)
+    optimize(b)
     slow = b.call("Page.addScriptToEvaluateOnNewDocument", source="""const real = window.fetch;
         window.fetch = (url, options) => url === "/api/job" && (options?.method ?? "GET") === "GET"
             ? new Promise((done) => setTimeout(done, 2000)).then(() => real(url, options))
@@ -1352,6 +1452,11 @@ def flow(b, url, work, server_box):
     assert b.js("document.querySelector('#lock').disabled"), "the fields are open without a job"
     b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
     b.wait("!document.querySelector('#lock').disabled")
+
+
+def serious_and_change(b, work):
+    open_page(b, work, pocket)
+    b.wait("!document.querySelector('#simulate').disabled")
     serious(b)
 
     # A change discards the results.
@@ -1361,7 +1466,11 @@ def flow(b, url, work, server_box):
     assert not seen(b, "#serious button") and flag(b, "simulation") == flag(b, "optimization") == ""
     assert disabled(b, "#save") and disabled(b, "#optimize")
 
-    # A long run locks the setup and can be cancelled.
+
+def cancel_and_memory(b, work):
+    """A long run locks the setup and can be cancelled."""
+    open_page(b, work, pocket)
+    b.enter(path("stock.shape.Box.z"), 11)
     b.enter(path("voxel"), 0.07)
     assert b.js(f"document.querySelector('{path('analysis.air_margin')}').value") == "0.07", "the margin follows"
     b.wait("document.querySelector('#memory').textContent.includes('GB') && !document.querySelector('#simulate').disabled")
@@ -1373,9 +1482,10 @@ def flow(b, url, work, server_box):
     assert not b.js("document.querySelector('#lock').disabled")
     b.enter(path("voxel"), 0.005)
     b.wait("document.querySelector('#memory').className === 'warn'")
-    b.enter(path("voxel"), 0.25)
 
-    # Bad files.
+
+def bad_files(b, work):
+    open_page(b, work, pocket)
     bad = work / "drill.nc"
     bad.write_text("G21 G90\nT1 M6\nG81 X1 Y1 Z-1 R2 F100\n")
     b.files("#file", bad)
@@ -1390,9 +1500,15 @@ def flow(b, url, work, server_box):
     b.wait("document.querySelector('#message').textContent.includes('not UTF-8')")
     assert "drill.nc" in text(b, "#fileInfo")
 
+
+def gcode_colors(b, work):
+    open_page(b, work, pocket)
     tokens(b, work)
 
-    # Markup in a file stays text; 286000 lines, dropped on the page.
+
+def long_program(b, work):
+    """Markup in a file stays text; 286000 lines, dropped on the page."""
+    open_page(b, work, pocket)
     b.js("""(() => { const lines = ["(<img src=x onerror=console.error(1)>)", "G21 G90", "T1 M6"];
         for (let i = 0; i < 286000; i++) lines.push(`N${i} G1 X${i % 7}.125 Y-1.5 Z-0.25 A90 F600 (c)`);
         const data = new DataTransfer();
@@ -1417,14 +1533,17 @@ def flow(b, url, work, server_box):
     print(f"rows of one scroll: median {times[20]:.1f} ms, most {times[-1]:.1f} ms")
     assert times[20] < 8, times
 
-    # 4 axis on the rotary machine.
+
+def four_axis(b, work):
+    """On the rotary machine: what comes with the program, the Tab key, a run."""
+    open_page(b, work, pocket)
     b.files("#file", DATA / "gen_4axis_air_toolchange.nc")
     b.enter("#shape", "Cylinder", "change")
     b.enter("#zzero", "Centerline", "change")
-    for name, value in (("stock.shape.Cylinder.length", 40), ("stock.shape.Cylinder.diameter", 20),
-                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 40), ("voxel", 0.2),
-                        ("analysis.air_margin", 0.2)):
-        b.enter(path(name), value)
+    for name, number in (("stock.shape.Cylinder.length", 40), ("stock.shape.Cylinder.diameter", 20),
+                         ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 40), ("voxel", 0.2),
+                         ("analysis.air_margin", 0.2)):
+        b.enter(path(name), number)
     b.enter("#machine", b.js("[...document.querySelector('#machine').options].find(o => o.text.includes('Z1')).value"), "change")
     b.wait("!document.querySelector('#rotary').hidden && document.querySelector('#tool2') !== null")
     # What comes with the program is offered after the user's own, and marked.
@@ -1457,12 +1576,7 @@ def flow(b, url, work, server_box):
     b.click("#endless")
     b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.machine.rotary.endless === true)")
     tabbing(b)
-    b.wait("!document.querySelector('#simulate').disabled")
-    b.click("#simulate")
-    status(b, "Simulated")
-    b.click("#optimize")
-    status(b, "Optimized")
-    b.wait("document.querySelector('#report table') && document.querySelector('#histogram button')")
+    optimize(b)
     b.sleep(1)
     print("4 axis:", " ".join(text(b, "#report").split()))
     b.shot("rotary")
@@ -1473,51 +1587,103 @@ def flow(b, url, work, server_box):
     b.sleep(0.5)
     b.shot("dark")
 
+
+def several_tools(b, work):
+    open_page(b, work, pocket)
     two_tools(b, work)
+
+
+def inverse_time_feed(b, work):
+    open_page(b, work, pocket)
     inverse_time(b, work)
 
+
+def machine_of_the_job(b, work):
+    open_page(b, work, pocket)
     edited_machine(b)
+
+
+def machine_profiles(b, work):
+    open_page(b, work, pocket)
     machine_editor(b, work)
 
-    errors = list(b.errors)
 
-    # A server that was restarted has a fresh job.
-    server_box[0].kill()
-    server_box[0].wait()
+def restart(b, work):
+    """A server that was restarted has a fresh job."""
+    url = open_page(b, work, pocket)
+    optimize(b)
+    check_errors(b)
+    SERVERS[0].kill()
+    SERVERS[0].wait()
     status(b, "Disconnected, trying again")
     assert disabled(b, "#simulate") and b.js("document.querySelector('#lock').disabled")
-    server_box[0], _ = serve(work / "data", url.removeprefix("http://"))
+    SERVERS[0], _ = serve(work / "data", url.removeprefix("http://"))
     status(b, "Ready")
     b.wait("document.querySelector('#fileInfo').textContent === 'No file loaded.'")
     assert not b.js("!!document.querySelector('#summary table, #report table')")
-    return errors
+    b.errors.clear()  # of the time without a server
+
+
+STEPS = [empty_page, setup, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
+         library_discard, failed_verification, late_job, serious_and_change, cancel_and_memory,
+         bad_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
+         machine_of_the_job, machine_profiles, restart]
+
+
+def check_errors(b):
+    """No errors in the console. Chrome logs the 400 of the estimate for a bad
+    file or a bad value itself."""
+    unexpected = [e for e in b.errors if "status of 400" not in e]
+    assert not unexpected, unexpected
+    b.errors.clear()
 
 
 def main():
+    names = [step.__name__ for step in STEPS]
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("shots", nargs="?", type=Path, help="directory for screenshots")
+    parser.add_argument("--only", choices=names, metavar="NAME", help="one step: " + ", ".join(names))
+    args = parser.parse_args()
+    global SHOTS
+    SHOTS = args.shots
     work = Path(tempfile.mkdtemp(prefix="camulator-ui-"))
-    machines = work / "data/camulator/machines"
-    machines.mkdir(parents=True)
-    for profile in (ROOT / "machines").glob("*.json"):
-        shutil.copy(profile, machines)
-    server, url = serve(work / "data")
-    server_box = [server]
     browser = None
+    name = None
     try:
         browser = Browser(work / "chrome")
-        errors = flow(browser, url, work, server_box)
-        # Chrome logs the 400 of the estimate for the bad file itself.
-        unexpected = [e for e in errors if "status of 400" not in e]
-        print("console errors:", unexpected or "none", f"(and {len(errors) - len(unexpected)} expected 400)")
-        assert not unexpected
+        for step in STEPS:
+            name = step.__name__
+            if args.only not in (None, name):
+                continue
+            print("step", name, flush=True)
+            browser.requests.clear()
+            browser.call("Emulation.clearDeviceMetricsOverride")
+            browser.call("Emulation.setEmulatedMedia", features=[])
+            (work / name).mkdir()
+            step(browser, work / name)
+            check_errors(browser)
+            # Away from the page first, so that it does not miss its server.
+            browser.call("Page.navigate", url="about:blank")
+            stop_servers()
+            browser.errors.clear()
         print("passed")
+    except BaseException:
+        print("FAILED in step", name, flush=True)
+        raise
     finally:
         if browser:
             browser.process.kill()
             browser.process.wait()
-        server_box[0].kill()
-        server_box[0].wait()
+        stop_servers()
         time.sleep(0.5)
         shutil.rmtree(work, ignore_errors=True)
+
+
+def stop_servers():
+    for server in SERVERS:
+        server.kill()
+        server.wait()
+    SERVERS.clear()
 
 
 if __name__ == "__main__":
