@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 
 use camulator::analysis::Settings;
 use camulator::job::Job;
-use camulator::machine::{Dialect, FeedRule, Firmware, Machine, RotaryAxis};
+use camulator::gcode::{Dialect, Firmware};
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{OptimizeSettings, SlowDown};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};

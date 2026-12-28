@@ -2,7 +2,8 @@
 
 use crate::gcode::{Motion, Move, Program};
 use crate::geom::{Error, LineId, Result};
-use crate::machine::{Feed, Machine};
+use crate::gcode::Feed;
+use crate::machine::Machine;
 use crate::optimize::{check_mm, rapid_keeps_to_path, Cursor, Plan, Replacement};
 
 pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {

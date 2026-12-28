@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use camulator::analysis::Settings;
 use camulator::job::Job;
-use camulator::machine::{Dialect, Machine};
+use camulator::gcode::Dialect;
+use camulator::machine::Machine;
 use camulator::optimize::{OptimizeSettings, SlowDown};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::tool::{CutterShape, Tool};

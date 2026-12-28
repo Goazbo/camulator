@@ -4,10 +4,9 @@ use super::arc;
 use super::block::{check_smoothieware, without_bom, Block, DropTurns, LineResult, G92};
 use super::{
     after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
-    Warning, AXIS_LETTERS, SAME,
+    Warning, AXIS_LETTERS, SAME, Feed, Firmware,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
-use crate::machine::{Feed, Firmware};
 
 /// The most lines of one program. Each takes a few hundred bytes.
 const MAX_LINES: usize = 5_000_000;

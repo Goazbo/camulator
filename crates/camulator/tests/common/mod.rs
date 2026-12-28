@@ -11,7 +11,8 @@ use std::thread::ThreadId;
 use std::time::Duration;
 
 use camulator::geom::{Axes, Pose, SegmentId, Vec3};
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::gcode::Dialect;
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{Cursor, Edit, Replacement};
 use camulator::segment::{Path, Segment};
 use camulator::sim::Progress;

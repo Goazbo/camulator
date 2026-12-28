@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::analysis::{Analysis, Class};
 use crate::gcode::{Motion, Move, Program};
 use crate::geom::{positive, sane, zero_or_more, Axes, Error, LineId, MoveId, Result, Vec3};
-use crate::machine::{Feed, Machine};
+use crate::gcode::Feed;
+use crate::machine::Machine;
 use crate::segment::{Path, Segment};
 use crate::stock::Stock;
 

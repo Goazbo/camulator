@@ -4,7 +4,8 @@ use std::f64::consts::PI;
 
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose, Vec3};
-use camulator::machine::{Dialect, FeedRule, Machine, RotaryAxis};
+use camulator::gcode::Dialect;
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::segment::{split, Path, Segment};
 use camulator::stock::{Stock, StockShape};
 

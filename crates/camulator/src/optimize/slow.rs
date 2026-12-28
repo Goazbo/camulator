@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 use super::{editable, Cursor, Edit, Planner, Replacement, SlowDown};
 use crate::analysis::Analysis;
 use crate::geom::Result;
-use crate::machine::{Feed, FeedRule};
+use crate::gcode::Feed;
+use crate::machine::FeedRule;
 use crate::segment::Segment;
 
 /// Speeds are whole powers of this share of the present one.

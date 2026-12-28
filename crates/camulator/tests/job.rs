@@ -11,7 +11,8 @@ use camulator::geom::{Axes, LineId};
 use camulator::job::{
     estimate_bytes, save_gcode, Job, Limits, Optimized, Simulation, Stops,
 };
-use camulator::machine::{Dialect, Feed, FeedRule, Firmware, Machine, RotaryAxis};
+use camulator::gcode::{Dialect, Feed, Firmware};
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::optimize::{
     heights, line_fates, Heights, LineFate, OptimizeSettings, Plan, Replacement, SlowDown,
 };
@@ -1845,7 +1846,7 @@ fn problems(job: &Job) -> Vec<(String, Option<LineId>, bool)> {
 fn every_problem_of_a_job_is_listed() {
     let of = |setting: &str, line, simulate| (setting.to_string(), line, simulate);
     type Change = fn(&mut Job);
-    let cases: [(&str, Change, Vec<_>); 8] = [
+    let cases: [(&str, Change, Vec<_>); 10] = [
         (SLOT, |_| {}, vec![]),
         // An empty program is not a problem.
         ("", |_| {}, vec![]),
@@ -1896,6 +1897,13 @@ fn every_problem_of_a_job_is_listed() {
         ]),
         (SLOT, |j| j.stock = box_stock(20.0, 10.0, 0.0, [0.0, 0.0]), vec![of("stock", None, true)]),
         (SLOT, |j| j.machine.max_rate[0] = 0.0, vec![of("machine", None, true)]),
+        // Once, though the program cannot be parsed with it either.
+        (SLOT, |j| j.machine.dialect.drop_turns = Some("hello".into()), vec![
+            of("machine", None, true),
+        ]),
+        (SLOT, |j| j.machine.dialect.return_a = Some("hello".into()), vec![
+            of("machine", None, true),
+        ]),
     ];
     for (gcode, change, wanted) in cases {
         let mut job = job(gcode);

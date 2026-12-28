@@ -33,7 +33,7 @@ pub enum Stops {
 #[derive(Debug)]
 pub struct Checked {
     pub problems: Vec<Problem>,
-    /// None if the gcode does not parse, which is one of the problems.
+    /// None if the gcode does not parse, and then there is a problem.
     pub program: Option<Program>,
 }
 
@@ -101,9 +101,11 @@ impl Job {
         let program = match parse(&self.gcode, self.start, &self.machine.dialect) {
             Ok(program) => Some(program),
             Err(e) => {
-                let dialect = ["drop_turns ", "return_a "];
-                let of_machine = dialect.iter().any(|name| e.message.starts_with(name));
-                found.add(Simulate, if of_machine { "machine" } else { "gcode" }, Err(e));
+                // A command line that cannot be read is the machine's problem,
+                // found above.
+                if self.machine.dialect.validate().is_ok() {
+                    found.add(Simulate, "gcode", Err(e));
+                }
                 None
             }
         };

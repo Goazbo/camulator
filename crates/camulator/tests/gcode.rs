@@ -10,7 +10,7 @@ use camulator::gcode::{
     parse, ControllerState, LineContent, Motion, Move, Plane, Program, Warning,
 };
 use camulator::geom::Axes;
-use camulator::machine::{Dialect, Feed, Firmware};
+use camulator::gcode::{Dialect, Feed, Firmware};
 use common::{seeded, Random, ZERO};
 
 /// A start position with a different value on every axis.

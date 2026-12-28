@@ -360,7 +360,7 @@ mod tests {
     use super::*;
     use camulator::analysis::Analysis;
     use camulator::gcode::parse;
-    use camulator::machine::Dialect;
+    use camulator::gcode::Dialect;
     use camulator::optimize::{Heights, Plan};
     use camulator::stock::{Stock, StockShape, ZZero};
     use camulator::voxel::create;

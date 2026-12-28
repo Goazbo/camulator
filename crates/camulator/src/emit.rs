@@ -11,7 +11,8 @@ use crate::gcode::{
     Plane, Program, AXIS_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
-use crate::machine::{Feed, Machine};
+use crate::gcode::Feed;
+use crate::machine::Machine;
 use crate::optimize::{relink_path, Cursor, Edit, Plan, Replacement};
 
 mod check;

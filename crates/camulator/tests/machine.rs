@@ -3,7 +3,8 @@ mod common;
 use std::f64::consts::PI;
 
 use camulator::geom::Axes;
-use camulator::machine::{Dialect, Feed, FeedRule, Firmware, Machine, RotaryAxis};
+use camulator::gcode::{Dialect, Feed, Firmware};
+use camulator::machine::{FeedRule, Machine, RotaryAxis};
 use camulator::stock::{Stock, StockShape, ZZero};
 use common::{centerline_stock, table, TempDir, EPS, UP, ZERO};
 
@@ -355,6 +356,28 @@ fn validate_rejects_a_bad_feed_rule_or_dialect() {
     let mut m = machine(Some(table()));
     m.dialect.max_line_length = Some(0);
     assert_invalid(m);
+}
+
+/// A line that cannot be read would only fail later, with every program.
+#[test]
+fn a_command_line_that_is_none_is_not_saved() {
+    type Set = fn(&mut Machine, String);
+    let drop: Set = |m, line| m.dialect.drop_turns = Some(line);
+    let back: Set = |m, line| m.dialect.return_a = Some(line);
+    let dir = TempDir::new();
+    for (set, line, words) in [
+        (drop, "hello", "the line that drops turns"),
+        (drop, "G92.4 S0", "the line that drops turns"),
+        (drop, "", "the line that drops turns"),
+        (back, "hello", "the line that returns A"),
+        (back, "G92.4 A5 R0", "the line that returns A"),
+    ] {
+        let mut m = machine(Some(table()));
+        set(&mut m, line.to_string());
+        let error = m.save(&dir.file("m.json")).expect_err(line);
+        assert!(error.message.starts_with(words), "{line:?}: {error}");
+        assert!(!dir.file("m.json").exists(), "{line:?}");
+    }
 }
 
 // Feed rule: P = 2 pi r + 30, r from the end point's Y and Z

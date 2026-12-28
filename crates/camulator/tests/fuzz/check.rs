@@ -3,7 +3,7 @@
 use camulator::analysis::{highest_loads, Class};
 use camulator::cut::cut;
 use camulator::job::{Job, Limits, Optimized, Simulation, MISSES_STOCK};
-use camulator::machine::Feed;
+use camulator::gcode::Feed;
 use camulator::optimize::{heights, Replacement};
 use camulator::segment::Segment;
 use camulator::sim::Progress;

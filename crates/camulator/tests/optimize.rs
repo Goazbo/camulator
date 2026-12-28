@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 use camulator::analysis::{Analysis, Class, SegmentResult};
 use camulator::gcode::{parse, Motion, Program};
 use camulator::geom::{Axes, Pose};
-use camulator::machine::{Feed, Dialect, Machine};
+use camulator::gcode::{Feed, Dialect};
+use camulator::machine::Machine;
 use camulator::optimize::{
     line_fates, plan as plan_exactly, Cursor, Edit, LineFate, OptimizeSettings, Plan, Replacement,
     SlowDown,

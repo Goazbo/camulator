@@ -4,13 +4,14 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use crate::geom::{Axes, Error, LineId, MoveId, Result, Vec3};
-use crate::machine::{Dialect, Feed};
 
 mod arc;
 mod block;
+mod dialect;
 mod interpreter;
 
 use block::{a_number, without_bom, Block, DropTurns, Words, G92};
+pub use dialect::{Dialect, Feed, Firmware};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plane {
@@ -154,11 +155,7 @@ pub struct Program {
 }
 
 pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
-    let failed = |name| move |message| Error::new(format!("{name} setting: {message}"));
-    let drop_turns = dialect.drop_turns.as_deref().map(DropTurns::read);
-    let drop_turns = drop_turns.transpose().map_err(failed("drop_turns"))?;
-    let return_a = dialect.return_a.as_deref().map(DropTurns::read_return);
-    let return_a = return_a.transpose().map_err(failed("return_a"))?;
+    let [drop_turns, return_a] = dialect.commands()?;
     interpreter::run(text, start, drop_turns, return_a, dialect.firmware)
 }
 
