@@ -280,9 +280,10 @@ impl Interpreter {
 
     /// The effect of G28, G30 and G53.
     fn forget_position(&mut self, block: &Block) {
-        let all = !block.has_axes();
+        // A bare G53 moves nothing, yet to be careful all is forgotten.
+        let bare_g53 = block.machine_coords && !block.has_axes();
         for axis in 0..4 {
-            if self.mentioned[axis] && (all || block.axes[axis].is_some()) {
+            if self.mentioned[axis] && (bare_g53 || block.homes(axis)) {
                 self.state.position[axis] = None;
             }
         }

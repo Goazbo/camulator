@@ -97,13 +97,11 @@ pub(crate) fn a_line(text: &str, dialect: &Dialect) -> ALine {
         return only(OnA::Untouched);
     };
     let names_a = block.axes[3].is_some();
-    // G53 without axis words moves nothing, G28 and G30 then move all.
-    let homes = block.home && (names_a || (!block.machine_coords && !block.has_axes()));
     let bom_bytes = text.len() - code.len();
     let target = a_number(code).filter(|_| block.axes_are_targets());
     let on_a = if names_a && matches!(block.g92, Some(G92::Set)) {
         OnA::Renames
-    } else if homes {
+    } else if block.homes(3) {
         OnA::Homes
     } else if let Some(number) = target {
         OnA::MovesTo(number.start + bom_bytes..number.end + bom_bytes)

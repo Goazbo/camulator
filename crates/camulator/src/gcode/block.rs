@@ -431,6 +431,13 @@ impl Block {
         self.axes.iter().any(Option::is_some)
     }
 
+    /// Whether G28, G30 or G53 on this line moves the axis: one that it names,
+    /// or any where it names none. But a bare G53 moves nothing.
+    pub(super) fn homes(&self, axis: usize) -> bool {
+        let all = !self.has_axes() && !self.machine_coords;
+        self.home && (all || self.axes[axis].is_some())
+    }
+
     /// False when the line's axis words are not a destination.
     pub(super) fn axes_are_targets(&self) -> bool {
         !self.home && !matches!(self.g92, Some(G92::Set))
