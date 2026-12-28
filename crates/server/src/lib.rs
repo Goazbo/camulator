@@ -97,6 +97,7 @@ pub fn start(config: ServerConfig) -> Result<std::net::SocketAddr> {
     Ok(bound)
 }
 
+/// Serves every connection on a thread of its own, for as long as the program runs.
 fn accept(listener: &TcpListener, server: &Arc<Server>) {
     for stream in listener.incoming() {
         let Ok(stream) = stream else {

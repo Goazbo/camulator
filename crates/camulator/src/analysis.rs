@@ -79,9 +79,9 @@ impl Totals {
 
 /// The analysis of a simulated grid, gathered from its slabs one at a time.
 pub struct Tally {
-    /// Voxels each segment was the first to cut.
-    owned: Vec<AtomicU64>,
-    /// Whether the grown cutter of a segment that owns none touched material.
+    /// How many voxels each segment was the first to cut, by id - 1.
+    first_cuts: Vec<AtomicU64>,
+    /// Whether the grown cutter of a segment that cut none touched material.
     contact: Vec<AtomicBool>,
 }
 
@@ -89,7 +89,7 @@ impl Tally {
     /// For `count` segments.
     pub fn new(count: usize) -> Tally {
         Tally {
-            owned: (0..count).map(|_| AtomicU64::new(0)).collect(),
+            first_cuts: (0..count).map(|_| AtomicU64::new(0)).collect(),
             contact: (0..count).map(|_| AtomicBool::new(false)).collect(),
         }
     }
@@ -109,13 +109,13 @@ impl Tally {
     ) -> Result<()> {
         let workers = settings.workers.max(1);
         let stop = Stop::new(progress);
-        count_owned(grid, layers, &self.owned, workers, &stop);
+        count_first_cuts(grid, layers, &self.first_cuts, workers, &stop);
         stop.check()?;
         // Then whether those that removed nothing came close.
         for_each(segments.len(), workers, &stop, |i| {
             let segment = &segments[i];
             // Those that cut, or are already known to touch, need no look.
-            let known = self.owned[i].load(Ordering::Relaxed) > 0
+            let known = self.first_cuts[i].load(Ordering::Relaxed) > 0
                 || self.contact[i].load(Ordering::Relaxed);
             if !known && !segment.rapid {
                 let cutter = &tools[&segment.tool];
@@ -131,8 +131,10 @@ impl Tally {
         let voxel_volume = voxel_size.powi(3);
         let mut results = Vec::with_capacity(segments.len());
         let mut rapid_cuts = Vec::new();
-        for ((segment, owned), contact) in segments.iter().zip(self.owned).zip(self.contact) {
-            let voxels = owned.into_inner();
+        for ((segment, first_cut), contact) in
+            segments.iter().zip(self.first_cuts).zip(self.contact)
+        {
+            let voxels = first_cut.into_inner();
             let volume = voxels as f64 * voxel_volume;
             // A load is of a feed move; G0 has no feed to lower.
             let timed = !segment.rapid && segment.minutes > 0.0;
@@ -252,20 +254,20 @@ fn cutting_of<'a>(
     cutting_feeds(analysis, segments).filter(move |(_, segment)| segment.tool == tool)
 }
 
-/// Adds to `owned`, indexed by id - 1, the voxels of the layers that each
+/// Adds to `first_cuts`, indexed by id - 1, the voxels of the layers that each
 /// segment was the first to cut, in one pass over them. Incomplete when
 /// cancelled.
-fn count_owned(
+fn count_first_cuts(
     grid: &VoxelGrid,
     layers: Range<usize>,
-    owned: &[AtomicU64],
+    first_cuts: &[AtomicU64],
     workers: usize,
     stop: &Stop,
 ) {
     let [_, ny, nz] = grid.dims();
     // NEVER wraps around and MATERIAL is past the end.
     let add = |id: SegmentId, voxels: u64| {
-        if let Some(total) = owned.get((id as usize).wrapping_sub(1)) {
+        if let Some(total) = first_cuts.get((id as usize).wrapping_sub(1)) {
             total.fetch_add(voxels, Ordering::Relaxed);
         }
     };

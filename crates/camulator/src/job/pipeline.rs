@@ -76,9 +76,9 @@ impl Job {
             started += 1;
             Stage { progress, before: started - 1, stages }
         };
-        let simulate = |loaded: Range<usize>, of_program: &[Segment], report: Stage| {
+        let simulate = |loaded: Range<usize>, of_program: &[Segment], counted_as: Stage| {
             let grid = create_layers(&self.stock, self.voxel, loaded)?;
-            sim::run(&grid, of_program, tools, settings.workers, &report)?;
+            sim::run(&grid, of_program, tools, settings.workers, &counted_as)?;
             Ok::<_, Error>(grid)
         };
 

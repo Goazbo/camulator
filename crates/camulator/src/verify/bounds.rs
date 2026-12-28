@@ -128,6 +128,8 @@ struct Region {
 }
 
 impl Block<'_> {
+    /// Cuts a block of voxels with both programs, G0 too, and adds the lines of
+    /// the output that cut where the original cut nothing.
     fn cut_outside(
         &self,
         output: Side,

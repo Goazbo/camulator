@@ -5,9 +5,8 @@ use std::sync::OnceLock;
 
 use camulator::analysis::Settings;
 use camulator::emit::emit;
-use camulator::gcode::{parse, Motion, Program};
+use camulator::gcode::{parse, Feed, Motion, Program};
 use camulator::job::Job;
-use camulator::gcode::Feed;
 use camulator::machine::Machine;
 use camulator::optimize::{OptimizeSettings, Plan, SlowDown};
 use camulator::sim::Progress;

@@ -66,6 +66,7 @@ pub(crate) fn serve(server: &Arc<Server>, stream: TcpStream) {
     connection.answer(&response);
 }
 
+/// Picks what answers the path and method of a request.
 fn route(server: &Arc<Server>, head: &Head, body: &[u8]) -> Answer {
     let method = head.method.as_str();
     match head.path.as_str() {
@@ -153,6 +154,7 @@ fn get_job(server: &Server) -> Answer {
     ok(serde_json::to_value(&*job).map_err(bad_file)?)
 }
 
+/// Replaces the job; the results that no longer fit it are dropped.
 fn put_job(server: &Server, body: &[u8]) -> Answer {
     let job: Job = serde_json::from_slice(body)
         .map_err(|e| Failure::new(400, format!("not a job: {e}")))?;
@@ -190,6 +192,8 @@ fn simulate_alike(one: &Job, other: &Job) -> bool {
         && *analysis == other.analysis
 }
 
+/// What the page shows before a run: the memory it takes, what is wrong, the
+/// retract heights and where the program lies.
 fn estimate(server: &Server) -> Answer {
     let job = current_job(server);
     let checked = job.check();
@@ -232,6 +236,7 @@ fn get_tools(server: &Server) -> Answer {
     ok(serde_json::to_value(library).map_err(bad_file)?)
 }
 
+/// Replaces the whole tool library.
 fn put_tools(server: &Server, body: &[u8]) -> Answer {
     let refused = |message: String| Failure::new(400, message);
     let library: ToolLibrary =
@@ -265,6 +270,7 @@ fn list_machines(dir: &Path) -> Result<Vec<(String, PathBuf)>, Failure> {
     machine_files(dir).map_err(|e| bad_file(format!("cannot read {}: {e}", dir.display())))
 }
 
+/// The user's machine files, and which of them cannot be read.
 fn get_machines(server: &Server) -> Answer {
     let mut machines = Vec::new();
     // A file that cannot be read does not hide the others.
@@ -278,6 +284,7 @@ fn get_machines(server: &Server) -> Answer {
     ok(json!({"machines": machines, "broken": broken}))
 }
 
+/// Saves a machine to a new file or over one that is there.
 fn put_machine(server: &Server, segment: &str, body: &[u8]) -> Answer {
     let (name, listed) = find_machine(server, segment)?;
     let path = match listed {
@@ -427,6 +434,7 @@ fn segments(server: &Server) -> Answer {
     ok(results::segments(&*simulation(server)?))
 }
 
+/// The lines with a load in a range, for a click on the histogram.
 fn lines(server: &Server, head: &Head) -> Answer {
     let load = |name| {
         let value = head.query(name).and_then(|v| v.parse::<f64>().ok());
@@ -441,6 +449,7 @@ fn lines(server: &Server, head: &Head) -> Answer {
     ok(results::lines(&*simulation(server)?, tool, from, to))
 }
 
+/// The stock for the 3D view, before or after optimizing, at some time.
 fn result_mesh(server: &Server, head: &Head) -> Answer {
     fn number<T: std::str::FromStr>(head: &Head, name: &str, absent: T) -> Result<T, Failure> {
         let message = || Failure::new(400, format!("\"{name}\" must be a whole number"));
@@ -477,6 +486,7 @@ fn optimization(server: &Server) -> Result<Arc<Optimized>, Failure> {
     optimized.ok_or_else(no_optimized)
 }
 
+/// The verification report and the fate of each line.
 fn optimized(server: &Server) -> Answer {
     let (before, after) = {
         let state = server.state();
@@ -486,6 +496,8 @@ fn optimized(server: &Server) -> Answer {
     ok(results::optimized(&before, &after))
 }
 
+/// The new program, as a file to download. Refused if it failed the
+/// verification, unless "override" says so.
 fn optimized_gcode(server: &Server, head: &Head) -> Answer {
     let override_check = match head.query("override") {
         None | Some("false") => false,

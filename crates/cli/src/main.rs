@@ -146,6 +146,7 @@ fn is_broken_pipe(error: &(dyn std::error::Error + 'static)) -> bool {
     io_error.is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
 }
 
+/// Does what the command asks for.
 fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
     match command {
         Command::Help => writeln!(out, "{USAGE}")?,
@@ -189,6 +190,7 @@ fn run(command: Command, out: &mut dyn Write, err: &mut dyn Write) -> Outcome {
     Ok(())
 }
 
+/// The job of the file, with the other program if one is given.
 fn load(input: &Input) -> Outcome<Job> {
     let mut job = Job::load(&input.job)
         .map_err(|e| gcode_as_job(&input.job).unwrap_or_else(|| e.to_string()))?;
@@ -225,6 +227,7 @@ fn check_not_an_input(out: &Path, input: &Input) -> Outcome {
     Ok(())
 }
 
+/// Simulates and passes on what the parser warns of.
 fn simulate(job: &Job, err: &mut dyn Write) -> Outcome<Simulation> {
     let simulation = with_progress("simulating", |p| job.simulate(p))?;
     for warning in &simulation.program.warnings {

@@ -139,7 +139,8 @@ impl Job {
         for (name, field, gap) in gaps {
             if gap < MIN_GAP {
                 let error = Error::new(format!(
-                    "a {name} of {gap} mm is risky: G0 would come too close to the stock; use at least {MIN_GAP} mm"
+                    "a {name} of {gap} mm is risky: G0 would come too close to the stock; \
+                     use at least {MIN_GAP} mm"
                 ));
                 found.add(Optimize, format!("optimize.{field}"), Err(error));
             }
@@ -188,7 +189,8 @@ impl Job {
         // Rounding error must not refuse a voxel of exactly half.
         if 2.0 * self.voxel > thinnest * (1.0 + 1e-9) {
             return Err(Error::new(format!(
-                "the stock is only {thinnest} mm thick, less than 2 voxels; use a voxel size of at most {} mm",
+                "the stock is only {thinnest} mm thick, less than 2 voxels; \
+                 use a voxel size of at most {} mm",
                 thinnest / 2.0
             )));
         }
