@@ -104,8 +104,11 @@
     </span>
     <label class="check"><input id="colorLoad" type="checkbox" checked> Color by load</label>
     <button id="fit">Fit view</button>
-    <label class="check" data-tip="Draws every move that cuts, as a line of the tool tip. With a number, only the heaviest: 99 shows the heaviest 1% of each tool's cutting time."><input id="paths" type="checkbox"> Tool paths</label>
-    <span id="percentiles" class="segmented off" role="group" aria-label="Load percentile from which tool paths are shown"></span>
+    <!-- Together, so that no row holds only the percentiles, which may not show. -->
+    <span id="toolPaths">
+      <label class="check" data-tip="Draws every move that cuts, as a line of the tool tip. With a number, only the heaviest: 99 shows the heaviest 1% of each tool's cutting time."><input id="paths" type="checkbox"> Tool paths</label>
+      <span id="percentiles" class="segmented off" role="group" aria-label="Load percentile from which tool paths are shown"></span>
+    </span>
   </div>
   <div id="canvasBox"><canvas id="view" aria-label="Stock in 3D"></canvas><p id="viewNote">Simulate to see the stock.</p>
     <div id="legend" hidden>

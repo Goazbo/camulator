@@ -384,11 +384,18 @@ def tabbing(b):
 
 def bar_height(b):
     """The bar above the picture keeps its height, so that the picture stays."""
-    for wide, high in ((1400, 900), (1920, 1080), (1000, 700)):
+    for wide, high in ((1400, 900), (1920, 1080), (1000, 700), (900, 700)):
         b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
         b.sleep(0.3)
         places = lambda: (b.rect("#center .bar")[3], b.rect("#canvasBox"))
         first = places()
+        # No row of the bar is empty while the percentiles are not shown.
+        under = b.js("""(() => { const bar = document.querySelector('#center .bar');
+            const lowest = Math.max(...[...bar.querySelectorAll('button, input')]
+                .filter((e) => getComputedStyle(e).visibility === 'visible')
+                .map((e) => e.getBoundingClientRect().bottom));
+            return bar.getBoundingClientRect().bottom - lowest; })()""")
+        assert under < 16, (wide, under)
         for control in ("#paths", "#percentiles button:nth-child(2)", "#percentiles button:first-child",
                         "#colorLoad", "#colorLoad", "#paths"):
             b.click(control)
@@ -401,6 +408,16 @@ def bar_height(b):
         b.shot(f"size_{wide}")
         b.click("#percentiles button:first-child")
         b.click("#paths")
+    # A window too narrow for the three columns scrolls; nothing covers anything.
+    b.call("Emulation.setDeviceMetricsOverride", width=600, height=700, deviceScaleFactor=1, mobile=False)
+    b.sleep(0.3)
+    assert b.js("document.documentElement.scrollWidth") == 800, b.js("document.documentElement.scrollWidth")
+    left, center, side = (b.rect(s) for s in ("#setup", "#center", "#side"))
+    assert left[0] + left[2] <= center[0] and center[0] + center[2] <= side[0], (left, center, side)
+    for s in ("#center .bar", "#canvasBox"):
+        assert b.js(f"document.querySelector('{s}').scrollWidth <= document.querySelector('{s}').clientWidth"), s
+    assert b.js("document.documentElement.scrollHeight <= document.documentElement.clientHeight")
+    b.shot("size_600")
     b.call("Emulation.clearDeviceMetricsOverride")
 
 
