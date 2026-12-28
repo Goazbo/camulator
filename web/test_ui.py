@@ -1450,6 +1450,14 @@ def library_edit(b, work):
     edit_tool(b, 0, "diameter", 4)
     b.sleep(1)
     assert server_job(b)["tools"]["1"]["shape"] == {"Ball": {"diameter": 2.5}}
+    # What the mark says depends on whether the library has a tool of the id.
+    assert text(b, "#tools td .warn") == "differs from your library"
+    assert options(b, "#tool1")[-1].endswith("(differs from your library)")
+    b.click("#editTools")
+    b.click("#libDelete")
+    b.click("#libSave")
+    b.wait("document.querySelector('#tools td .warn').textContent === 'not in your library'")
+    assert options(b, "#tool1")[-1].endswith("(not in your library)")
 
 
 def failed_verification(b, work):

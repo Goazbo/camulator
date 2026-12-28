@@ -294,7 +294,9 @@ export function createSetup(app) {
       const pick = el("select", { id: `tool${t}` }, el("option", { value: "" }, "choose a tool"));
       pick.append(...choices.map((tool, i) => el("option", { value: i }, describe(tool))));
       const index = choices.findIndex((tool) => assigned && same(tool, assigned));
-      if (assigned && index < 0) pick.append(el("option", { value: "job" }, `${describe(assigned)} (as in the job)`));
+      // Why the job's tool is not one of the list.
+      const own = assigned && index < 0 && (library.some((tool) => tool.id === assigned.id) ? "differs from your library" : "not in your library");
+      if (own) pick.append(el("option", { value: "job" }, `${describe(assigned)} (${own})`));
       pick.value = !assigned ? "" : index < 0 ? "job" : index;
       pick.onchange = () => {
         if (pick.value === "job") return;
@@ -302,7 +304,7 @@ export function createSetup(app) {
         else job.tools[t] = structuredClone(choices[pick.value]);
         changed();
       };
-      const marks = [assigned?.name.includes(AI) && AI, assigned && index < 0 && "as in the job"].filter(Boolean);
+      const marks = [assigned?.name.includes(AI) && AI, own].filter(Boolean);
       const label = el("label", { htmlFor: `tool${t}` }, t === 0 ? "T0 (before any tool change)" : `T${t}`);
       const cell = el("td", {}, pick);
       if (marks.length) cell.append(el("div", { className: "warn" }, marks.join(", ")));
