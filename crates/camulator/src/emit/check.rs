@@ -5,6 +5,8 @@ use crate::geom::{Error, LineId, Result};
 use crate::machine::Machine;
 use crate::optimize::{check_mm, rapid_keeps_to_path, Cursor, Plan, Replacement};
 
+/// Fails unless every edit is in order, covers only lines that may be changed, and
+/// asks for something that the machine can do.
 pub(super) fn check_plan(program: &Program, plan: &Plan, machine: &Machine) -> Result<()> {
     check_mm(program)?;
     let mut done: Option<Cursor> = None;
