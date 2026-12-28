@@ -107,6 +107,28 @@ export function createSetup(app) {
       ? `the original never goes this high (highest Z ${shown(heights.highest)})` : "";
   }
 
+  /// Where the feed moves are beside where the stock is, to see a wrong zero.
+  function drawRanges() {
+    const ranges = estimate?.ranges;
+    $("#ranges").hidden = !ranges;
+    if (!ranges) return;
+    const span = (range) => range ? range.map((end) => Number(end.toFixed(2))).join(" to ") : "–";
+    // Both are left out when A turns.
+    const turns = !ranges.stock[1];
+    const rows = [..."XYZ"].flatMap((axis, i) => {
+      const [moves, stock] = [ranges.program[i], ranges.stock[i]];
+      if (!stock) return [];
+      const apart = moves && (moves[1] < stock[0] || moves[0] > stock[1]) ? "apart" : "";
+      const row = el("tr", { className: apart },
+        el("th", { scope: "row" }, axis), el("td", {}, span(moves)), el("td", {}, span(stock)));
+      if (!apart) return [row];
+      const words = `${axis} never reaches the stock: check the ${axis} zero.`;
+      return [row, el("tr", { className: apart }, el("td", { colSpan: 3 }, words))];
+    });
+    $("#ranges tbody").replaceChildren(...rows);
+    $("#ranges p").hidden = !turns;
+  }
+
   /// What depends on the job, apart from the values of the inputs.
   function draw() {
     const shape = $("#shape").value;
@@ -114,6 +136,7 @@ export function createSetup(app) {
     $("#rotary").hidden = $("#startA").hidden = !job.machine.rotary;
     $("#endless").checked = Boolean(job.machine.rotary?.endless);
     drawRetract();
+    drawRanges();
     const size = job.stock.shape.Box?.y ?? job.stock.shape.Cylinder?.diameter;
     $("#zeroHint").textContent = `Where Y0 of the program is, from the centerline of the stock: ${fixed(-size / 2)} is the front edge, 0 the middle, ${fixed(size / 2)} the back edge.`;
     $("#notes").textContent = job.machine.notes;

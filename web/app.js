@@ -24,7 +24,7 @@ let problemMessage = false; // whether it is of the estimate's problems
 createTips();
 const slow = createSlow({ job: () => setup.job, update: buttons,
   changed: () => { results.drawReport(); changed(); } });
-const results = createResults({ message: showMessage, slow });
+const results = createResults({ message: showMessage, slow, update: buttons });
 const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true), unplaced: showProblems });
 
 /// Text in which equal jobs are equal, whatever the order of their keys.
@@ -122,6 +122,7 @@ function buttons() {
   const idle = connected && !running;
   const notSimulate = setup.why(false);
   const notOptimize = setup.why(true) ?? (!simulated ? "Simulate first"
+    : !results.touches() ? "The program never touches the stock"
     : !slow.ready() ? "Fix the load limit in the Load tab" : null);
   $("#simulate").disabled = !(idle && !notSimulate);
   $("#optimize").disabled = !(idle && !dirty && !notOptimize);

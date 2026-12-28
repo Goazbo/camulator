@@ -46,6 +46,9 @@ button[aria-pressed=true], button[aria-pressed=true]:enabled:hover { background:
 input:invalid, input.invalid, [aria-invalid=true] { border-color: var(--bad) !important; }
 #file[aria-invalid]::file-selector-button { border-color: var(--bad); }
 .problem { font-size: 12px; overflow-wrap: anywhere; }
+#ranges table { width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+#ranges caption { text-align: left; margin-top: var(--s2); }
+#ranges tr.apart { background: var(--marked); color: var(--bad); }
 .segmented { display: inline-flex; white-space: nowrap; }
 .segmented button { border-radius: 0; margin-left: -1px; position: relative; }
 .segmented button:first-child { border-radius: var(--radius) 0 0 var(--radius); margin: 0; }

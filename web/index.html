@@ -51,6 +51,14 @@
       <div class="field"><label for="voxel" data-tip="The stock is simulated as cubes of this size. Use half the depth of cut or less, or passes just above the material look like contact.">Voxel size</label><input id="voxel" type="number" step="any" data-path="voxel"><i>mm</i></div>
       <p id="coarse" class="warn" hidden></p>
       <p id="memory" class="note"></p>
+      <div id="ranges" hidden>
+        <table>
+          <caption class="note">Feed moves and stock, in program coordinates (mm)</caption>
+          <thead><tr><td></td><th scope="col">Program</th><th scope="col">Stock</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="note" hidden>A turns, so Y and Z cannot be compared.</p>
+      </div>
     </section>
 
     <section class="group">

@@ -828,6 +828,11 @@ saving. A job that has a tool or a machine as it was before an edit there gets
 the new values. Lists of machines put "(AI, unverified)" first, so that a list
 that cuts off names still shows it. Below 800 px the page scrolls sideways.
 
+All that would stop a run is shown before it, each at its field, and the header
+says in a few words why Simulate or Optimize is off. Below the stock, the X, Y
+and Z of the feed moves stand beside those of the stock, to see a wrong zero; a
+program that never touches the stock gets a red warning and is not optimized.
+
 A voxel larger than a fifth of the narrowest tool tip in use gets a warning, with
 a tenth as the suggestion. That is a rule of thumb [ASSUMED]: what small tools
 leave standing is often thinner than such a voxel, and is then not seen.

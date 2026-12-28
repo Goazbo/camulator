@@ -289,17 +289,21 @@ export function createResults(app) {
     tab.ariaLabel = what ? `${tab.firstChild.textContent}${what}` : null;
   }
 
+  const touches = () => result?.touches !== false;
+
   /// What must be seen whatever tab is open.
   function drawSerious() {
     const found = [];
+    const misses = touches() ? [] : [el("p", { className: "bad" },
+      "The program never touches the stock, so nothing is checked. Check the stock's size and the zero.")];
     const cuts = result?.rapid_cuts.length;
     if (cuts) found.push(["simulation", `G0 cuts material, at ${counted(cuts, "line")}.`]);
     if (report && !report.passed) found.push(["optimization", "Verification FAILED. Do not run the optimized file without checking it."]);
     if (report?.new_rapid_cuts.length) found.push(["optimization", "New G0 moves cut material."]);
     if (report?.out_of_bounds.length) found.push(["optimization", "The new file goes where the original never went."]);
-    $("#serious").replaceChildren(...found.map(([tab, text]) =>
+    $("#serious").replaceChildren(...misses, ...found.map(([tab, text]) =>
       el("button", { type: "button", onclick: () => openTab(tab) }, text)));
-    flag("simulation", cuts ? "bad" : result?.warnings.length ? "warn" : "");
+    flag("simulation", cuts || misses.length ? "bad" : result?.warnings.length ? "warn" : "");
     flag("optimization", report && (!report.passed || report.new_rapid_cuts.length || report.out_of_bounds.length) ? "bad"
       : report && warnings.length ? "warn" : "");
   }
@@ -430,6 +434,7 @@ export function createResults(app) {
     slider.max = result.segments + 1;
     slider.value = slider.max;
     drawSummary();
+    app.update();
     drawHistogram(histogram.tools);
     sliderText();
     colors();
@@ -512,5 +517,5 @@ export function createResults(app) {
   }));
   $("#fit").onclick = () => view?.fit();
 
-  return { show, openTab, flag, setGcode, select: gcode.select, drawReport, passed: () => report?.passed === true };
+  return { show, touches, openTab, flag, setGcode, select: gcode.select, drawReport, passed: () => report?.passed === true };
 }

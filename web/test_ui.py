@@ -1763,6 +1763,18 @@ def below(b, selector):
             && problem.getBoundingClientRect().top >= field.getBoundingClientRect().bottom - 1; }})()"""), selector
 
 
+def looks(b, name):
+    """Screenshots, light and dark, in a large and a small window."""
+    for scheme in ("light", "dark"):
+        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        for wide, high in ((1400, 900), (1000, 700)):
+            b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
+            b.sleep(0.3)
+            b.shot(f"{name}_{scheme}_{wide}")
+    b.call("Emulation.clearDeviceMetricsOverride")
+    b.call("Emulation.setEmulatedMedia", features=[])
+
+
 def put_job(b, change):
     """Changes the server's job from outside, and so the page's."""
     b.js(f"""(async () => {{ const job = await (await fetch('/api/job')).json();
@@ -1789,14 +1801,7 @@ def problems_at_fields(b, work):
     assert reason(b, "#simulate") == reason(b, "#optimize") == "Fix the 2 settings marked in red"
     # The explanation of the field stays.
     assert b.js(f"document.querySelector('{voxel}').getAttribute('aria-describedby').split(' ').length") == 2
-    for scheme in ("light", "dark"):
-        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
-        for wide, high in ((1400, 900), (1000, 700)):
-            b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
-            b.sleep(0.3)
-            b.shot(f"problems_{scheme}_{wide}")
-    b.call("Emulation.clearDeviceMetricsOverride")
-    b.call("Emulation.setEmulatedMedia", features=[])
+    looks(b, "problems")
 
     # A fixed one goes; what stops only Optimize leaves Simulate.
     b.enter(voxel, 0.25)
@@ -1843,6 +1848,60 @@ def problems_at_fields(b, work):
     put_job(b, "job.gcode = ''")
     status(b, "Open a gcode file")
     assert reason(b, "#simulate") == reason(b, "#optimize") == "Open a gcode file"
+
+
+def range_rows(b):
+    """The rows of the table of ranges, as texts, and which are marked."""
+    return b.js("""[...document.querySelectorAll('#ranges tbody tr')]
+        .map((row) => [[...row.children].map((cell) => cell.innerText).join(' | '), row.className])""")
+
+
+def wrong_setup(b, work):
+    """A wrong zero is seen before a run in the ranges, and after it in a warning."""
+    open_page(b, work, pocket)
+    b.wait("document.querySelector('#ranges tbody tr')")
+    rows = range_rows(b)
+    assert [row[0][0] for row in rows] == ["X", "Y", "Z"] and not any(marked for _, marked in rows), rows
+    assert rows[1][0].endswith("| 0 to 40") and rows[2][0].endswith("| -10 to 0"), rows
+    never = "The program never touches the stock"
+    assert never not in text(b, "#alerts")
+
+    b.enter(path("stock.xy_zero.1"), 100)
+    b.wait("document.querySelector('#ranges tr.apart')")
+    rows = range_rows(b)
+    assert [marked for _, marked in rows] == ["", "apart", "apart", ""], rows
+    assert rows[1][0].endswith("| -120 to -80") and "never reaches the stock" in rows[2][0], rows
+    b.js("document.querySelector('#ranges').scrollIntoView({block: 'center'})")
+    looks(b, "ranges")
+
+    run(b, "#simulate", never)
+    b.wait(f"document.querySelector('#serious .bad')?.textContent.startsWith('{never}')")
+    assert "zero" in text(b, "#serious") and not seen(b, "#serious button")
+    assert b.js("document.querySelector('#serious').getBoundingClientRect().bottom"
+                " <= document.querySelector('#tabs').getBoundingClientRect().top")
+    assert disabled(b, "#optimize") and reason(b, "#optimize") == never
+    assert not disabled(b, "#simulate") and flag(b, "simulation") == "bad"
+    looks(b, "misses")
+
+    b.enter(path("stock.xy_zero.1"), -20)
+    status(b, "Simulate first")
+    b.wait("!document.querySelector('#ranges tr.apart') && !document.querySelector('#serious .bad')")
+    run(b, "#simulate", "Simulated")
+    b.wait("!document.querySelector('#optimize').disabled")
+
+    # A turns: Y and Z of the program and of the stock cannot be compared.
+    turns = work / "turns.nc"
+    turns.write_text("G21 G90\nT1 M6\nG0 X0 Y0 Z20\nG1 X5 F100\nG1 A90\n")
+    b.files("#file", turns)
+    b.wait("document.querySelector('#ranges p').getClientRects().length")
+    assert "A turns" in text(b, "#ranges p")
+    assert [row[0][0] for row in range_rows(b)] == ["X"], range_rows(b)
+
+    # Without a feed move there is nothing to show.
+    still = work / "still.nc"
+    still.write_text("G0 X1\n")
+    b.files("#file", still)
+    b.wait("document.querySelector('#ranges').hidden")
 
 
 def gcode_colors(b, work):
@@ -1976,7 +2035,7 @@ def restart(b, work):
 
 STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
          library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change, cancel_and_memory,
-         bad_files, problems_at_fields, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
+         bad_files, problems_at_fields, wrong_setup, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
 
 
