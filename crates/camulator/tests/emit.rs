@@ -75,10 +75,7 @@ fn relink(text: &str, from: (u32, f64), to: (u32, f64)) -> Edit {
 
 fn emitted_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
     let program = program_on(text, machine);
-    let plan = Plan {
-        stopped_at: None,
-        edits: edits.to_vec(),
-    };
+    let plan = Plan { edits: edits.to_vec(), ..Plan::default() };
     emit(&program, &plan, machine).unwrap_or_else(|e| panic!("{e} for {text:?}"))
 }
 
@@ -1025,10 +1022,7 @@ fn the_f_of_a_kept_g0_line_is_not_taken_for_the_feed_of_g1() {
 #[test]
 fn a_plan_for_a_program_with_an_inch_line_is_an_error_that_names_the_first() {
     let program = program("G1 X10 F600\nG1 X20\nG20\nG1 X1\nG21\n");
-    let plan = Plan {
-        stopped_at: None,
-        edits: vec![rapid((0, 0.0), (0, 1.0))],
-    };
+    let plan = Plan { edits: vec![rapid((0, 0.0), (0, 1.0))], ..Plan::default() };
     let error = emit(&program, &plan, &machine()).expect_err("an inch line");
     assert_eq!(error.line, Some(2), "{error}");
 }

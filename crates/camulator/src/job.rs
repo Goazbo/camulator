@@ -140,7 +140,7 @@ impl Job {
 
         // Decide what to change, and write the new program.
         let tools = self.cutters();
-        let plan = plan(
+        let changes = plan(
             &before.program,
             &before.segments,
             &before.analysis,
@@ -148,7 +148,7 @@ impl Job {
             &self.stock,
             &self.optimize,
         )?;
-        let gcode = emit(&before.program, &plan, &self.machine)?;
+        let gcode = emit(&before.program, &changes, &self.machine)?;
 
         // Read it back as a controller would and simulate it beside the
         // original, to compare the two.
@@ -158,8 +158,7 @@ impl Job {
             self.run_pipeline(program, original, &tools, limits, progress)?;
 
         // The voxels only show the stock: also see that it goes nowhere new.
-        let heights = heights(&before.program, &self.machine, &self.stock);
-        let retract_z = self.optimize.retract_z.unwrap_or(heights.recommended);
+        let retract_z = changes.retract_z;
         let check = BoundsCheck {
             original: Side { program: &before.program, segments: &before.segments },
             machine: &self.machine,
@@ -172,7 +171,15 @@ impl Job {
         let output = Side { program: &simulation.program, segments: &simulation.segments };
         let out_of_bounds = check.out_of_bounds(output)?;
         let report = comparison.report(&before.segments, &simulation.segments, out_of_bounds);
-        Ok(Optimized { gcode, plan, simulation, report, heights, retract_z })
+        let retract_heights = heights(&before.program, &self.machine, &self.stock);
+        Ok(Optimized {
+            gcode,
+            plan: changes,
+            simulation,
+            report,
+            heights: retract_heights,
+            retract_z,
+        })
     }
 
     /// The shape of each tool, which is all a simulation needs of it.

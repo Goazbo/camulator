@@ -78,6 +78,9 @@ pub struct Plan {
     /// removes there may be wrong, so nothing from it on is made G0 or
     /// relinked.
     pub stopped_at: Option<LineId>,
+    /// The retract height that the relinks were planned with: the one of the
+    /// settings, or else the recommended one.
+    pub retract_z: f64,
 }
 
 /// The edits that make the program faster. `segments` are those of the program
@@ -95,8 +98,8 @@ pub fn plan(
         return Err(error);
     }
     check_retract(program, machine, stock, settings.retract_z)?;
-    let heights = heights(program, machine, stock);
-    let retract_z = settings.retract_z.unwrap_or(heights.recommended);
+    let recommended = || heights(program, machine, stock).recommended;
+    let retract_z = settings.retract_z.unwrap_or_else(recommended);
     if analysis.results.len() != segments.len() {
         return Err(Error::new("the analysis does not belong to these segments"));
     }
@@ -112,7 +115,7 @@ pub fn plan(
             (a.from.move_id.cmp(&b.from.move_id)).then(a.from.t.total_cmp(&b.from.t))
         });
     }
-    Ok(Plan { edits, stopped_at })
+    Ok(Plan { edits, stopped_at, retract_z })
 }
 
 /// Where a relink goes after its start: up to the retract height, over, down to
