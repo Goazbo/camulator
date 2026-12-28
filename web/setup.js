@@ -9,10 +9,8 @@ const WARN_BYTES = 2e9;
 const AI = "AI, unverified"; // how what comes with the program is marked
 
 // The field of each setting of the estimate's problems that is not found by its
-// data-path. The stock is one setting, so there the message says which field.
+// data-path.
 const FIELDS = { voxel: "#voxel", machine: "#machine", gcode: "#file", start: "#startX", "optimize.retract_z": "#retract" };
-const STOCK_FIELDS = { "stock X size": "#boxX", "stock Y size": "#boxY", "stock Z size": "#boxZ",
-  "stock length": "#cylinderLength", "stock diameter": "#diameter", "X zero": "#zeroX", "Y zero": "#zeroY" };
 
 export function createSetup(app) {
   let job = null;
@@ -151,11 +149,9 @@ export function createSetup(app) {
 
   /// The field that a problem of the estimate is about, or null if the panel has
   /// none that shows.
-  function fieldOf({ setting, message }) {
+  function fieldOf({ setting }) {
     const tool = setting.match(/^tools\.(\d+)$/);
-    const size = Object.keys(STOCK_FIELDS).find((start) => message.startsWith(start));
-    const field = setting === "stock" ? $(STOCK_FIELDS[size] ?? "#shape")
-      : tool ? $(`#tool${tool[1]}`) : $(FIELDS[setting] ?? `#setup [data-path="${setting}"]`);
+    const field = tool ? $(`#tool${tool[1]}`) : $(FIELDS[setting] ?? `#setup [data-path="${setting}"]`);
     return field && !field.closest("#setup [hidden]") ? field : null;
   }
 

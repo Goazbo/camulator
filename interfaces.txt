@@ -165,6 +165,7 @@ Job
                              problems: all that would stop a run, before one.
                              "simulate" stops optimize too. setting: a path in
                              the job, such as "voxel", "tools.1",
+                             "stock.shape.Box.x", "stock.xy_zero.0",
                              "optimize.lead_in" or "gcode". A run fails with
                              the message of the first of its problems. A tool
                              number without a tool is not listed (see

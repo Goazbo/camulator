@@ -610,7 +610,7 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     flat_stock["stock"]["shape"] = json!({"Box": {"x": 20.0, "y": 10.0, "z": 0.0}});
     server.set_job(&flat_stock);
     let estimate = server.fetch("/api/job/estimate");
-    assert_eq!(estimate["problems"][0]["setting"], "stock", "{estimate}");
+    assert_eq!(estimate["problems"][0]["setting"], "stock.shape.Box.z", "{estimate}");
     assert_eq!(estimate["retract"], Value::Null);
 }
 

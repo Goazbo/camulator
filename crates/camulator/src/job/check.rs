@@ -77,9 +77,11 @@ impl Job {
         use Stops::{Optimize, Simulate};
         let mut found = Problems::default();
 
-        let stock = self.stock.validate();
+        let stock = self.stock.validate_by_path();
         let stock_fine = stock.is_ok();
-        found.add(Simulate, "stock", stock);
+        if let Err((path, error)) = stock {
+            found.add(Simulate, path, Err(error));
+        }
         if stock_fine {
             found.add(Simulate, "voxel", self.check_voxel_fits());
         }
