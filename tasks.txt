@@ -141,9 +141,9 @@ needs 4.1
 LATER
 
 [ ] Tell the user which air was left because the position was not certain
-[ ] G93
-[ ] Lower the feed at high load
-[ ] Toolpath in the 3D view
+[x] G93
+[x] Lower the feed at high load
+[x] Toolpath in the 3D view
 [ ] Sparse voxel storage
 [ ] Optimizing inch files
 [ ] Tilting heads, B and C axes

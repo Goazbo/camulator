@@ -26,13 +26,8 @@ Out of scope:
   - Chuck, tailstock, clamp, soft jaw and holder collisions. The user must
     check that the new rapids clear them. The UI should say so.
   - Flute counts, materials, chip load.
-  - Changing the feed because of load. Load is only displayed.
+  - Raising the feed. It is only lowered, at high load, if the user asks (6.3).
   - Multiple users.
-
-Later:
-  - Checking that a relink is actually faster than what it replaces.
-  - Lowering the feed at high load.
-
 
 2. MODULES
 ----------
@@ -41,10 +36,12 @@ One Rust library, one module per responsibility. A module may only use modules
 above it in this list.
 
   geom      vectors, axis values, tool poses, ids
+  files     reading and writing the JSON files
   tool      cutter shape and the tool library
   stock     stock shape and where the program zero is
-  machine   axis layout, kinematics, how F is interpreted, rapid rates
-  gcode     text -> Program: every original line plus the decoded moves
+  gcode     text -> Program: every original line plus the decoded moves, and
+            where a controller's gcode differs from the usual
+  machine   axis layout, kinematics, the time a move takes, rapid rates
   segment   Program -> segments of about 1 mm, each with its poses
   voxel     the voxel grid; each voxel stores the first segment that cut it
   cut       one segment against the grid: which voxels does it touch
@@ -52,7 +49,7 @@ above it in this list.
   analysis  air, contact, load, histogram
   optimize  decides what to change; produces an edit plan, not text
   emit      Program + edit plan -> gcode text
-  verify    simulates the output and compares it with the original
+  verify    compares the output's stock, and where it goes, with the original's
   job       all user settings, save/load, runs the whole pipeline
   mesh      voxel grid -> triangles for the 3D view
 
@@ -66,7 +63,7 @@ Programs built on the library:
 Data flow:
 
   text -> gcode -> segment -> sim (voxel + cut) -> analysis -> optimize
-       -> emit -> new text -> verify
+       -> emit -> new text -> gcode, segment, sim again -> verify
 
 
 3. KEY CONCEPTS
@@ -263,10 +260,11 @@ turning counts:
       XYZ and A together:  max(XYZ path, degrees * P / 360) / F
       only A:              degrees * min(P, rotary_only_max) / 360 / F
 
-Nothing about a specific machine is in the code. Each machine is a JSON file in
-machines/, which the user can edit or copy, in the page or by hand: axes, limits, and a
-"dialect" for gcode that only this controller has. Its notes field says where
-the numbers come from.
+No numbers of a specific machine are in the code, only what the firmwares and
+the F rules named here do. Each machine is a JSON file in machines/, which the
+user can edit or copy, in the page or by hand: axes, limits, and a "dialect" for
+gcode that only this controller has. Its notes field says where the numbers come
+from.
 
 machines/ai-unverified/ and tools/ai-unverified.json were written by an AI from
 published numbers or from memory, and nobody has checked them. Name and notes
@@ -287,7 +285,8 @@ Controllers differ in what F on a G0 line does. Usually F is one setting for all
 moves. In Smoothieware G0 has a speed of its own, which such an F sets, and a
 line with only an F means G1. The "firmware" of the dialect says which it is:
 "Standard", or "Smoothieware" or "MakeraCommunity" where G0 has its own. New
-lines are right for all: F is never written with G0 where G0 has no speed of its own.
+lines are right for all: F is never written with G0 where G0 has no speed of its
+own.
 
 Where it has one, F on a G0 line, with or without axes, sets it for every later
 G0, by the same speed rule as for feed moves, up to the axis limits. Before the
