@@ -425,6 +425,22 @@ def one_tab_stop(b):
     assert at() == 49
 
 
+def explained_times(b):
+    """Contact and Air have a "?" that the Tab key reaches."""
+    for name, words in (("Contact", "air margin"), ("Air", "nothing")):
+        help = f"""document.querySelector('#summary [aria-label="About {name}"]')"""
+        assert b.js(f"{help}.tabIndex") == 0
+        # From the panel, by keyboard.
+        b.js("document.querySelector('#panel-simulation').focus()")
+        b.key("Shift", 16)
+        while b.js(f"document.activeElement !== {help}"):
+            assert b.tab(), "not reached"
+        tips = open_tips(b)
+        assert len(tips) == 1 and words in tips[0], tips
+        b.key("Escape", 27)
+        assert not open_tips(b)
+
+
 def keyboard_tabs(b):
     """Starts on the simulation tab."""
     assert selected_tab(b) == "simulation"
@@ -1273,6 +1289,7 @@ def simulation(b, work):
     assert "Chuck, clamps and soft jaws are not checked." in text(b, "#results")
     keyboard_tabs(b)
     assert not seen(b, "#serious button") and flag(b, "simulation") == ""
+    explained_times(b)
 
     assert b.js("document.querySelector('#toolRow').hidden") and text(b, "#toolName") == "Flat 6"
 
@@ -1565,6 +1582,9 @@ def failed_verification(b, work):
     b.wait("document.querySelector('#report').textContent.includes('FAILED')")
     b.wait("!document.querySelector('#save').disabled")
     assert flag(b, "optimization") == "bad"
+    report = " ".join(text(b, "#report").split())
+    assert "Voxels left standing or missing below the surface" in report and "Largest such spot" in report, report
+    assert not b.js("!!document.querySelector('#report .help')")
     show_tab(b, "load")
     assert seen(b, "#serious button") and "Verification FAILED" in text(b, "#serious")
     show_tab(b, "optimization")

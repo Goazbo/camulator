@@ -2,6 +2,7 @@
 
 import { $, el, request, getJson, fixed } from "./api.js";
 import { createView } from "./view.js";
+import { addTip } from "./tips.js";
 import { createGcode } from "./gcode.js";
 
 const LISTED = 300; // buttons in a list of lines
@@ -11,7 +12,16 @@ const RAPID_CUT = [220, 40, 200];
 const CUT = [105, 160, 185]; // cut surfaces, when not colored by load
 const TABS = ["simulation", "load", "optimization"];
 
+/// A name with a "?", made once and put into each new table.
+function explained(name, words) {
+  const label = el("span", {}, name);
+  label.dataset.tip = words;
+  return addTip(label);
+}
+
 export function createResults(app) {
+  const contact = explained("Contact", "Feed moves that remove nothing, but come closer to the material than the air margin. Such a move may be a finishing pass, so it is kept.");
+  const air = explained("Air", "Feed moves that touch nothing and stay farther from the material than the air margin. This is the time that optimizing can save.");
   let unchanged = false; // whether optimizing kept every line
   let segments = null;  // the arrays of /api/result/segments
   let first = [];       // first[line], last[line]: its segment ids
@@ -298,8 +308,8 @@ export function createResults(app) {
     const minutes = (value) => `${fixed(value)} min`;
     const parts = [table([
       ["Total", minutes(result.minutes)], ["G0", minutes(result.rapid_minutes)],
-      ["Cutting", minutes(result.cutting_minutes)], ["Contact", minutes(result.contact_minutes)],
-      ["Air", minutes(result.air_minutes)]])];
+      ["Cutting", minutes(result.cutting_minutes)], [contact, minutes(result.contact_minutes)],
+      [air, minutes(result.air_minutes)]])];
     if (result.rapid_cuts.length) {
       parts.push(el("p", { className: "bad" }, "G0 cuts material: ", ...result.rapid_cuts.slice(0, LISTED).map((l) => lineButton(l))));
     }
@@ -382,8 +392,8 @@ export function createResults(app) {
     if (!report.passed) {
       parts.push(table([
         ["Surface voxels that differ", `${report.surface_differences} of ${report.surface_voxels}`],
-        ["Deep voxels that differ", String(report.deep_differences)],
-        ["Largest cluster of differences", `${report.largest_cluster} voxels`]]));
+        ["Voxels left standing or missing below the surface", String(report.deep_differences)],
+        ["Largest such spot", `${report.largest_cluster} voxels`]]));
     }
     for (const warning of warnings) {
       parts.push(el("p", { className: "warn" }, "Warning: ", lineButton(warning.line), ` ${warning.message}`));

@@ -7,6 +7,7 @@ import { $, el } from "./api.js";
 let open = null;   // {bubble, anchor, pinned}
 let byKey = false; // whether the focus moves by keyboard
 let timer = 0;
+let tips = 0;     // made so far, for their ids
 
 function hide() {
   clearTimeout(timer);
@@ -43,32 +44,40 @@ function place() {
 /// Hover does not take away what a click or the focus has shown.
 const leave = () => { if (open && !open.pinned) timer = setTimeout(hide, 200); };
 
-export function createTips() {
-  [...document.querySelectorAll("[data-tip]")].forEach((label, i) => {
-    const id = label.dataset.tipId ?? `tip${i}`;
-    const bubble = el("div", { id, className: "tip", role: "tooltip", tabIndex: -1, hidden: true }, label.dataset.tip);
-    const help = el("span", { className: "help", role: "button", tabIndex: -1, ariaLabel: `About ${label.textContent.trim()}` }, "?");
-    const name = el("span", { className: "name" });
-    label.replaceWith(name);
-    name.append(label, help);
-    // Not in the panel: no stop of the Tab key, and nothing cuts it off. What is
-    // outside of an open dialog is hidden behind it, though.
-    (label.closest("dialog") ?? document.body).append(bubble);
+/// Puts a "?" beside the label, which shows `label.dataset.tip`. Returns what
+/// holds both.
+export function addTip(label, id = label.dataset.tipId ?? `tip${tips++}`) {
+  const bubble = el("div", { id, className: "tip", role: "tooltip", tabIndex: -1, hidden: true }, label.dataset.tip);
+  const help = el("span", { className: "help", role: "button", tabIndex: -1, ariaLabel: `About ${label.textContent.trim()}` }, "?");
+  const name = el("span", { className: "name" });
+  // Not in the panel: no stop of the Tab key, and nothing cuts it off. What is
+  // outside of an open dialog is hidden behind it, though.
+  (label.closest("dialog") ?? document.body).append(bubble);
+  let fields = label.dataset.tipFor?.split(" ").map((field) => $(`#${field}`))
+    ?? [label.control ?? $(`#${label.htmlFor}`)];
+  // Without a field, the "?" is the stop of the Tab key that shows it.
+  if (!fields[0]) {
+    fields = [help];
+    help.tabIndex = 0;
+  }
+  label.replaceWith(name);
+  name.append(label, help);
+  for (const field of fields) {
+    field.setAttribute("aria-describedby", id);
+    field.addEventListener("focus", () => { if (byKey) show(bubble, field, true); });
+    field.addEventListener("blur", hide);
+  }
+  help.setAttribute("aria-describedby", id);
+  help.onclick = () => show(bubble, help, true);
+  help.onpointerenter = () => { if (open?.bubble !== bubble) show(bubble, help); else clearTimeout(timer); };
+  help.onpointerleave = leave;
+  bubble.onpointerenter = () => clearTimeout(timer);
+  bubble.onpointerleave = leave;
+  return name;
+}
 
-    const fields = label.dataset.tipFor?.split(" ").map((field) => $(`#${field}`))
-      ?? [label.control ?? $(`#${label.htmlFor}`)];
-    for (const field of fields) {
-      field.setAttribute("aria-describedby", id);
-      field.addEventListener("focus", () => { if (byKey) show(bubble, field, true); });
-      field.addEventListener("blur", hide);
-    }
-    help.setAttribute("aria-describedby", id);
-    help.onclick = () => show(bubble, help, true);
-    help.onpointerenter = () => { if (open?.bubble !== bubble) show(bubble, help); else clearTimeout(timer); };
-    help.onpointerleave = leave;
-    bubble.onpointerenter = () => clearTimeout(timer);
-    bubble.onpointerleave = leave;
-  });
+export function createTips() {
+  for (const label of document.querySelectorAll("[data-tip]")) addTip(label);
 
   addEventListener("keydown", (event) => {
     byKey = true;
