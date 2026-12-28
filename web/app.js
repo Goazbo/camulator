@@ -1,9 +1,11 @@
 // Keeps the job in step with the server, runs, and follows its events.
-// The setup panel is in setup.js, everything that shows results in results.js.
+// The setup panel is in setup.js, everything that shows results in results.js,
+// the slowing down for load in slow.js.
 
 import { $, ask, el, request, getJson } from "./api.js";
 import { createSetup } from "./setup.js";
 import { createResults } from "./results.js";
+import { createSlow } from "./slow.js";
 import { createTips } from "./tips.js";
 
 let saved = null;      // the job as the server has it, in canonical text
@@ -18,10 +20,10 @@ let optimized = false;
 let saving = false;
 
 createTips();
-const results = createResults({ message: showMessage, toolName: (t) => setup.toolName(t),
-  toolChosen: () => { setup.fillSlow(); buttons(); } });
-const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true),
-  slowDown: results.setSlowDown, chosenTool: results.chosenTool, highestLoad: results.highestLoad });
+const slow = createSlow({ job: () => setup.job, update: buttons,
+  changed: () => { results.drawReport(); changed(); } });
+const results = createResults({ message: showMessage, slow });
+const setup = createSetup({ changed, gcodeChanged: (job) => results.setGcode(job.gcode, true), message: showMessage, update: buttons, goto: (line) => results.select(line, true) });
 
 /// Text in which equal jobs are equal, whatever the order of their keys.
 const canonical = (value) => JSON.stringify(value, (key, v) =>
@@ -95,6 +97,8 @@ async function reload() {
   if (dirty || sending || text === saved) return;
   saved = text;
   setup.show(job);
+  slow.fill();
+  results.drawReport();
   results.setGcode(job.gcode);
   buttons();
   await setup.estimate();
@@ -105,7 +109,7 @@ async function reload() {
 function buttons() {
   const idle = connected && !running;
   $("#simulate").disabled = !(idle && setup.ready());
-  $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready() && setup.slowReady());
+  $("#optimize").disabled = !(idle && simulated && !dirty && setup.ready() && slow.ready());
   $("#cancel").disabled = !(connected && running);
   $("#save").disabled = !(idle && optimized && !dirty && !saving);
   // Nothing can be entered before the job is there: its arrival would undo it.
@@ -115,7 +119,7 @@ function buttons() {
   $("#simulate").classList.toggle("primary", !simulated);
   $("#optimize").classList.toggle("primary", simulated && !optimized);
   $("#save").classList.toggle("primary", optimized);
-  results.flag("load", $("#slow input.invalid") ? "bad" : "");
+  results.flag("load", slow.ready() ? "" : "bad");
   $("#status").textContent = !connected ? "Disconnected, trying again"
     : running === "simulate" ? "Simulating" : running === "optimize" ? "Optimizing"
     : optimized ? "Optimized" : simulated ? "Simulated" : "Ready";

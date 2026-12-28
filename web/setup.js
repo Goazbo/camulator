@@ -58,7 +58,6 @@ export function createSetup(app) {
     for (const input of inputs) fill(input);
     fillRetract();
     drawMachines();
-    fillSlow();
     draw();
   }
 
@@ -140,62 +139,6 @@ export function createSetup(app) {
   };
   $("#zzero").onchange = () => { job.stock.z_zero = $("#zzero").value; changed(); };
   $("#endless").onchange = () => { job.machine.rotary.endless = $("#endless").checked; changed(); };
-
-  // Slowing down for load. The controls are under the histogram.
-
-  const slowOn = $("#slowOn");
-  const slowLimit = $("#slowLimit");
-  const slowFeed = $("#slowFeed");
-
-  /// Puts the job's values for the tool of the histogram into the controls.
-  /// The lowest feed is one for all tools.
-  function fillSlow() {
-    // A result can come before the job.
-    if (!job) return;
-    const slow = job.optimize.slow_down;
-    const limit = slow?.max_load[app.chosenTool()];
-    slowOn.checked = limit !== undefined;
-    for (const [input, value] of [[slowLimit, limit], [slowFeed, slow?.min_feed]]) {
-      input.value = value ?? "";
-      input.disabled = value === undefined;
-      input.classList.remove("invalid");
-    }
-    app.slowDown(slow);
-  }
-
-  slowOn.onchange = () => {
-    const slow = job.optimize.slow_down ?? { max_load: {}, min_feed: 50 };
-    const tool = app.chosenTool();
-    if (slowOn.checked) slow.max_load[tool] = Number((app.highestLoad() / 2).toPrecision(2));
-    else delete slow.max_load[tool];
-    job.optimize.slow_down = Object.keys(slow.max_load).length ? slow : null;
-    fillSlow();
-    changed();
-  };
-
-  for (const [input, set] of [
-    [slowLimit, (value) => { job.optimize.slow_down.max_load[app.chosenTool()] = value; }],
-    [slowFeed, (value) => { job.optimize.slow_down.min_feed = value; }],
-  ]) {
-    input.oninput = () => {
-      const ok = Number(input.value) > 0;
-      input.classList.toggle("invalid", !ok);
-      if (!ok) return app.update();
-      set(Number(input.value));
-      app.slowDown(job.optimize.slow_down);
-      changed();
-    };
-  }
-
-  $("#slowRange").oninput = (event) => {
-    const range = event.target;
-    // No limit of zero. toPrecision hides what the steps leave of rounding.
-    const value = Math.max(Number(range.value), Number(range.step));
-    slowLimit.value = job.optimize.slow_down.max_load[app.chosenTool()] = Number(value.toPrecision(6));
-    slowLimit.classList.remove("invalid");
-    app.slowDown(job.optimize.slow_down);
-    changed();
-  };
 
   // Machine
 
@@ -386,12 +329,8 @@ export function createSetup(app) {
     get job() { return job; },
     show,
     estimate: fetchEstimate,
-    fillSlow,
-    toolName: (t) => job?.tools[t]?.name || job?.tools[t]?.id || "",
     loadLists,
     fileName,
-    // Blocks only Optimize: the controls are not there before a simulation.
-    slowReady: () => !document.querySelector("#slow input.invalid"),
     ready: () => Boolean(job?.gcode && estimate && estimate.bytes !== null && !invalid.size && !missing().length),
   };
 }
