@@ -1409,6 +1409,49 @@ def library_discard(b, work):
     b.wait("!document.querySelector('#library').open")
 
 
+def job_tool(b, expected):
+    end = time.time() + 10
+    while server_job(b)["tools"]["1"] != expected:
+        assert time.time() < end, (server_job(b)["tools"]["1"], expected)
+        b.sleep(0.1)
+
+
+def edit_tool(b, index, field, value):
+    """Changes a field of a tool of the library, and saves it."""
+    b.click("#editTools")
+    b.enter("#libList", index, "change")
+    b.enter(f"#libForm [name={field}]", value)
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+
+
+def library_edit(b, work):
+    """A job that has a tool as it was in the library gets the new values."""
+    open_page(b, work, pocket)
+    edit_tool(b, 0, "diameter", 5)
+    job_tool(b, dict(FLAT6, shape={"Flat": {"diameter": 5}}))
+    b.wait("document.querySelector('#tool1').value === '0'")
+    # A tool that the job does not have.
+    edit_tool(b, 1, "diameter", 2)
+    b.sleep(1)
+    assert server_job(b)["tools"] == {"1": dict(FLAT6, shape={"Flat": {"diameter": 5}})}
+    # A deleted one stays in the job.
+    b.click("#editTools")
+    b.click("#libDelete")
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+    b.sleep(1)
+    assert server_job(b)["tools"]["1"]["shape"] == {"Flat": {"diameter": 5}}
+    # One of the same id that was not as in the library is left as it is.
+    b.js("""(async () => { const job = await (await fetch('/api/job')).json();
+        job.tools["1"] = {id: "tool2", name: "Ball 3", shape: {Ball: {diameter: 2.5}}};
+        await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
+    b.wait("document.querySelector('#tool1').value === 'job'")
+    edit_tool(b, 0, "diameter", 4)
+    b.sleep(1)
+    assert server_job(b)["tools"]["1"]["shape"] == {"Ball": {"diameter": 2.5}}
+
+
 def failed_verification(b, work):
     """It cannot be had from outside, so the page is told one."""
     open_page(b, work, pocket)
@@ -1629,7 +1672,7 @@ def restart(b, work):
 
 
 STEPS = [empty_page, setup, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
-         library_discard, failed_verification, late_job, serious_and_change, cancel_and_memory,
+         library_discard, library_edit, failed_verification, late_job, serious_and_change, cancel_and_memory,
          bad_files, gcode_colors, long_program, four_axis, several_tools, inverse_time_feed,
          machine_of_the_job, machine_profiles, restart]
 

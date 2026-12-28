@@ -323,7 +323,21 @@ export function createSetup(app) {
     if (job) { drawMachines(); draw(); }
   }
 
-  libraryDialog(() => library, (tools) => { library = tools; drawTools(); });
+  libraryDialog(() => library, (tools) => {
+    const before = library;
+    library = tools;
+    // A job that has a tool as it was in the library gets its new values.
+    let used = false;
+    for (const [t, tool] of Object.entries(job?.tools ?? {})) {
+      const now = tools.find((one) => one.id === tool.id);
+      if (now && !same(now, tool) && before.some((one) => same(one, tool))) {
+        job.tools[t] = structuredClone(now);
+        used = true;
+      }
+    }
+    if (used) changed();
+    else drawTools();
+  });
 
   return {
     get job() { return job; },
