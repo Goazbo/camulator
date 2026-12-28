@@ -1389,6 +1389,33 @@ def simulation(b, work):
     b.shot("above", "#canvasBox")
     print("shades from above:", shades)
     assert shades > 6, shades  # 4 without the depth: two colors, the marked line and its edge
+    # The lightest of the untouched stock is about as in the legend, whose color
+    # it is from above and turned.
+    wood = [185, 165, 135]
+    for way in ("above", "turned"):
+        if way == "turned":
+            for kind, down in (("mousePressed", 0), ("mouseMoved", -90), ("mouseReleased", -90)):
+                b.mouse(kind, x, y + down)
+            b.sleep(0.5)
+        red = b.js("""new Promise((done) => {
+            document.querySelector("#fit").click();
+            requestAnimationFrame(() => {
+              const from = document.querySelector("#view"), copy = document.createElement("canvas");
+              copy.width = from.width; copy.height = from.height;
+              const c = copy.getContext("2d");
+              c.drawImage(from, 0, 0);
+              const d = c.getImageData(0, 0, copy.width, copy.height).data, seen = {};
+              // The hue of the wood: 185, 165, 135, darker or lighter.
+              for (let i = 0; i < d.length; i += 4) {
+                if (d[i + 3] === 255 && Math.abs(d[i + 1] / d[i] - 0.89) < 0.02 && Math.abs(d[i + 2] / d[i] - 0.73) < 0.02) {
+                  seen[d[i]] = (seen[d[i]] || 0) + 1;
+                }
+              }
+              done(Math.max(...Object.keys(seen).filter((red) => seen[red] > 200).map(Number)));
+            });
+          })""")
+        print(f"lightest wood {way}: {red} of {wood[0]}")
+        assert abs(red - wood[0]) <= 0.08 * wood[0], (way, red)
 
 
 def tool_paths(b, work):

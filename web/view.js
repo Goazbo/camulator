@@ -52,7 +52,8 @@ float depthAt(ivec2 offset) {
 }
 void main() {
   vec3 normal = normalize(cross(dFdx(world), dFdy(world)));
-  float lit = 0.3 + 0.7 * max(dot(normal, light), 0.0);
+  // A face that looks at the viewer keeps its color, as in the legend.
+  float lit = 0.4 + 0.7 * max(dot(normal, light), 0.0);
   float own = depthAt(ivec2(0));
   float below = 0.0;
   for (int i = 0; i < 4; i++) {
