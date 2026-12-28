@@ -208,6 +208,8 @@ impl Interpreter {
     /// Everything on a line that takes effect before its motion.
     fn apply_modes(&mut self, block: &Block) {
         let state = &mut self.state;
+        // The feeds go in unset, so that only an F of this line comes out: it
+        // alone is converted, by the units that hold on this line.
         let mut modes = Modes {
             motion: state.motion,
             plane: state.plane,
@@ -217,6 +219,8 @@ impl Interpreter {
             rapid_feed: None,
         };
         modes.apply(block, self.firmware.own_rapid_feed());
+        // An F from before G93 or G94 means something else after it. `modes`
+        // could not forget it, as it went in unset.
         if state.inverse_time != modes.inverse_time {
             state.inverse_time = modes.inverse_time;
             state.feed = None;
@@ -226,10 +230,13 @@ impl Interpreter {
         state.plane = modes.plane;
         state.absolute = modes.absolute;
         state.inches = block.inches.unwrap_or(state.inches);
+        // Each F is kept as written, which is degrees/min where only A moves,
+        // and in mm/min for all other moves.
         if let Some(feed) = modes.feed {
             state.written_feed = Some(feed);
             state.feed = Some(state.mm(feed));
         }
+        // The F of G0 is not kept where it counts for its line only.
         if let Some(feed) = modes.rapid_feed.filter(|_| !self.firmware.rapid_f_per_line()) {
             state.written_rapid_feed = Some(feed);
             state.rapid_feed = Some(state.mm(feed));
