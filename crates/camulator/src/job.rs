@@ -21,7 +21,7 @@ use crate::tool::Tool;
 use crate::verify::{bounds, Report, Side};
 use crate::voxel::VoxelGrid;
 
-pub use check::{Checked, Problem, Range, Ranges, Stops};
+pub use check::{Checked, Problem, Stops, XRanges};
 pub use pipeline::{estimate_bytes, Limits};
 
 /// The most threads of a run, whatever the job states.

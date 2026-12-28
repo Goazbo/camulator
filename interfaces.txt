@@ -152,12 +152,11 @@ Job
                                   "problems": [{"message",
                                       "line": number | null, "setting",
                                       "stops": "simulate" | "optimize"}],
-                                  "ranges": {"program": [X, Y, Z],
-                                             "stock": [X, Y, Z]} | null}
-                             ranges: of the feed moves at known places, and of
-                             the stock, in program coordinates; each X, Y, Z
-                             is [min, max] | null. Y and Z are null: the stock
-                             turns under them. ranges is null without a feed
+                                  "x_ranges": {"program": [min, max],
+                                               "stock": [min, max]} | null}
+                             x_ranges: X of the feed moves at known places, and
+                             of the stock, in program coordinates. Not Y and Z:
+                             the stock turns under them. null without a feed
                              move at a known X, a program that parses or a valid
                              stock.
                              retract: the retract heights of the job; highest:
@@ -171,6 +170,7 @@ Job
                              problems: all that would stop a run, before one.
                              "simulate" stops optimize too. setting: a path in
                              the job, such as "voxel", "tools.1",
+                             "stock.shape.Box.x", "stock.xy_zero.0",
                              "optimize.lead_in" or "gcode". A run fails with
                              the message of the first of its problems. A tool
                              number without a tool is not listed (see

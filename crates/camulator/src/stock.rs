@@ -31,20 +31,30 @@ pub struct Stock {
 
 impl Stock {
     pub fn validate(&self) -> Result<()> {
+        self.validate_by_path().map_err(|(_, error)| error)
+    }
+
+    /// `validate`, which also says where in the job JSON the wrong value is,
+    /// such as "stock.shape.Box.x".
+    pub(crate) fn validate_by_path(&self) -> std::result::Result<(), (&'static str, Error)> {
         let sizes = match self.shape {
-            StockShape::Box { x, y, z } => {
-                vec![("stock X size", x), ("stock Y size", y), ("stock Z size", z)]
-            }
-            StockShape::Cylinder { length, diameter } => {
-                vec![("stock length", length), ("stock diameter", diameter)]
-            }
+            StockShape::Box { x, y, z } => vec![
+                ("stock.shape.Box.x", "stock X size", x),
+                ("stock.shape.Box.y", "stock Y size", y),
+                ("stock.shape.Box.z", "stock Z size", z),
+            ],
+            StockShape::Cylinder { length, diameter } => vec![
+                ("stock.shape.Cylinder.length", "stock length", length),
+                ("stock.shape.Cylinder.diameter", "stock diameter", diameter),
+            ],
         };
-        for (what, size) in sizes {
-            positive(what, size)?;
+        for (path, what, size) in sizes {
+            positive(what, size).map_err(|error| (path, error))?;
         }
-        for (what, value) in [("X zero", self.xy_zero[0]), ("Y zero", self.xy_zero[1])] {
+        let zeros = [("stock.xy_zero.0", "X zero"), ("stock.xy_zero.1", "Y zero")];
+        for ((path, what), value) in zeros.into_iter().zip(self.xy_zero) {
             if !sane(value) {
-                return Err(Error::new(format!("{what} cannot be {value:?}")));
+                return Err((path, Error::new(format!("{what} cannot be {value:?}"))));
             }
         }
         Ok(())

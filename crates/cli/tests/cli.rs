@@ -303,7 +303,7 @@ fn help_prints_the_usage_on_stdout() {
     // What a JOB is, what serve does, and every option.
     for text in [
         "JOB is a JSON file", "program, stock, machine, tools and settings",
-        "web page and prints its address", "job.json", "--gcode FILE ", "--histogram ",
+        "web page and prints its address", "job.json", "\"Save job\"", "--gcode FILE ", "--histogram ",
         "-o OUT ", "--override ", "--address ADDR ",
     ] {
         assert!(run.stdout.contains(text), "{text}: {}", run.stdout);

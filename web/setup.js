@@ -1,32 +1,54 @@
-// The left panel and the tool library dialog. Holds the job as edited here.
-// The machine editor is in machines.js.
+// The left panel. Holds the job as edited here. The machine editor is in
+// machines.js, the tool library in tools.js.
+//
+// app.js gives it the job of the server (`show`) and asks it for the estimate;
+// it tells app.js of every edit, and app.js sends the job.
+//
+// An input with data-path holds the value of the job at that path, such as
+// "stock.shape.Box.x"; the other controls have their own code here.
 
-import { $, ask, el, request, getJson, fixed } from "./api.js";
-import { machineDialog } from "./machines.js";
+import { $, el, request, getJson, fixed, same, counted, download } from "./api.js";
+import { machineDialog, listedName, differing } from "./machines.js";
+import { describe, libraryDialog } from "./tools.js";
 
-const WARN_BYTES = 2e9;
+const WARN_BYTES = 2e9; // of the voxel grids, from which the note warns
 const AI = "AI, unverified"; // how what comes with the program is marked
-const SHAPES = { Flat: ["diameter"], Ball: ["diameter"], V: ["angle", "tip_diameter", "diameter"], TaperedBall: ["angle", "tip_radius", "diameter"] };
-const DEFAULTS = { angle: 90, tip_diameter: 0, tip_radius: 0.5, diameter: 6 };
 
+// The field of each setting of the estimate's problems that is not found by its
+// data-path.
+const FIELDS = {
+  voxel: "#voxel", machine: "#machine", gcode: "#file", start: "#startX", "optimize.retract_z": "#retract",
+};
+
+/// What `app` takes: changed() an edit of the job, gcodeChanged(job) a new
+/// program, message(text) an error, update() a change of what `why` says,
+/// goto(line) shows a line of the program, unplaced(text, line) the problems
+/// that no field shows, flush() sends the job and resolves with whether the
+/// server has it, reload() takes the server's job.
 export function createSetup(app) {
-  let job = null;
-  let estimate = null;   // {bytes, tools_used} of the job the server has
-  let estimates = 0;     // requests made, so that a late answer is dropped
-  let library = [];
-  let machines = [];
+  let job = null;        // the server's Job (interfaces.txt), with the edits made here
+  let estimate = null;   // of the job the server has, see fetchEstimate
+  let estimatesAsked = 0; // so that a late answer is dropped
+  let library = [];      // the user's tools
+  let machines = [];     // the profiles that can be chosen: the user's, then the presets
   let presets = { machines: [], tools: [] }; // come with the program, after the user's own
   const invalid = new Set(); // inputs that do not hold a number
   const inputs = [...document.querySelectorAll("[data-path]")];
   const marginInput = $("[data-path='analysis.air_margin']");
   const retract = $("#retract");
 
+  /// Where a data-path leads: the object of the job that holds the value, and its
+  /// key in it. The object is undefined if the job has no such part, such as the
+  /// sizes of the other stock shape.
   const lookup = (path) => {
     const keys = path.split(".");
     const last = keys.pop();
     return [keys.reduce((object, key) => object?.[key], job), last];
   };
 
+  // The values of the job
+
+  /// After an edit: draw what depends on it, and have it sent.
   const changed = () => { draw(); app.changed(); };
 
   for (const input of inputs) {
@@ -36,6 +58,8 @@ export function createSetup(app) {
       input.classList.toggle("invalid", !ok);
       if (ok) invalid.delete(input);
       else invalid.add(input);
+
+      // Only a number goes into the job; else the field is just marked.
       if (ok && object) {
         // The air margin follows the voxel size, unless it was set apart.
         const follows = key === "voxel" && job.analysis.air_margin === job.voxel;
@@ -45,10 +69,14 @@ export function createSetup(app) {
           fill(marginInput);
         }
         changed();
-      } else app.update();
+      } else {
+        drawProblems();
+        app.update();
+      }
     };
   }
 
+  /// Takes the job of the server: all fields are filled anew.
   function show(newJob) {
     job = newJob;
     estimate = null;
@@ -58,10 +86,10 @@ export function createSetup(app) {
     for (const input of inputs) fill(input);
     fillRetract();
     drawMachines();
-    fillSlow();
     draw();
   }
 
+  /// Puts the job's value into an input with a data-path.
   function fill(input) {
     const [object, key] = lookup(input.dataset.path);
     input.value = object?.[key] ?? "";
@@ -81,6 +109,7 @@ export function createSetup(app) {
     retract.classList.toggle("invalid", !ok);
     if (!ok) {
       invalid.add(retract);
+      drawProblems();
       return app.update();
     }
     invalid.delete(retract);
@@ -88,123 +117,202 @@ export function createSetup(app) {
     changed();
   };
 
+  /// The recommended height in the empty field, and a note where it is above the
+  /// program.
   function drawRetract() {
-    const heights = estimate?.retract;
+    const heights = estimate?.retract; // {lowest, recommended, highest or null}, Z in mm
     // Rounded up, so that typing the shown number works.
-    const shown = (z) => Number((Math.ceil(z * 1000 - 1e-6) / 1000).toFixed(3));
-    retract.placeholder = heights ? `${shown(heights.recommended)}` : "";
+    const rounded = (z) => Number((Math.ceil(z * 1000 - 1e-6) / 1000).toFixed(3));
+    retract.placeholder = heights ? `${rounded(heights.recommended)}` : "";
+
     const above = heights && heights.highest !== null && heights.recommended > heights.highest + 1e-6;
     $("#retractNote").hidden = !above;
     $("#retractNote").textContent = above
-      ? `the original never goes this high (highest Z ${shown(heights.highest)})` : "";
+      ? `the original never goes this high (highest Z ${rounded(heights.highest)})` : "";
+  }
+
+  /// Where the feed moves and the stock are along X, to see a wrong zero.
+  function drawRanges() {
+    const ranges = estimate?.x_ranges;
+    $("#ranges").hidden = !ranges;
+    if (!ranges) return;
+    const { program, stock } = ranges;
+    const span = (range) => range.map((end) => Number(end.toFixed(2))).join(" to ");
+    $("#programRange").textContent = span(program);
+    $("#stockRange").textContent = span(stock);
+
+    const apart = program[1] < stock[0] || program[0] > stock[1];
+    $("#ranges").classList.toggle("apart", apart);
+    $("#ranges .bad").hidden = !apart;
   }
 
   /// What depends on the job, apart from the values of the inputs.
   function draw() {
+    // Only the sizes of the chosen shape.
     const shape = $("#shape").value;
     for (const name of ["Box", "Cylinder"]) $(`#${name}`).hidden = name !== shape;
-    $("#rotary").hidden = $("#startA").hidden = !job.machine.rotary;
-    $("#endless").checked = Boolean(job.machine.rotary?.endless);
+    $("#endless").checked = job.machine.rotary.endless;
+
     drawRetract();
-    const size = job.stock.shape.Box?.y ?? job.stock.shape.Cylinder?.diameter;
-    $("#zeroHint").textContent = `Where Y0 of the program is, from the centerline of the stock: ${fixed(-size / 2)} is the front edge, 0 the middle, ${fixed(size / 2)} the back edge.`;
+    drawRanges();
+    drawZeroHint();
     $("#notes").textContent = job.machine.notes;
     drawMachineMark();
-    const name = fileName();
-    const lines = job.gcode.split("\n").length - (job.gcode.endsWith("\n") ? 1 : 0);
-    $("#fileInfo").textContent = job.gcode ? `${name}: ${lines} lines` : "No file loaded.";
+    drawFileInfo();
     drawTools();
+  }
+
+  /// The explanation of "Y zero", with the values for this stock.
+  function drawZeroHint() {
+    const width = job.stock.shape.Box?.y ?? job.stock.shape.Cylinder?.diameter;
+    $("#zeroHint").textContent = `Where Y0 of the program is, from the centerline of the stock: `
+      + `${fixed(-width / 2)} is the front edge, 0 the middle, ${fixed(width / 2)} the back edge.`;
+  }
+
+  function drawFileInfo() {
+    const name = fileName();
+    // A last line ending starts no line.
+    const lines = job.gcode.split("\n").length - (job.gcode.endsWith("\n") ? 1 : 0);
+    $("#fileInfo").textContent = job.gcode ? `${name}: ${counted(lines, "line")}` : "No file loaded.";
+  }
+
+  // What is wrong
+
+  // A "problem" is one of the estimate's: {message, line or null, setting, stops}.
+
+  /// The field that a problem of the estimate is about, or null if the panel has
+  /// none that shows.
+  function fieldOf({ setting }) {
+    const tool = setting.match(/^tools\.(\d+)$/);
+    const field = tool ? $(`#tool${tool[1]}`) : $(FIELDS[setting] ?? `#setup [data-path="${setting}"]`);
+    return field && !field.closest("#setup [hidden]") ? field : null;
+  }
+
+  /// The fields to mark for what stops these problems, and the empty ones.
+  const marked = (problems) => new Set([...invalid, ...problems.map(fieldOf).filter(Boolean)]);
+
+  /// The ids of the elements that describe the field, to screen readers.
+
+  const describedBy = (field) => (field.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean);
+
+  let unplaced = ""; // the messages of the problems that have no field, as app.unplaced got them last
+
+  /// Takes away what drawProblems has put to the fields.
+  function removeProblems() {
+    for (const old of document.querySelectorAll("#setup .problem")) old.remove();
+    for (const field of document.querySelectorAll("#setup [aria-invalid]")) {
+      field.removeAttribute("aria-invalid");
+      // The field's explanation stays.
+      const kept = describedBy(field).filter((id) => !id.startsWith("problem"));
+      if (kept.length) field.setAttribute("aria-describedby", kept.join(" "));
+      else field.removeAttribute("aria-describedby");
+    }
+  }
+
+  /// The message of a problem below its field, and the field marked.
+  function showAtField(problem, id, field) {
+    const line = el("p", { id, className: "bad problem" }, el("span", {}, problem.message));
+    if (problem.line !== null) {
+      const properties = { type: "button", className: "goline", onclick: () => app.goto(problem.line) };
+      line.append(" ", el("button", properties, `Go to line ${problem.line + 1}`));
+    }
+    field.ariaInvalid = "true";
+    field.setAttribute("aria-describedby", [...describedBy(field), line.id].join(" "));
+
+    // Where "below" is depends on what the field stands in.
+    if (problem.setting === "gcode") $("#jobError").append(line);
+    else if (field.closest("td")) field.after(line);
+    else if (problem.setting === "start") $("#startA").after(line);
+    else field.closest(".field").after(line);
+  }
+
+  /// Each problem below its field, and in the bar those that have none.
+  function drawProblems() {
+    removeProblems();
+    for (const field of invalid) field.ariaInvalid = "true";
+
+    const elsewhere = [];
+    for (const [i, problem] of (estimate?.problems ?? []).entries()) {
+      const field = fieldOf(problem);
+      if (field) showAtField(problem, `problem${i}`, field);
+      else elsewhere.push(problem);
+    }
+
+    // Only when they change, so that a dismissed message stays away.
+    const text = elsewhere.map((problem) => problem.message).join("\n");
+    if (text !== unplaced) app.unplaced(text, elsewhere[0]?.line ?? null);
+    unplaced = text;
+  }
+
+  /// Why a run cannot start, in a few words, or null. What stops only Optimize
+  /// counts with `optimizing`.
+  function why(optimizing) {
+    if (!job) return "Loading the job";
+    if (!job.gcode) return "Open a gcode file";
+    if (!estimate) return "Checking the job";
+
+    const stopping = estimate.problems // those that stop this run
+      .filter((problem) => optimizing || problem.stops === "simulate");
+    if (stopping.some((problem) => problem.setting === "gcode")) return "Fix the error in the gcode";
+    const without = missing();
+    if (without.length) return `Choose a tool for ${without.map((t) => `T${t}`).join(", ")}`;
+    if (marked(stopping).size) {
+      // All that are red, so that the number is the one seen.
+      const red = marked(estimate.problems).size;
+      return red === 1 ? "Fix the setting marked in red" : `Fix the ${red} settings marked in red`;
+    }
+    if (stopping.length) return "See the error above";
+    // A voxel size for which the memory cannot even be told.
+    return estimate.bytes === null ? "Use another voxel size" : null;
   }
 
   /// Always in sight: the list may cut off what the option says.
   function drawMachineMark() {
     const marks = [];
     if (job.machine.notes.startsWith(AI)) marks.push(`${AI}: check every number.`);
-    if (machines.length && !machines.some((m) => same(m, job.machine))) marks.push("The machine is as in the job, not a profile.");
+    if (machines.length && !machines.some((machine) => same(machine, job.machine))) {
+      marks.push("The machine is as in the job, not a profile.");
+    }
     // A profile that was saved before this version may lack what is new.
-    const shipped = presets.machines.find((m) => m.name === job.machine.name);
-    const other = shipped ? Object.keys(shipped).filter((key) => key !== "notes" && !same(shipped[key], job.machine[key])) : [];
+    const shipped = presets.machines.find((machine) => machine.name === job.machine.name);
+    const other = shipped ? differing(shipped, job.machine) : [];
     if (other.length) marks.push(`Not as in the profile that comes with camulator: ${other.join(", ")}.`);
     $("#machineMark").textContent = marks.join(" ");
     $("#machineMark").hidden = !marks.length;
   }
 
+  // The controls that are no inputs with a data-path
+
+  const sizesOf = {}; // of each stock shape that was left
+
+  /// The sizes of a shape that was not there before, from those of the other.
+  const converted = (shape, old) => shape === "Box"
+    ? { x: old.length, y: old.diameter, z: old.diameter }
+    : { length: old.x, diameter: Math.min(old.y, old.z) };
+
   $("#shape").onchange = () => {
     const shape = $("#shape").value;
-    const old = job.stock.shape.Box ?? job.stock.shape.Cylinder;
-    job.stock.shape = shape === "Box"
-      ? { Box: { x: old.length, y: old.diameter, z: old.diameter } }
-      : { Cylinder: { length: old.x, diameter: Math.min(old.y, old.z) } };
+    const [left, old] = Object.entries(job.stock.shape)[0];
+    sizesOf[left] = old;
+    job.stock.shape = { [shape]: sizesOf[shape] ?? converted(shape, old) };
     for (const input of inputs) if (input.dataset.path.startsWith("stock.shape")) fill(input);
     changed();
   };
   $("#zzero").onchange = () => { job.stock.z_zero = $("#zzero").value; changed(); };
   $("#endless").onchange = () => { job.machine.rotary.endless = $("#endless").checked; changed(); };
 
-  // Slowing down for load. The controls are under the histogram.
-
-  const slowOn = $("#slowOn");
-  const slowLimit = $("#slowLimit");
-  const slowFeed = $("#slowFeed");
-
-  /// Puts the job's values for the tool of the histogram into the controls.
-  /// The lowest feed is one for all tools.
-  function fillSlow() {
-    // A result can come before the job.
-    if (!job) return;
-    const slow = job.optimize.slow_down;
-    const limit = slow?.max_load[app.chosenTool()];
-    slowOn.checked = limit !== undefined;
-    for (const [input, value] of [[slowLimit, limit], [slowFeed, slow?.min_feed]]) {
-      input.value = value ?? "";
-      input.disabled = value === undefined;
-      input.classList.remove("invalid");
-    }
-    app.slowDown(slow);
-  }
-
-  slowOn.onchange = () => {
-    const slow = job.optimize.slow_down ?? { max_load: {}, min_feed: 50 };
-    const tool = app.chosenTool();
-    if (slowOn.checked) slow.max_load[tool] = Number((app.highestLoad() / 2).toPrecision(2));
-    else delete slow.max_load[tool];
-    job.optimize.slow_down = Object.keys(slow.max_load).length ? slow : null;
-    fillSlow();
-    changed();
-  };
-
-  for (const [input, set] of [
-    [slowLimit, (value) => { job.optimize.slow_down.max_load[app.chosenTool()] = value; }],
-    [slowFeed, (value) => { job.optimize.slow_down.min_feed = value; }],
-  ]) {
-    input.oninput = () => {
-      const ok = Number(input.value) > 0;
-      input.classList.toggle("invalid", !ok);
-      if (!ok) return app.update();
-      set(Number(input.value));
-      app.slowDown(job.optimize.slow_down);
-      changed();
-    };
-  }
-
-  $("#slowRange").oninput = (event) => {
-    const range = event.target;
-    // No limit of zero. toPrecision hides what the steps leave of rounding.
-    const value = Math.max(Number(range.value), Number(range.step));
-    slowLimit.value = job.optimize.slow_down.max_load[app.chosenTool()] = Number(value.toPrecision(6));
-    slowLimit.classList.remove("invalid");
-    app.slowDown(job.optimize.slow_down);
-    changed();
-  };
-
   // Machine
 
+  /// The list of profiles, with the job's machine chosen.
   function drawMachines() {
     const list = $("#machine");
-    list.replaceChildren(...machines.map((m, i) => el("option", { value: i }, m.name)));
+    list.replaceChildren(...machines.map((machine, i) =>
+      el("option", { value: i }, listedName(machine.name))));
     // The job's machine may differ from the profile of its name.
-    const index = machines.findIndex((m) => job && same(m, job.machine));
-    if (index < 0 && job) list.append(el("option", { value: -1 }, `${job.machine.name} (as in the job)`));
+    const index = machines.findIndex((machine) => job && same(machine, job.machine));
+    if (index < 0 && job) {
+      list.append(el("option", { value: -1 }, `${listedName(job.machine.name)} (as in the job)`));
+    }
     list.value = index;
   }
 
@@ -222,8 +330,9 @@ export function createSetup(app) {
   /// Takes the answer of GET /api/machines.
   function setMachines(profiles) {
     // A file of the user's replaces the preset of the same name.
-    const own = profiles.machines.map((m) => m.machine);
-    machines = [...own, ...presets.machines.filter((m) => !own.some((o) => o.name === m.name))];
+    const own = profiles.machines.map((entry) => entry.machine);
+    const others = presets.machines.filter((preset) => !own.some((mine) => mine.name === preset.name));
+    machines = [...own, ...others];
   }
 
   machineDialog({
@@ -240,12 +349,20 @@ export function createSetup(app) {
 
   // The file
 
+  // The job holds the program's text but not its file name, which the browser
+  // keeps: {name, length}, the length to tell whether it is of this program.
+  const storedFile = () => JSON.parse(localStorage.getItem("camulator.file") ?? "null");
+  const storeFile = (name, length) =>
+    localStorage.setItem("camulator.file", JSON.stringify({ name, length }));
+  const stem = (name) => name.replace(/\.[^.]*$/, "");
+
   function fileName() {
-    const stored = JSON.parse(localStorage.getItem("camulator.file") ?? "null");
+    const stored = storedFile();
     return stored && stored.length === job?.gcode.length ? stored.name : "program.nc";
   }
 
-  async function open(file) {
+  /// Takes a gcode file of the user's as the job's program.
+  async function openProgram(file) {
     if (!file || !job || $("#lock").disabled) return;
     let text;
     try {
@@ -256,37 +373,89 @@ export function createSetup(app) {
       return;
     }
     app.message(null);
+    storeFile(file.name, text.length);
+    // The same program again: its estimate and results stay.
+    if (text === job.gcode) return draw();
     job.gcode = text;
-    localStorage.setItem("camulator.file", JSON.stringify({ name: file.name, length: text.length }));
     estimate = null;
     app.gcodeChanged(job);
     changed();
   }
 
-  $("#file").onchange = (event) => { open(event.target.files[0]); event.target.value = ""; };
+  // A job as a file: the same JSON as the server's.
+
+  /// Downloads the job, under the program's name with ".job.json".
+  $("#saveJob").onclick = async () => {
+    if (!(await app.flush())) return;
+    try {
+      const response = await request("GET", "/api/job");
+      download(await response.blob(), `${stem(fileName())}.job.json`);
+    } catch (error) {
+      app.message(error.message);
+    }
+  };
+
+  async function openJob(file) {
+    if (!file || !job || $("#lock").disabled) return;
+    const refused = (reason) => app.message(`${file.name} was not opened: ${reason}`);
+    let opened;
+    try {
+      opened = JSON.parse(await file.text());
+    } catch {
+      return refused("it is not a job file.");
+    }
+
+    // What is not yet sent would replace it.
+    if (!(await app.flush())) return;
+    try {
+      // The server checks the form, and keeps its job if it refuses.
+      await request("PUT", "/api/job", opened);
+      app.message(null);
+      await app.reload();
+    } catch (error) {
+      return refused(error.message);
+    }
+
+    // The job has no name for its program: that of the job file, unless the
+    // name there is belongs to it.
+    const programName = file.name.replace(/(\.job)?\.json$/i, "");
+    const stored = storedFile();
+    if (!stored || stored.length !== opened.gcode.length || stem(stored.name) !== programName) {
+      storeFile(`${programName}.nc`, opened.gcode.length);
+    }
+    draw();
+  }
+
+  $("#openJob").onclick = () => $("#jobFile").click();
+  $("#jobFile").onchange = (event) => { openJob(event.target.files[0]); event.target.value = ""; };
+  $("#file").onchange = (event) => { openProgram(event.target.files[0]); event.target.value = ""; };
+
+  // A file dropped anywhere on the page; preventDefault allows the drop.
   addEventListener("dragover", (event) => event.preventDefault());
-  addEventListener("drop", (event) => { event.preventDefault(); open(event.dataTransfer.files[0]); });
+  addEventListener("drop", (event) => {
+    event.preventDefault();
+    const file = event.dataTransfer.files[0];
+    if (/\.json$/i.test(file?.name)) openJob(file);
+    else openProgram(file);
+  });
 
   // Estimate and tools
 
+  /// Asks what a run of the server's job would meet, and draws it.
   async function fetchEstimate() {
-    const number = ++estimates;
-    const box = $("#jobError");
+    const asked = ++estimatesAsked;
+    // {bytes: of the voxel grids or null, tools_used: [T] or null,
+    //  retract: {lowest, recommended, highest or null} or null,
+    //  problems: [{message, line or null, setting: path in the job, stops: "simulate" or "optimize"}],
+    //  x_ranges: {program: [min, max], stock: [min, max]} or null}
     let answer = null;
-    let failure = null;
     try {
       answer = await getJson("/api/job/estimate");
     } catch (error) {
-      failure = error;
+      if (asked === estimatesAsked) app.message(error.message);
     }
-    if (number !== estimates) return;
+    if (asked !== estimatesAsked) return;
     estimate = answer;
-    box.hidden = !failure;
-    box.querySelector("span").textContent = failure?.message ?? "";
-    const go = box.querySelector(".goline");
-    go.hidden = failure?.line == null;
-    go.textContent = go.hidden ? "" : `Go to line ${failure.line + 1}`;
-    go.onclick = () => app.goto(failure.line);
     draw();
     app.update();
   }
@@ -295,11 +464,9 @@ export function createSetup(app) {
     const memory = $("#memory");
     const bytes = estimate?.bytes;
     memory.className = "note";
-    if (!estimate) memory.textContent = "";
-    else if (bytes === null) {
-      memory.textContent = "This voxel size cannot be used.";
-      memory.className = "bad";
-    } else {
+    // A voxel size that cannot be used is one of the problems.
+    if (!estimate || bytes === null) memory.textContent = "";
+    else {
       const size = bytes >= 1e9 ? `${fixed(bytes / 1e9, 1)} GB` : `${fixed(bytes / 1e6, 1)} MB`;
       memory.textContent = `The voxel grids need about ${size} of memory.`;
       if (bytes >= WARN_BYTES) {
@@ -312,9 +479,11 @@ export function createSetup(app) {
   /// The narrowest tool of the program: [mm across its tip, T]. A sharp V has no
   /// width, there only the depth of cut counts.
   function narrowest() {
-    const widths = (estimate?.tools_used ?? []).filter((t) => job.tools[t]).map((t) => {
+    const chosen = (estimate?.tools_used ?? []).filter((t) => job.tools[t]);
+    const widths = chosen.map((t) => {
       const [kind, shape] = Object.entries(job.tools[t].shape)[0];
-      return [{ V: shape.tip_diameter, TaperedBall: 2 * shape.tip_radius }[kind] ?? shape.diameter, t];
+      const atTip = { V: shape.tip_diameter, TaperedBall: 2 * shape.tip_radius }[kind] ?? shape.diameter;
+      return [atTip, t];
     });
     return widths.filter(([width]) => width > 0).sort((a, b) => a[0] - b[0])[0];
   }
@@ -325,15 +494,53 @@ export function createSetup(app) {
     const coarse = job.voxel > width / 5;
     $("#coarse").hidden = !coarse;
     if (coarse) {
-      $("#coarse").textContent = `This voxel is coarse for T${t}, which is ${fixed(width)} mm wide at its tip: ` +
-        `thin material it leaves may be missed, and G0 could then touch it. Try ${Number((width / 10).toPrecision(1))} mm.`;
+      const finer = Number((width / 10).toPrecision(1));
+      $("#coarse").textContent = `This voxel is coarse for T${t}, `
+        + `which is ${fixed(width)} mm wide at its tip: `
+        + `thin material it leaves may be missed, and G0 could then touch it. Try ${finer} mm.`;
     }
   }
 
+  // The table of tools
+
+  /// The T numbers of the program for which the job has no tool.
   const missing = () => (estimate?.tools_used ?? []).filter((t) => !job.tools[t]);
 
-  let drawnTools = ""; // what the rows show
+  let drawnTools = ""; // what the rows show, to tell whether they must be made again
 
+  /// The row of tool number t: a list of the `choices` to take its tool from.
+  function toolRow(t, choices) {
+    const assigned = job.tools[t];
+    const pick = el("select", { id: `tool${t}` }, el("option", { value: "" }, "choose a tool"));
+    pick.append(...choices.map((tool, i) => el("option", { value: i }, describe(tool))));
+
+    // The job's tool may be none of the list; `own` says why.
+    const index = choices.findIndex((tool) => assigned && same(tool, assigned));
+    let own = null;
+    if (assigned && index < 0) {
+      const inLibrary = library.some((tool) => tool.id === assigned.id);
+      own = inLibrary ? "differs from your library" : "not in your library";
+      pick.append(el("option", { value: "job" }, `${describe(assigned)} (${own})`));
+    }
+
+    if (!assigned) pick.value = "";
+    else pick.value = index < 0 ? "job" : index;
+    pick.onchange = () => {
+      if (pick.value === "job") return;
+      if (pick.value === "") delete job.tools[t];
+      else job.tools[t] = structuredClone(choices[pick.value]);
+      changed();
+    };
+
+    const marks = [assigned?.name.includes(AI) && AI, own].filter(Boolean);
+    const label = el("label", { htmlFor: `tool${t}` }, t === 0 ? "T0 (before any tool change)" : `T${t}`);
+    const cell = el("td", {}, pick);
+    if (marks.length) cell.append(el("div", { className: "warn" }, marks.join(", ")));
+    return el("tr", {}, el("th", {}, label), cell);
+  }
+
+  /// The table of tools, the notes about them, and the problems, which the rows
+  /// take.
   function drawTools() {
     drawMemory();
     drawCoarse();
@@ -344,143 +551,57 @@ export function createSetup(app) {
     // Rows are replaced only when they differ, so that the focus stays in them.
     const choices = [...library, ...presets.tools];
     const showing = JSON.stringify([used.map((t) => [t, job.tools[t]]), choices]);
-    if (showing === drawnTools) return;
+    if (showing === drawnTools) return drawProblems();
     drawnTools = showing;
-    const rows = used.map((t) => {
-      const assigned = job.tools[t];
-      const pick = el("select", { id: `tool${t}` }, el("option", { value: "" }, "choose a tool"));
-      pick.append(...choices.map((tool, i) => el("option", { value: i }, describe(tool))));
-      const index = choices.findIndex((tool) => assigned && same(tool, assigned));
-      if (assigned && index < 0) pick.append(el("option", { value: "job" }, `${describe(assigned)} (as in the job)`));
-      pick.value = !assigned ? "" : index < 0 ? "job" : index;
-      pick.onchange = () => {
-        if (pick.value === "job") return;
-        if (pick.value === "") delete job.tools[t];
-        else job.tools[t] = structuredClone(choices[pick.value]);
-        changed();
-      };
-      const marks = [assigned?.name.includes(AI) && AI, assigned && index < 0 && "as in the job"].filter(Boolean);
-      const label = el("label", { htmlFor: `tool${t}` }, t === 0 ? "T0 (before any tool change)" : `T${t}`);
-      const cell = el("td", {}, pick);
-      if (marks.length) cell.append(el("div", { className: "warn" }, marks.join(", ")));
-      return el("tr", {}, el("th", {}, label), cell);
-    });
-    if (!rows.length) rows.push(el("tr", {}, el("td", { className: "note" }, "The program's tools are listed here.")));
+
+    const rows = used.map((t) => toolRow(t, choices));
+    if (!rows.length) {
+      rows.push(el("tr", {}, el("td", { className: "note" }, "The program's tools are listed here.")));
+    }
+
+    // The new rows get the focus that the old ones had.
     const focused = $("#tools").contains(document.activeElement) ? document.activeElement.id : null;
     $("#tools tbody").replaceChildren(...rows);
     if (focused) $(`#${focused}`)?.focus();
+    drawProblems();
   }
 
+  // The tool library and the machines, as the server has them
+
   async function loadLists() {
-    const [tools, profiles, included] = await Promise.all(["tools", "machines", "presets"].map((list) => getJson(`/api/${list}`)));
+    // tools: {tools: [Tool]}; machines: {machines: [{name, machine}], broken: [{name, message}]};
+    // presets, which come with the program: {machines: [Machine], tools: [Tool]}
+    const [tools, profiles, included] = await Promise.all(
+      ["tools", "machines", "presets"].map((list) => getJson(`/api/${list}`)));
     library = tools.tools;
     presets = included;
     setMachines(profiles);
-    if (profiles.broken.length) app.message(profiles.broken.map((b) => b.message).join("\n"));
+    if (profiles.broken.length) app.message(profiles.broken.map((file) => file.message).join("\n"));
     if (job) { drawMachines(); draw(); }
   }
 
-  libraryDialog(() => library, (tools) => { library = tools; drawTools(); });
+  libraryDialog(() => library, (tools) => {
+    const before = library;
+    library = tools;
+    // A job that has a tool as it was in the library gets its new values.
+    let used = false;
+    for (const [t, tool] of Object.entries(job?.tools ?? {})) {
+      const now = tools.find((one) => one.id === tool.id);
+      if (now && !same(now, tool) && before.some((one) => same(one, tool))) {
+        job.tools[t] = structuredClone(now);
+        used = true;
+      }
+    }
+    if (used) changed();
+    else drawTools();
+  });
 
   return {
     get job() { return job; },
     show,
     estimate: fetchEstimate,
-    fillSlow,
-    toolName: (t) => job?.tools[t]?.name || job?.tools[t]?.id || "",
     loadLists,
     fileName,
-    // Blocks only Optimize: the controls are not there before a simulation.
-    slowReady: () => !document.querySelector("#slow input.invalid"),
-    ready: () => Boolean(job?.gcode && estimate && estimate.bytes !== null && !invalid.size && !missing().length),
+    why,
   };
-}
-
-const sizes = (shape) => {
-  const [kind, value] = Object.entries(shape)[0];
-  return `${kind === "TaperedBall" ? "tapered ball" : kind.toLowerCase()} ${value.diameter} mm` +
-    (value.angle === undefined ? "" : ` ${value.angle}°`);
-};
-const describe = (tool) => `${tool.name || tool.id} (${sizes(tool.shape)})`;
-/// Equal in all of their values, whatever the order of the keys.
-const same = (a, b) => typeof a !== "object" || a === null || b === null ? a === b
-  : Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => same(a[k], b[k]));
-
-/// Edits a copy of the library, and sends it as a whole.
-function libraryDialog(current, savedAs) {
-  const dialog = $("#library");
-  const list = $("#libList");
-  const form = $("#libForm");
-  let tools = [];
-  let index = -1;
-  let untouched = "";
-
-  function showForm() {
-    const tool = tools[index];
-    for (const element of form.elements) element.disabled = !tool;
-    $("#libDelete").disabled = !tool;
-    const [kind, values] = tool ? Object.entries(tool.shape)[0] : ["Flat", {}];
-    form.elements.id.value = tool?.id ?? "";
-    form.elements.name.value = tool?.name ?? "";
-    form.elements.shape.value = kind;
-    for (const name of Object.keys(DEFAULTS)) form.elements[name].value = values[name] ?? "";
-    for (const label of form.querySelectorAll("[data-for]")) label.hidden = !label.dataset.for.split(" ").includes(kind);
-  }
-
-  function showList() {
-    list.replaceChildren(...tools.map((tool, i) => el("option", { value: i }, describe(tool))));
-    list.value = index;
-    showForm();
-  }
-
-  form.onsubmit = (event) => event.preventDefault();
-  form.oninput = (event) => {
-    const tool = tools[index];
-    const field = event.target.name;
-    if (field === "id" || field === "name") tool[field] = event.target.value;
-    else {
-      const kind = form.elements.shape.value;
-      const old = Object.values(tool.shape)[0];
-      const value = (name) => name === field ? Number(event.target.value || NaN) : old[name] ?? DEFAULTS[name];
-      tool.shape = { [kind]: Object.fromEntries(SHAPES[kind].map((name) => [name, value(name)])) };
-      if (field === "shape") showForm();
-    }
-    list.options[index].textContent = describe(tool);
-  };
-
-  list.onchange = () => { index = Number(list.value); showForm(); };
-  $("#libAdd").onclick = () => {
-    let n = 1;
-    while (tools.some((tool) => tool.id === `tool${n}`)) n++;
-    index = tools.push({ id: `tool${n}`, name: "New tool", shape: { Flat: { diameter: 6 } } }) - 1;
-    showList();
-    form.elements.name.select();
-  };
-  $("#libDelete").onclick = () => {
-    tools.splice(index, 1);
-    index = Math.min(index, tools.length - 1);
-    showList();
-  };
-  $("#editTools").onclick = () => {
-    tools = structuredClone(current());
-    untouched = JSON.stringify(tools);
-    index = tools.length ? 0 : -1;
-    $("#libError").textContent = "";
-    showList();
-    dialog.showModal();
-  };
-  $("#libSave").onclick = async () => {
-    try {
-      await request("PUT", "/api/tools", { tools });
-      savedAs(tools);
-      dialog.close();
-    } catch (error) {
-      $("#libError").textContent = error.message;
-    }
-  };
-  const close = async () => {
-    if (JSON.stringify(tools) === untouched || await ask("Discard the changes to the tool library?", "Discard")) dialog.close();
-  };
-  $("#libClose").onclick = close;
-  dialog.oncancel = (event) => { event.preventDefault(); close(); };
 }

@@ -32,6 +32,9 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/results.js", SCRIPT, include_bytes!("../../../web/results.js")),
     ("/machines.js", SCRIPT, include_bytes!("../../../web/machines.js")),
     ("/setup.js", SCRIPT, include_bytes!("../../../web/setup.js")),
+    ("/slow.js", SCRIPT, include_bytes!("../../../web/slow.js")),
+    ("/gcode.js", SCRIPT, include_bytes!("../../../web/gcode.js")),
+    ("/tools.js", SCRIPT, include_bytes!("../../../web/tools.js")),
     ("/tips.js", SCRIPT, include_bytes!("../../../web/tips.js")),
     ("/view.js", SCRIPT, include_bytes!("../../../web/view.js")),
 ];
@@ -194,13 +197,13 @@ fn estimate(server: &Server) -> Answer {
         let Heights { lowest, recommended, highest } = heights(parsed, &job.machine, &job.stock);
         json!({"lowest": lowest, "recommended": recommended, "highest": highest})
     });
-    let ranges = program.as_ref().and_then(|parsed| job.ranges(parsed));
+    let x_ranges = program.as_ref().and_then(|parsed| job.x_ranges(parsed));
     ok(json!({
         "bytes": bytes,
         "tools_used": tools_used,
         "retract": retract,
         "problems": problems,
-        "ranges": ranges,
+        "x_ranges": x_ranges,
     }))
 }
 

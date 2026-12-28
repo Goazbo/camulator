@@ -37,15 +37,12 @@ pub struct Checked {
     pub program: Option<Program>,
 }
 
-/// The lowest and highest X, Y and Z, in program coordinates. Only X is given:
-/// the stock turns under Y and Z, so theirs say nothing about the zero.
-pub type Range = [Option<Interval>; 3];
-
-/// Of the feed moves and of the stock, to see whether the zero is right.
+/// Where the feed moves and the stock are along X, in program coordinates, to
+/// see whether the zero is right. Not Y and Z: the stock turns under them.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-pub struct Ranges {
-    pub program: Range,
-    pub stock: Range,
+pub struct XRanges {
+    pub program: Interval,
+    pub stock: Interval,
 }
 
 impl Problem {
@@ -77,9 +74,11 @@ impl Job {
         use Stops::{Optimize, Simulate};
         let mut found = Problems::default();
 
-        let stock = self.stock.validate();
+        let stock = self.stock.validate_by_path();
         let stock_fine = stock.is_ok();
-        found.add(Simulate, "stock", stock);
+        if let Err((path, error)) = stock {
+            found.add(Simulate, path, Err(error));
+        }
         if stock_fine {
             found.add(Simulate, "voxel", self.check_voxel_fits());
         }
@@ -87,7 +86,8 @@ impl Job {
         let machine_fine = machine.is_ok();
         found.add(Simulate, "machine", machine);
         for (number, tool) in &self.tools {
-            let valid = tool.shape.validate().map_err(|e| Error::new(format!("tool T{number}: {}", e.message)));
+            let named = |e: Error| Error::new(format!("tool T{number}: {}", e.message));
+            let valid = tool.shape.validate().map_err(named);
             found.add(Simulate, format!("tools.{number}"), valid);
         }
         if !self.start.iter().all(|&v| sane(v)) {
@@ -178,9 +178,8 @@ impl Job {
 
     /// Where the feed moves of `program` and the stock are. None if no feed move
     /// is at a known X, or the stock is invalid.
-    pub fn ranges(&self, program: &Program) -> Option<Ranges> {
+    pub fn x_ranges(&self, program: &Program) -> Option<XRanges> {
         self.stock.validate().ok()?;
-        // Only X: the stock turns under Y and Z.
         let mut moved: Option<Interval> = None;
         for m in program.moves.iter().filter(|m| m.motion != Motion::Rapid) {
             // As the retract height: the way if the start is known, or only the
@@ -194,10 +193,9 @@ impl Job {
             };
             moved = Some(moved.map_or(way, |so_far| so_far.join(way)));
         }
-        let moved = moved?;
         let zero = self.stock.program_zero();
         let bounds = self.stock.bounds();
         let stock = Interval::new(bounds.min[0] - zero[0], bounds.max[0] - zero[0]);
-        Some(Ranges { program: [Some(moved), None, None], stock: [Some(stock), None, None] })
+        Some(XRanges { program: moved?, stock })
     }
 }

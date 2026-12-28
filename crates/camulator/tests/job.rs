@@ -1868,7 +1868,7 @@ fn problems(job: &Job) -> Vec<(String, Option<LineId>, bool)> {
 fn every_problem_of_a_job_is_listed() {
     let of = |setting: &str, line, simulate| (setting.to_string(), line, simulate);
     type Change = fn(&mut Job);
-    let cases: [(&str, Change, Vec<_>); 10] = [
+    let cases: [(&str, Change, Vec<_>); 13] = [
         (SLOT, |_| {}, vec![]),
         // An empty program is not a problem.
         ("", |_| {}, vec![]),
@@ -1916,7 +1916,15 @@ fn every_problem_of_a_job_is_listed() {
             of("gcode", Some(1), true),
             of("voxel", None, true),
         ]),
-        (SLOT, |j| j.stock = box_stock(20.0, 10.0, 0.0, [0.0, 0.0]), vec![of("stock", None, true)]),
+        // A wrong value of the stock is named by its path.
+        (SLOT, |j| j.stock.shape = StockShape::Box { x: 20.0, y: 10.0, z: 0.0 }, vec![
+            of("stock.shape.Box.z", None, true),
+        ]),
+        (SLOT, |j| j.stock.shape = StockShape::Cylinder { length: 20.0, diameter: -1.0 }, vec![
+            of("stock.shape.Cylinder.diameter", None, true),
+        ]),
+        (SLOT, |j| j.stock.xy_zero[0] = 1e300, vec![of("stock.xy_zero.0", None, true)]),
+        (SLOT, |j| j.stock.xy_zero[1] = 1e300, vec![of("stock.xy_zero.1", None, true)]),
         (SLOT, |j| j.machine.max_rate[0] = 0.0, vec![of("machine", None, true)]),
         // Once, though the program cannot be parsed with it either.
         (SLOT, |j| j.machine.dialect.drop_turns = Some("hello".into()), vec![
@@ -1983,9 +1991,8 @@ fn a_program_whose_feed_moves_all_miss_the_stock_is_not_optimized() {
 }
 
 #[test]
-fn the_ranges_show_where_the_feed_moves_and_the_stock_are() {
-    // Only X: the stock turns under Y and Z.
-    let x = |low: f64, high: f64| [Some(Interval { low, high }), None, None];
+fn the_x_ranges_show_where_the_feed_moves_and_the_stock_are() {
+    let x = |low: f64, high: f64| Interval { low, high };
     for (gcode, wanted) in [
         ("", None),
         ("G0 X1 Y2 Z3\n", None),
@@ -1998,7 +2005,7 @@ fn the_ranges_show_where_the_feed_moves_and_the_stock_are() {
     ] {
         let job = job(gcode);
         let program = job.check().program.expect("a program");
-        let ranges = job.ranges(&program);
+        let ranges = job.x_ranges(&program);
         assert_eq!(ranges.map(|r| r.program), wanted, "{gcode:?}");
         if let Some(ranges) = ranges {
             assert_eq!(ranges.stock, x(0.0, 20.0));

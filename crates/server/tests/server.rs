@@ -574,8 +574,7 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     let wanted = json!({
         "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": [],
         // Only X: the stock turns under Y and Z.
-        "ranges": {"program": [[2.0, 3.0], null, null],
-                   "stock": [[0.0, 20.0], null, null]}
+        "x_ranges": {"program": [2.0, 3.0], "stock": [0.0, 20.0]}
     });
     assert_eq!(server.fetch("/api/job/estimate"), wanted);
     // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540
@@ -612,7 +611,7 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     flat_stock["stock"]["shape"] = json!({"Box": {"x": 20.0, "y": 10.0, "z": 0.0}});
     server.set_job(&flat_stock);
     let estimate = server.fetch("/api/job/estimate");
-    assert_eq!(estimate["problems"][0]["setting"], "stock", "{estimate}");
+    assert_eq!(estimate["problems"][0]["setting"], "stock.shape.Box.z", "{estimate}");
     assert_eq!(estimate["retract"], Value::Null);
 }
 

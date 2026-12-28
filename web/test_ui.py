@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Clicks through the web UI in headless Chrome. Standard library only.
 
-    web/test_ui.py [SHOTS]
+    web/test_ui.py [SHOTS] [--only NAME]
 
 Needs target/release/camulator (cargo build --release -p camulator-cli) and
 Google Chrome. Starts its own server and browser with temporary directories.
-Screenshots go to the directory SHOTS, if given.
+Screenshots go to the directory SHOTS, if given. It runs in steps that do not
+depend on each other; --only runs one of them.
+
+Here are first the browser, then helpers that look at the page, then what the
+steps check, and last the steps themselves (STEPS) with main.
 """
+import argparse
 import base64
 import fcntl
 import json
@@ -15,14 +20,14 @@ import re
 import select
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates/camulator/tests/data"
-SHOTS = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+SHOTS = None  # directory for screenshots, from the command line
 CHROME = shutil.which("google-chrome") or shutil.which("chromium")
 
 
@@ -30,6 +35,7 @@ class Browser:
     """One page, driven over the DevTools pipe."""
 
     def __init__(self, profile):
+        # Chrome reads the commands from its descriptor 3 and answers on 4.
         to_read, to_write = os.pipe()
         from_read, from_write = os.pipe()
         # Out of the way of 3 and 4, which Chrome uses.
@@ -46,24 +52,29 @@ class Browser:
              "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--no-first-run",
              "--disable-background-networking", "--window-size=1400,900", "about:blank"],
             preexec_fn=plumb, close_fds=False, stderr=subprocess.DEVNULL)
-        for fd in child:
-            os.close(fd)
+        for descriptor in child:
+            os.close(descriptor)
+
+        # The pipe's ends here, what has come in, and what the page did wrong or asked for.
         self.out, self.inp = to_write, from_read
         self.buffer, self.number, self.session = b"", 0, None
         self.errors, self.requests = [], []
+
+        # A page of its own, which tells of all that the tests look at.
         target = self.call("Target.createTarget", url="about:blank")["targetId"]
         self.session = self.call("Target.attachToTarget", targetId=target, flatten=True)["sessionId"]
         for domain in ("Page", "Runtime", "Log", "Network"):
             self.call(f"{domain}.enable")
 
     def send(self, method, **params):
+        """Sends a DevTools command without waiting. Returns its number."""
         self.number += 1
         message = {"id": self.number, "method": method, "params": params}
         if self.session:
             message["sessionId"] = self.session
-        data = json.dumps(message).encode() + b"\0"
-        while data:
-            data = data[os.write(self.out, data):]
+        unsent = json.dumps(message).encode() + b"\0"
+        while unsent:
+            unsent = unsent[os.write(self.out, unsent):]
         return self.number
 
     def read(self, timeout):
@@ -75,12 +86,13 @@ class Browser:
             if not chunk:
                 raise RuntimeError("Chrome is gone")
             self.buffer += chunk
-        message, self.buffer = self.buffer.split(b"\0", 1)
-        message = json.loads(message)
+        raw, self.buffer = self.buffer.split(b"\0", 1)
+        message = json.loads(raw)
         self.event(message.get("method"), message.get("params", {}))
         return message
 
     def event(self, method, p):
+        """Collects the errors and the requests of the page."""
         if method == "Runtime.exceptionThrown":
             self.errors.append(p["exceptionDetails"]["exception"]["description"])
         elif method == "Runtime.consoleAPICalled" and p["type"] in ("error", "warning"):
@@ -91,6 +103,7 @@ class Browser:
             self.requests.append((p["request"]["method"], p["request"]["url"]))
 
     def call(self, method, **params):
+        """A DevTools command, and its result."""
         number = self.send(method, **params)
         while True:
             message = self.read(60)
@@ -102,30 +115,35 @@ class Browser:
                 return message["result"]
 
     def sleep(self, seconds):
+        """Waits while taking in what the page does."""
         end = time.time() + seconds
         while time.time() < end:
             self.read(max(0, end - time.time()))
 
     def js(self, expression):
-        answer = self.call("Runtime.evaluate", expression=expression, awaitPromise=True,
-                           returnByValue=True)
-        if "exceptionDetails" in answer:
-            raise RuntimeError(f"{expression}: {answer['exceptionDetails']['exception']['description']}")
-        return answer["result"].get("value")
+        """Runs JavaScript in the page and returns its value, of a promise when it is there."""
+        reply = self.call("Runtime.evaluate", expression=expression, awaitPromise=True,
+                          returnByValue=True)
+        if "exceptionDetails" in reply:
+            raise RuntimeError(f"{expression}: {reply['exceptionDetails']['exception']['description']}")
+        return reply["result"].get("value")
 
     def wait(self, expression, seconds=60):
+        """Until the JavaScript expression is true."""
         end = time.time() + seconds
         while time.time() < end:
             if self.js(f"!!({expression})"):
                 return
             self.sleep(0.1)
         self.shot("failure")
-        raise AssertionError(f"never true: {expression}\n{self.js('document.body.innerText')[:2000]}\n{self.errors}")
+        page = self.js('document.body.innerText')[:2000]
+        raise AssertionError(f"never true: {expression}\n{page}\n{self.errors}")
 
     def click(self, selector):
         """A real click in the middle of the element, once it stays in place."""
         at = None
         while True:
+            # Scrolled into sight, then asked for its place until that no longer changes.
             before, at = at, self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
                 e.scrollIntoView({{block: "nearest"}}); const r = e.getBoundingClientRect();
                 return [r.x + r.width / 2, r.y + r.height / 2]; }})()""")
@@ -137,6 +155,7 @@ class Browser:
             self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", clickCount=1)
 
     def key(self, key, code, modifiers=0):
+        """Presses a key: its name and its Windows code; 8 as modifiers is Shift."""
         for kind in ("keyDown", "keyUp"):
             self.call("Input.dispatchKeyEvent", type=kind, key=key, windowsVirtualKeyCode=code,
                       modifiers=modifiers)
@@ -146,37 +165,44 @@ class Browser:
         self.key("Tab", 9, 8 if back else 0)
         return self.js("document.activeElement.id || document.activeElement.textContent.trim()")
 
-    def enter(self, selector, value, kind="input"):
+    def enter(self, selector, entered, kind="input"):
+        """Sets a field's value and tells the page with an event of this kind."""
         self.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
-            e.value = {json.dumps(str(value))};
+            e.value = {json.dumps(str(entered))};
             e.dispatchEvent(new Event({json.dumps(kind)}, {{bubbles: true}})); }})()""")
 
-    def files(self, selector, path):
+    def files(self, selector, file_path):
+        """Chooses a file in a file input."""
         root = self.call("DOM.getDocument")["root"]["nodeId"]
         node = self.call("DOM.querySelector", nodeId=root, selector=selector)["nodeId"]
-        self.call("DOM.setFileInputFiles", nodeId=node, files=[str(path)])
+        self.call("DOM.setFileInputFiles", nodeId=node, files=[str(file_path)])
 
     def rect(self, selector):
+        """[x, y, width, height] of the element in the window."""
         return self.js(f"""(() => {{ const r = document.querySelector({json.dumps(selector)})
             .getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }})()""")
 
     def mouse(self, kind, x, y):
+        """A mouse event with the left button down, for drags."""
         self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button="left", buttons=1,
                   clickCount=1)
 
     def shot(self, name, selector=None):
+        """A screenshot into SHOTS, of the window or larger of one element."""
         if SHOTS:
             SHOTS.mkdir(parents=True, exist_ok=True)
-            clip = {}
+            clip = {}  # the whole window
             if selector:
                 self.js(f"document.querySelector({json.dumps(selector)}).scrollIntoView()")
                 x, y, width, height = self.rect(selector)
-                clip = {"clip": {"x": x - 10, "y": y, "width": width + 20, "height": height + 6, "scale": 2}}
+                area = {"x": x - 10, "y": y, "width": width + 20, "height": height + 6, "scale": 2}
+                clip["clip"] = area
             data = self.call("Page.captureScreenshot", **clip)["data"]
             (SHOTS / f"{name}.png").write_bytes(base64.b64decode(data))
 
 
 def serve(data, address="127.0.0.1:0"):
+    """A server whose data directory is under `data`. Returns the process and its URL."""
     server = subprocess.Popen(
         [ROOT / "target/release/camulator", "serve", "--address", address],
         env=dict(os.environ, XDG_DATA_HOME=str(data)), stdout=subprocess.PIPE, text=True)
@@ -194,14 +220,17 @@ def disabled(b, selector):
 
 
 def status(b, word, seconds=60):
+    """Waits until the header says this."""
     b.wait(f"document.querySelector('#status').textContent === {json.dumps(word)}", seconds)
 
 
 def path(name):
+    """The selector of the input of this value of the job."""
     return f'[data-path="{name}"]'
 
 
 def server_job(b):
+    """The job as the server has it, which the page has sent."""
     return b.js("fetch('/api/job').then((r) => r.json())")
 
 
@@ -215,11 +244,18 @@ def wait_slow(b, expected):
     b.wait("!document.querySelector('#optimize').disabled")
 
 
+def highest_load(b):
+    """The highest load of the first tool, from the server."""
+    return b.js("""fetch('/api/result/histogram').then((r) => r.json())
+        .then((h) => h.tools[0].bins.at(-1).to)""")
+
+
 def value(b, selector):
     return b.js(f"document.querySelector({json.dumps(selector)}).value")
 
 
 def over(b):
+    """How many bars of the histogram are above the load limit."""
     return b.js("document.querySelectorAll('#histogram button.over').length")
 
 
@@ -251,6 +287,7 @@ def seen(b, selector):
 
 
 def open_tips(b):
+    """The texts of the explanations that show."""
     return b.js("[...document.querySelectorAll('.tip:not([hidden])')].map((e) => e.textContent)")
 
 
@@ -264,7 +301,8 @@ def sections(b):
 
 
 def tooltips(b):
-    """By keyboard, mouse and Escape. Warnings are never in them."""
+    """The explanations open and close by keyboard, mouse and Escape. Warnings are
+    never in them."""
     voxel = path("voxel")
     assert not open_tips(b)
     # A click into a field shows nothing.
@@ -293,17 +331,17 @@ def tooltips(b):
     b.js("document.activeElement.blur()")
     assert not open_tips(b)
     # The "?" by mouse, until a click elsewhere or Escape.
-    help = ".field:has([data-path='voxel']) .help"
-    b.click(help)
+    question_mark = ".field:has([data-path='voxel']) .help"
+    b.click(question_mark)
     b.sleep(0.4)
     assert len(open_tips(b)) == 1
     b.click("h1")
     assert not open_tips(b)
-    b.click(help)
+    b.click(question_mark)
     b.key("Escape", 27)
     assert not open_tips(b)
     # Hover, and it goes again.
-    x, y, width, height = b.rect(help)
+    x, y, width, height = b.rect(question_mark)
     b.call("Input.dispatchMouseEvent", type="mouseMoved", x=700, y=450)
     b.call("Input.dispatchMouseEvent", type="mouseMoved", x=x + width / 2, y=y + height / 2)
     b.wait("document.querySelector('.tip:not([hidden])')", 2)
@@ -315,6 +353,7 @@ def tooltips(b):
         assert b.js(f"!document.querySelector('{name}').closest('.tip')"), name
 
 
+# The names of what Tab should reach in the left panel, in the order seen.
 ON_SCREEN = """[...document.querySelectorAll('#setup :is(input, select, button, a[href], [tabindex])')]
     .filter((e) => e.tabIndex >= 0 && !e.disabled && e.getClientRects().length)
     .map((e) => ({name: e.id || e.textContent.trim(), at: e.getBoundingClientRect()}))
@@ -362,53 +401,118 @@ def tabbing(b):
 
     # The rows of the tools are made again after a change of a tool.
     b.js("document.querySelector('#tool1').focus()")
-    old = value(b, "#tool1")
+    old_tool = value(b, "#tool1")
     b.enter("#tool1", "1", "change")
     assert b.js("document.activeElement.id") == "tool1"
     b.sleep(1.5)
     assert b.js("document.activeElement.id") == "tool1"
     assert b.tab() == "tool2"
-    b.enter("#tool1", old, "change")
+    b.enter("#tool1", old_tool, "change")
     # And after a change of the machine.
     b.js("document.querySelector('#machine').focus()")
-    old = value(b, "#machine")
-    other = b.js("[...document.querySelector('#machine').options].find(o => o.text.startsWith('Tormach')).value")
+    old_machine = value(b, "#machine")
+    other = b.js("""[...document.querySelector('#machine').options]
+        .find(o => o.text.includes('Tormach')).value""")
     b.enter("#machine", other, "change")
     b.sleep(1.5)
     assert b.js("document.activeElement.id") == "machine"
     assert b.tab() == b.js(ON_SCREEN)[b.js(ON_SCREEN).index("machine") + 1]
-    b.enter("#machine", old, "change")
+    b.enter("#machine", old_machine, "change")
 
 
 def bar_height(b):
     """The bar above the picture keeps its height, so that the picture stays."""
-    for wide, high in ((1400, 900), (1920, 1080), (1000, 700)):
-        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
+    for wide, high in ((1400, 900), (1920, 1080), (1000, 700), (900, 700)):
+        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1,
+               mobile=False)
         b.sleep(0.3)
         places = lambda: (b.rect("#center .bar")[3], b.rect("#canvasBox"))
         first = places()
+
+        # No row of the bar is empty while the percentiles are not shown.
+        under = b.js("""(() => { const bar = document.querySelector('#center .bar');
+            const lowest = Math.max(...[...bar.querySelectorAll('button, input')]
+                .filter((e) => getComputedStyle(e).visibility === 'visible')
+                .map((e) => e.getBoundingClientRect().bottom));
+            return bar.getBoundingClientRect().bottom - lowest; })()""")
+        assert under < 16, (wide, under)
+
+        # Nothing moves when the paths and their percentiles come and go.
         for control in ("#paths", "#percentiles button:nth-child(2)", "#percentiles button:first-child",
                         "#colorLoad", "#colorLoad", "#paths"):
             b.click(control)
             b.sleep(0.2)
             assert places() == first, (wide, control, places(), first)
         assert b.js("document.documentElement.scrollWidth") <= wide
+
         b.click("#paths")
         b.click("#percentiles button:nth-child(4)")
         b.sleep(0.5)
         b.shot(f"size_{wide}")
         b.click("#percentiles button:first-child")
         b.click("#paths")
+    # A window too narrow for the three columns scrolls; nothing covers anything.
+    b.call("Emulation.setDeviceMetricsOverride", width=600, height=700, deviceScaleFactor=1, mobile=False)
+    b.sleep(0.3)
+    scrolled = b.js("document.documentElement.scrollWidth")
+    assert scrolled == 800, scrolled
+    left, center, side = (b.rect(s) for s in ("#setup", "#center", "#side"))
+    assert left[0] + left[2] <= center[0] and center[0] + center[2] <= side[0], (left, center, side)
+    for selector in ("#center .bar", "#canvasBox"):
+        element = f"document.querySelector('{selector}')"
+        assert b.js(f"{element}.scrollWidth <= {element}.clientWidth"), selector
+    assert b.js("document.documentElement.scrollHeight <= document.documentElement.clientHeight")
+    b.shot("size_600")
     b.call("Emulation.clearDeviceMetricsOverride")
 
 
+def one_tab_stop(b):
+    """The bars of the histogram are one stop of the Tab key, and the arrows move
+    among them."""
+    stops = lambda: b.js("[...document.querySelectorAll('#histogram button')].map((e) => e.tabIndex)")
+    at = lambda: b.js("[...document.querySelectorAll('#histogram button')].indexOf(document.activeElement)")
+    count = len(stops())
+    assert count == 50 and stops() == [0] + [-1] * 49, stops()
+    b.js("document.querySelector('#histogram button').focus()")
+    # A key, its code, and the bar it leads to.
+    for key, code, bar in (("ArrowRight", 39, 1), ("ArrowRight", 39, 2), ("ArrowLeft", 37, 1),
+                           ("End", 35, 49), ("ArrowRight", 39, 0), ("ArrowLeft", 37, 49),
+                           ("Home", 36, 0), ("End", 35, 49)):
+        b.key(key, code)
+        assert at() == bar and stops() == [0 if i == bar else -1 for i in range(count)], (key, at(), stops())
+    # The bar moved to is the chosen one.
+    title = b.js("document.activeElement.title")
+    b.wait(f"document.querySelector('#histLines p')?.textContent.startsWith({json.dumps(title)})")
+    b.tab()
+    assert at() == -1, "Tab stayed in the histogram"
+    b.tab(back=True)
+    assert at() == 49
+
+
+def explained_times(b):
+    """Contact and Air have a "?" that the Tab key reaches."""
+    for name, words in (("Contact", "air margin"), ("Air", "nothing")):
+        question_mark = f"""document.querySelector('#summary [aria-label="About {name}"]')"""
+        assert b.js(f"{question_mark}.tabIndex") == 0
+        # From the panel, by keyboard.
+        b.js("document.querySelector('#panel-simulation').focus()")
+        b.key("Shift", 16)
+        while b.js(f"document.activeElement !== {question_mark}"):
+            assert b.tab(), "not reached"
+        tips = open_tips(b)
+        assert len(tips) == 1 and words in tips[0], tips
+        b.key("Escape", 27)
+        assert not open_tips(b)
+
+
 def keyboard_tabs(b):
-    """Starts on the simulation tab."""
+    """The arrows, Home and End move among the tabs. Starts on the simulation tab."""
     assert selected_tab(b) == "simulation"
     b.js("document.querySelector('#tab-simulation').focus()")
     for key, code, name in (("ArrowRight", 39, "load"), ("ArrowRight", 39, "optimization"),
                             ("ArrowRight", 39, "simulation"), ("ArrowLeft", 37, "optimization"),
-                            ("Home", 36, "simulation"), ("End", 35, "optimization"), ("Home", 36, "simulation")):
+                            ("Home", 36, "simulation"), ("End", 35, "optimization"),
+                            ("Home", 36, "simulation")):
         b.key(key, code)
         assert selected_tab(b) == name and b.js("document.activeElement.id") == f"tab-{name}", (key, name)
 
@@ -423,10 +527,12 @@ def serious(b):
         body.rapid_cuts = [4];
         body.warnings = [{line: 5, message: "test warning"}];
         return new Response(JSON.stringify(body)); }; })()""")
+
     b.click("#simulate")
     status(b, "Simulated")
     b.wait("document.querySelector('#serious button')")
-    assert selected_tab(b) == "simulation" and flag(b, "simulation") == "bad" and flag(b, "optimization") == ""
+    assert selected_tab(b) == "simulation"
+    assert flag(b, "simulation") == "bad" and flag(b, "optimization") == ""
     assert "test warning" in text(b, "#summary") and "line 5" in text(b, "#summary")
     for name in ("load", "optimization"):
         show_tab(b, name)
@@ -438,6 +544,7 @@ def serious(b):
     assert selected_tab(b) == "simulation"
 
 
+# A line of gcode, and how it is colored: class:text of each part.
 TOKENS = [
     ("N10 G1 X1.5 Y-2 Z.5 A90 F600 (cut X1)",
      "n:N10 g:G1 x:X1.5 y:Y-2 z:Z.5 a:A90 fs:F600 c:(cut X1)"),
@@ -452,15 +559,17 @@ TOKENS = [
 
 def tokens(b, work):
     """The colors of the gcode. A row's text stays exactly its line."""
-    program = work / "tokens.nc"
-    program.write_text("\n".join(line for line, _ in TOKENS) + "\n")
-    b.files("#file", program)
+    gcode_file = work / "tokens.nc"
+    gcode_file.write_text("\n".join(line for line, _ in TOKENS) + "\n")
+    b.files("#file", gcode_file)
     b.wait("document.querySelector('#fileInfo').textContent.includes('tokens.nc')")
     for i, (line, expected) in enumerate(TOKENS):
         got, spans = b.js(f"""(() => {{ const s = document.querySelector('#line{i} > span');
-            return [s.textContent, [...s.children].map((e) => e.className + ':' + e.textContent.trimEnd()).join(' ')]; }})()""")
+            const parts = [...s.children].map((e) => e.className + ':' + e.textContent.trimEnd());
+            return [s.textContent, parts.join(' ')]; }})()""")
         assert got == line and spans == expected, (line, got, spans)
-    colors = b.js("['x', 'y', 'z', 'a'].map((c) => getComputedStyle(document.querySelector('#gcode .' + c)).color)")
+    colors = b.js("""['x', 'y', 'z', 'a']
+        .map((c) => getComputedStyle(document.querySelector('#gcode .' + c)).color)""")
     assert len(set(colors)) == 4, colors
     assert not b.js("!!document.querySelector('#gcode span b')")
     b.shot("tokens", "#gcode")
@@ -472,7 +581,7 @@ def slow_down(b):
     assert disabled(b, "#slowLimit") and disabled(b, "#slowFeed")
     assert b.js("document.querySelector('#slowRange').hidden && document.querySelector('#limitLine').hidden")
     assert server_job(b)["optimize"]["slow_down"] is None and over(b) == 0
-    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools[0].bins.at(-1).to)")
+    highest = highest_load(b)
     b.requests.clear()
 
     # On: half the highest load. The simulation and what shows it stay.
@@ -480,7 +589,8 @@ def slow_down(b):
     half = float(f"{highest / 2:.2g}")
     wait_slow(b, {"max_load": {"1": half}, "min_feed": 50})
     assert float(value(b, "#slowLimit")) == half and value(b, "#slowFeed") == "50"
-    assert over(b) > 0 and "min longer" in text(b, "#slowExpect") and "all tools" not in text(b, "#slowExpect")
+    assert over(b) > 0 and "min longer" in text(b, "#slowExpect")
+    assert "all tools" not in text(b, "#slowExpect")
     assert b.js("!!document.querySelector('#summary table') && !document.querySelector('#report table')")
     assert disabled(b, "#save")
 
@@ -543,10 +653,13 @@ def slow_down(b):
 
     # Nothing sticks out to the side.
     for wide in (1280, 800):
-        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=800, deviceScaleFactor=1, mobile=False)
+        b.call("Emulation.setDeviceMetricsOverride", width=wide, height=800, deviceScaleFactor=1,
+               mobile=False)
         b.sleep(0.3)
-        assert b.js("document.documentElement.scrollWidth") <= wide, (wide, b.js("document.documentElement.scrollWidth"))
-        assert b.js("(() => { const r = document.querySelector('#results'); return r.scrollWidth <= r.clientWidth; })()"), wide
+        scrolled = b.js("document.documentElement.scrollWidth")
+        assert scrolled <= wide, (wide, scrolled)
+        assert b.js("""(() => { const r = document.querySelector('#results');
+            return r.scrollWidth <= r.clientWidth; })()"""), wide
         b.shot(f"slow_{wide}")
     b.call("Emulation.clearDeviceMetricsOverride")
 
@@ -557,7 +670,12 @@ def slow_down(b):
     b.enter("#slowFeed", 80)
     assert flag(b, "load") == ""
     show_tab(b, "load")
+    slow_down_over_reloads(b)
 
+
+def slow_down_over_reloads(b):
+    """The limit and what it did are back after a reload of the page. Goes on
+    from slow_down."""
     # A limit above the highest load is kept and shown, also after a reload.
     b.enter("#slowLimit", 1000000)
     wait_slow(b, {"max_load": {"1": 1000000}, "min_feed": 80})
@@ -606,6 +724,8 @@ def slow_down(b):
     b.sleep(1)
     assert b.js("!!document.querySelector('#line8.Deleted')"), "the marks are gone after a reload"
 
+
+    # Off again: nothing is slowed, and the report no longer speaks of loads.
     show_tab(b, "load")
     b.click("#slowOn")
     wait_slow(b, None)
@@ -639,7 +759,8 @@ G0 Z5
 
 def pressed(b):
     """The labels of the pressed tool buttons."""
-    return b.js("[...document.querySelectorAll('#toolRow button[aria-pressed=true]')].map((e) => e.innerText)")
+    return b.js("""[...document.querySelectorAll('#toolRow button[aria-pressed=true]')]
+        .map((e) => e.innerText)""")
 
 
 def limited(b):
@@ -652,14 +773,14 @@ def bar_titles(b):
 
 def two_tools(b, work):
     """Each tool has its own histogram and limit. T1 is "Flat 6", T2 "Ball 3"."""
-    program = work / "two_tools.nc"
-    program.write_text(TWO_TOOLS)
-    b.files("#file", program)
+    gcode_file = work / "two_tools.nc"
+    gcode_file.write_text(TWO_TOOLS)
+    b.files("#file", gcode_file)
     b.enter("#shape", "Box", "change")
     b.enter("#zzero", "Surface", "change")
     for name, number in (("stock.shape.Box.x", 40), ("stock.shape.Box.y", 30), ("stock.shape.Box.z", 10),
-                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 30),
-                        ("voxel", 0.25), ("analysis.air_margin", 0.25)):
+                         ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 30),
+                         ("voxel", 0.25), ("analysis.air_margin", 0.25)):
         b.enter(path(name), number)
     b.wait("document.querySelector('#fileInfo').textContent.includes('two_tools')")
     b.wait("document.querySelector('#tool2') !== null")
@@ -670,10 +791,13 @@ def two_tools(b, work):
     status(b, "Simulated")
     b.wait("document.querySelectorAll('#toolRow button').length === 2")
     assert selected_tab(b) == "simulation"
+
+    # Buttons for the tools, and a legend that fits both.
     show_tab(b, "load")
     assert not b.js("document.querySelector('#toolRow').hidden")
     assert pressed(b) == ["T1"] and text(b, "#toolName") == "Flat 6"
-    assert b.js("[...document.querySelectorAll('#toolRow button')].map((e) => e.title)") == ["Flat 6", "Ball 3"]
+    titles = b.js("[...document.querySelectorAll('#toolRow button')].map((e) => e.title)")
+    assert titles == ["Flat 6", "Ball 3"]
     legend = " ".join(text(b, "#legend").split())
     assert "50%" in legend and "100%" in legend and "of the highest load of the same tool" in legend, legend
     assert "mm³" not in legend, legend
@@ -682,10 +806,15 @@ def two_tools(b, work):
     b.click("#histogram button:last-child")
     b.wait("document.querySelector('#histLines button') && document.querySelector('.row.marked')")
 
+    # The other tool has bars and a scale of its own.
     b.click("#toolRow button:last-child")
     assert pressed(b) == ["T2"] and text(b, "#toolName") == "Ball 3"
+    one_tab_stop(b)
+    b.click("#toolRow button:first-child")
+    b.click("#toolRow button:last-child")
     assert bar_titles(b) != first
-    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools.map((t) => t.bins.at(-1).to))")
+    highest = b.js("""fetch('/api/result/histogram').then((r) => r.json())
+        .then((h) => h.tools.map((t) => t.bins.at(-1).to))""")
     assert highest[0] > 5 * highest[1], highest
     assert text(b, "#highest") != scale and text(b, "#highest").startswith(f"{highest[1]:.0f} "), highest
     assert not b.js("document.querySelector('#histLines button, .row.marked')"), "the list of lines stayed"
@@ -696,7 +825,8 @@ def two_tools(b, work):
     b.click("#slowOn")
     wait_slow(b, {"max_load": {"2": half}, "min_feed": 50})
     assert limited(b) == ["T2"] and over(b) > 0
-    assert float(value(b, "#slowRange")) == half and float(b.js("document.querySelector('#slowRange').max")) == highest[1]
+    assert float(value(b, "#slowRange")) == half
+    assert float(b.js("document.querySelector('#slowRange').max")) == highest[1]
     b.shot("tools_limit", "#histogramBox")
     b.click("#toolRow button:first-child")
     assert not b.js("document.querySelector('#slowOn').checked") and over(b) == 0
@@ -712,6 +842,8 @@ def two_tools(b, work):
     b.click("#slowOn")
     wait_slow(b, {"max_load": {"2": half}, "min_feed": 50})
 
+
+    # The report names the tool with a limit, and both come back after a reload.
     b.click("#optimize")
     status(b, "Optimized")
     b.wait("document.querySelector('#report table')")
@@ -731,23 +863,11 @@ def two_tools(b, work):
     b.click("#toolRow button:last-child")
     assert b.js("document.querySelector('#slowOn').checked") and float(value(b, "#slowLimit")) == half
 
-    # A voxel too coarse for the narrowest tool, the 3 mm ball.
-    hidden = "document.querySelector('#coarse').hidden"
-    assert b.js(hidden)
-    b.enter(path("voxel"), 0.7)
-    b.wait(f"!{hidden}")
-    assert "T2, which is 3.00 mm wide" in text(b, "#coarse") and "Try 0.3 mm" in text(b, "#coarse"), text(b, "#coarse")
-    b.shot("coarse")
-    b.enter("#tool2", "0", "change")
-    b.wait(hidden)
-    b.enter("#tool2", "1", "change")
-    b.wait(f"!{hidden}")
-    b.enter(path("voxel"), 0.25)
-    b.wait(hidden)
+    coarse_voxel(b)
 
     # A new simulation keeps the chosen tool.
     b.enter(path("stock.shape.Box.z"), 11)
-    status(b, "Ready")
+    status(b, "Simulate first")
     b.wait("!document.querySelector('#simulate').disabled")
     b.click("#simulate")
     status(b, "Simulated")
@@ -759,7 +879,8 @@ def two_tools(b, work):
     b.click("#fit")
     b.sleep(1)
     b.click("#view")
-    b.wait("/^(Segment [0-9]+, line [0-9]+, T[12]:|Untouched)/.test(document.querySelector('#pickInfo').textContent)")
+    b.wait("""/^(Segment [0-9]+, line [0-9]+, T[12]:|Untouched)/
+        .test(document.querySelector('#pickInfo').textContent)""")
     for scheme in ("light", "dark"):
         b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
         b.sleep(0.5)
@@ -768,6 +889,24 @@ def two_tools(b, work):
     b.click("#slowOn")
     wait_slow(b, None)
     assert limited(b) == []
+
+
+def coarse_voxel(b):
+    """A voxel too coarse for the narrowest tool, the 3 mm ball of two_tools,
+    is warned of. Leaves the voxel as it was."""
+    hidden = "document.querySelector('#coarse').hidden"
+    assert b.js(hidden)
+    b.enter(path("voxel"), 0.7)
+    b.wait(f"!{hidden}")
+    warning = text(b, "#coarse")
+    assert "T2, which is 3.00 mm wide" in warning and "Try 0.3 mm" in warning, warning
+    b.shot("coarse")
+    b.enter("#tool2", "0", "change")
+    b.wait(hidden)
+    b.enter("#tool2", "1", "change")
+    b.wait(f"!{hidden}")
+    b.enter(path("voxel"), 0.25)
+    b.wait(hidden)
 
 
 # A slot, and a long way past its end, with an inverse time F on every line.
@@ -783,11 +922,12 @@ G0 Z5
 
 def inverse_time(b, work):
     """A G93 program loads and runs, on a controller that knows G93."""
-    program = work / "inverse_time.nc"
-    program.write_text(INVERSE_TIME)
-    tormach = "[...document.querySelector('#machine').options].find(o => o.text.startsWith('Tormach')).value"
+    gcode_file = work / "inverse_time.nc"
+    gcode_file.write_text(INVERSE_TIME)
+    tormach = """[...document.querySelector('#machine').options]
+        .find(o => o.text.includes('Tormach')).value"""
     b.enter("#machine", b.js(tormach), "change")
-    b.files("#file", program)
+    b.files("#file", gcode_file)
     b.wait("document.querySelector('#fileInfo').textContent.includes('inverse_time')")
     b.wait("!document.querySelector('#simulate').disabled")
     b.click("#simulate")
@@ -808,10 +948,19 @@ def edited_machine(b):
         await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
     b.call("Page.reload")
     b.sleep(0.5)
-    status(b, "Ready")
+    status(b, "Simulate first")
     b.wait(f"{chosen} === {json.dumps(name + ' (as in the job)')}")
     assert seen(b, "#machineMark") and "as in the job" in text(b, "#machineMark")
-    assert "Not as in the profile that comes with camulator: max_rate." in text(b, "#machineMark")
+    assert "Not as in the profile that comes with camulator: Speed limit X." in text(b, "#machineMark")
+    # Fields are named as in the machine editor.
+    b.js("""(async () => { const job = await (await fetch('/api/job')).json();
+        job.machine.decimals = 4;
+        job.machine.rotary.center[1] = 1;
+        job.machine.rotary.feed_rule = "AllAxes";
+        job.machine.dialect.max_line_length = 90;
+        await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
+    b.wait("""document.querySelector('#machineMark').textContent.endsWith(
+        'camulator: Speed limit X, Decimals, Center Z, Feed rule, Longest line.')""", 10)
     # The profile can be chosen again.
     profile = b.js(f"[...document.querySelector('#machine').options].find(o => o.text === {json.dumps(name)}).value")
     old = server_job(b)["machine"]["max_rate"][0]
@@ -820,6 +969,12 @@ def edited_machine(b):
     while server_job(b)["machine"]["max_rate"][0] != old - 1:
         assert time.time() < end, server_job(b)["machine"]
         b.sleep(0.1)
+
+
+def in_list(name):
+    """A machine's name as the lists show it."""
+    mark = " (AI, unverified)"
+    return f"{mark[1:]} {name.replace(mark, '')}" if mark in name else name
 
 
 def options(b, selector):
@@ -879,7 +1034,8 @@ def machine_editor(b, work):
     job_becomes(b, "max_rate", z1["max_rate"])
     open_editor(b)
     own = ["Odd", z1["name"]]
-    built = [m["name"] for m in presets]
+    built = [in_list(m["name"]) for m in presets]
+    assert any(name.startswith("(AI, unverified) ") for name in built), built
     assert options(b, "#machList") == own + built
     assert b.js("[...document.querySelectorAll('#machList optgroup')].map((g) => g.label)") == ["Your profiles", "Built in"]
     # The job's profile is shown.
@@ -908,17 +1064,17 @@ def machine_editor(b, work):
         b.click("#machCopy")
         name = f"{preset['name']} (copy)"
         assert value(b, "#machName") == name and not disabled(b, "#machSave")
-        assert name + " (not saved)" in options(b, "#machList")
+        assert in_list(name) + " (not saved)" in options(b, "#machList")
         save_machine(b)
         new = [f for f in files() if f not in ("My mill.json", "makera-z1-pro.json")]
         assert len(new) == 1 and re.fullmatch(r"[a-z0-9-]+\.json", new[0]), new
         assert json.loads((machines / new[0]).read_text()) == dict(preset, name=name)
         # At once in the list of the panel.
-        assert name in options(b, "#machine")
+        assert in_list(name) in options(b, "#machine")
         b.click("#machDelete")
         answer(b, "yes")
-        b.wait(f"![...document.querySelector('#machList').options].some((o) => o.text === {json.dumps(name)})")
-        assert files() == ["My mill.json", "makera-z1-pro.json"] and name not in options(b, "#machine")
+        b.wait(f"![...document.querySelector('#machList').options].some((o) => o.text === {json.dumps(in_list(name))})")
+        assert files() == ["My mill.json", "makera-z1-pro.json"] and in_list(name) not in options(b, "#machine")
 
     # A new one.
     before = server_job(b)["machine"]
@@ -1093,7 +1249,7 @@ def machine_editor(b, work):
     b.js("document.activeElement.blur()")
     for wide, high in ((1000, 700), (1500, 900)):
         b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1, mobile=False)
-        for name, which in (("own", z1["name"]), ("builtin", presets[1]["name"])):
+        for name, which in (("own", z1["name"]), ("builtin", in_list(presets[1]["name"]))):
             choose(b, "#machList", which)
             b.js("document.querySelector('#machineEditor').scrollTop = 0")
             b.sleep(0.3)
@@ -1107,15 +1263,97 @@ def machine_editor(b, work):
     b.wait("!document.querySelector('#machineEditor').open")
 
 
-def flow(b, url, work, server_box):
+# The steps. Each has a server of its own with the job it starts from, so that it
+# can be run alone.
+
+FLAT6 = {"id": "tool1", "name": "Flat 6", "shape": {"Flat": {"diameter": 6}}}
+BALL3 = {"id": "tool2", "name": "Ball 3", "shape": {"Ball": {"diameter": 3}}}
+SERVERS = []  # of the step that runs
+
+
+def fetch(url, method="GET", body=None):
+    """A request of the server's API from here, not from the page."""
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(url, data, method=method)
+    with urllib.request.urlopen(request, timeout=30) as response:
+        content = response.read()
+    return json.loads(content) if content else None
+
+
+def open_page(b, work, job=None, tools=(FLAT6, BALL3)):
+    """A fresh server with these tools and, if given, `job(job, presets)` applied
+    to its first job; and the page on it. Returns its address."""
+    # The data directory: the profiles of the repository, and the tools.
+    data = work / "data"
+    machines = data / "camulator/machines"
+    machines.mkdir(parents=True)
+    for profile in (ROOT / "machines").glob("*.json"):
+        shutil.copy(profile, machines)
+    (data / "camulator/tools.json").write_text(json.dumps({"tools": list(tools)}))
+
+    server, url = serve(data)
+    SERVERS.append(server)
+    if job:
+        first = fetch(url + "/api/job")
+        job(first, fetch(url + "/api/presets"))
+        fetch(url + "/api/job", "PUT", first)
+
+    # A port may be used again, and with it what the page has stored.
+    b.call("Storage.clearDataForOrigin", origin=url, storageTypes="all")
     b.call("Page.navigate", url=url)
-    status(b, "Ready")
-    b.wait("document.querySelector('#memory').textContent")  # the last thing to load
+    b.wait("document.querySelector('#memory')?.textContent")  # the last thing to load
+    return url
+
+
+def program(name):
+    """The text of a test program."""
+    return (DATA / name).read_bytes().decode()
+
+
+def pocket(job, presets):
+    """The 3 axis program, ready to simulate."""
+    job.update(gcode=program("gen_3axis_pocket_air.nc"), tools={"1": FLAT6}, voxel=0.25)
+    job["stock"].update(shape={"Box": {"x": 60, "y": 40, "z": 10}}, xy_zero=[0, -20])
+    job["start"][2] = 30
+    job["analysis"]["air_margin"] = 0.25
+    job["optimize"]["plunge_feed"] = 150
+
+
+def run(b, button, word):
+    """Clicks Simulate or Optimize and waits until the header says `word`."""
+    b.wait(f"!document.querySelector('{button}').disabled")
+    b.click(button)
+    status(b, word)
+
+
+def simulate(b):
+    """A simulation, with all of its results on the page."""
+    run(b, "#simulate", "Simulated")
+    b.wait("document.querySelector('#summary table') && document.querySelector('#histogram button')")
+    b.wait("!document.querySelector('#viewNote').textContent")
+
+
+def optimize(b):
+    """A simulation and then an optimization, with their results on the page."""
+    simulate(b)
+    run(b, "#optimize", "Optimized")
+    b.wait("document.querySelector('#report table') && !document.querySelector('#save').disabled")
+
+
+def empty_page(b, work):
+    """Without a file nothing runs; the panel and its explanations."""
+    open_page(b, work, tools=())
     assert disabled(b, "#simulate") and disabled(b, "#optimize") and disabled(b, "#save")
     sections(b)
     tooltips(b)
 
-    # The library: two tools.
+
+def setup(b, work):
+    """From nothing to a job that can be simulated: the library, the file, the
+    stock, the tool."""
+    open_page(b, work, tools=())
+
+    # Two tools into the empty library.
     b.click("#editTools")
     for name, kind, diameter in (("Flat 6", "Flat", 6), ("Ball 3", "Ball", 3)):
         b.click("#libAdd")
@@ -1130,11 +1368,11 @@ def flow(b, url, work, server_box):
 
     # The 3 axis program.
     b.files("#file", DATA / "gen_3axis_pocket_air.nc")
-    for name, value in (("stock.shape.Box.x", 60), ("stock.shape.Box.y", 40), ("stock.shape.Box.z", 10),
-                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", -20), ("start.2", 30),
-                        ("voxel", 0.25), ("analysis.air_margin", 0.25),
-                        ("optimize.plunge_feed", 150)):
-        b.enter(path(name), value)
+    for name, number in (("stock.shape.Box.x", 60), ("stock.shape.Box.y", 40), ("stock.shape.Box.z", 10),
+                         ("stock.xy_zero.0", 0), ("stock.xy_zero.1", -20), ("start.2", 30),
+                         ("voxel", 0.25), ("analysis.air_margin", 0.25),
+                         ("optimize.plunge_feed", 150)):
+        b.enter(path(name), number)
     # The retract height: empty is the recommended one, shown in the field.
     assert b.js("document.querySelector('#retract').value") == ""
     b.wait("document.querySelector('#retract').placeholder !== ''")
@@ -1143,34 +1381,85 @@ def flow(b, url, work, server_box):
     b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.optimize.retract_z === 7.5)")
     b.enter("#retract", "")
     b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.optimize.retract_z === null)")
+
+    # The program's tool is to be chosen.
     b.wait("document.querySelector('#tool1') !== null")
     assert "T1" in text(b, "#missing") and disabled(b, "#simulate")
     b.enter("#tool1", "0", "change")
     b.wait("!document.querySelector('#simulate').disabled")
     assert "MB" in text(b, "#memory")
 
-    b.click("#simulate")
-    status(b, "Simulated")
-    b.wait("document.querySelector('#summary table') && document.querySelector('#histogram button')")
-    b.wait("!document.querySelector('#viewNote').textContent")
+
+def stock_shapes(b, work):
+    """Each shape keeps its sizes while the page is open."""
+    open_page(b, work, pocket)
+    box = lambda: [value(b, s) for s in ("#boxX", "#boxY", "#boxZ")]
+    cylinder = lambda: [value(b, s) for s in ("#cylinderLength", "#diameter")]
+    b.enter("#shape", "Cylinder", "change")
+    # The first time, a shape takes what it can of the other.
+    assert cylinder() == ["60", "10"], cylinder()
+    b.enter("#diameter", 25)
+    b.enter("#shape", "Box", "change")
+    assert box() == ["60", "40", "10"], box()
+    b.enter("#boxX", 70)
+    b.enter("#shape", "Cylinder", "change")
+    assert cylinder() == ["60", "25"], cylinder()
+    b.enter("#shape", "Box", "change")
+    assert box() == ["70", "40", "10"], box()
+    end = time.time() + 10
+    while server_job(b)["stock"]["shape"] != {"Box": {"x": 70, "y": 40, "z": 10}}:
+        assert time.time() < end, server_job(b)["stock"]
+        b.sleep(0.1)
+
+
+def simulation(b, work):
+    """The results: tabs, slider, colors, histogram, links, the view."""
+    open_page(b, work, pocket)
+    simulate(b)
     assert "Chuck, clamps and soft jaws are not checked." in text(b, "#results")
     keyboard_tabs(b)
     assert not seen(b, "#serious button") and flag(b, "simulation") == ""
+    explained_times(b)
 
     assert b.js("document.querySelector('#toolRow').hidden") and text(b, "#toolName") == "Flat 6"
 
-    # Slider, colors, histogram, links.
+    legend_and_slider(b)
+    links_to_lines(b)
+    shading(b)
+
+
+def of_the_picture(rows, script):
+    """JavaScript that fits the view and runs `script` on `d`, the RGBA bytes of
+    the picture's upper `rows` rows."""
+    return f"""new Promise((done) => {{
+        document.querySelector("#fit").click();
+        requestAnimationFrame(() => {{
+          const from = document.querySelector("#view"), copy = document.createElement("canvas");
+          copy.width = from.width; copy.height = from.height;
+          const c = copy.getContext("2d");
+          c.drawImage(from, 0, 0);
+          const d = c.getImageData(0, 0, copy.width, {rows}).data;
+          done((() => {{ {script} }})());
+        }});
+      }})"""
+
+
+def legend_and_slider(b):
+    """The legend with and without the load colors, and the meshes while the
+    slider is dragged."""
     assert not b.js("document.querySelector('#legend').hidden")
     # The legend says what the colors mean, also without the load.
     legend = " ".join(text(b, "#legend").split())
-    highest = b.js("fetch('/api/result/histogram').then((r) => r.json()).then((h) => h.tools[0].bins.at(-1).to)")
-    assert f"{highest:.0f}" in legend and "Load" in legend and "Cut by G0" in legend and "Untouched stock" in legend, legend
+    for words in (f"{highest_load(b):.0f}", "Load", "Cut by G0", "Untouched stock"):
+        assert words in legend, legend
     b.shot("legend_load", "#canvasBox")
     b.click("#colorLoad")
     b.shot("legend_plain", "#canvasBox")
     assert b.js("document.querySelector('#loadScale').hidden") and "Cut by G0" not in text(b, "#legend")
     b.click("#colorLoad")
     assert not b.js("document.querySelector('#loadScale').hidden")
+
+    # A dragged slider asks for coarse meshes, one at a time; let go, for a fine one.
     b.requests.clear()
     for at in range(5, 200, 7):
         b.enter("#slider", at)
@@ -1178,7 +1467,14 @@ def flow(b, url, work, server_box):
     b.sleep(1)
     meshes = [u for _, u in b.requests if "/mesh" in u]
     assert "step=1" in meshes[-1] and "at=200" in meshes[-1] and len(meshes) <= 29, meshes
+
+
+def links_to_lines(b):
+    """Histogram, list, view and slider lead to each other."""
     show_tab(b, "load")
+    one_tab_stop(b)
+
+    # From a bin of the histogram to a line, and from there to its segments.
     b.click("#histogram button:last-child")
     b.wait("document.querySelector('#histLines button') && document.querySelector('.row.marked')")
     b.click("#histLines button")
@@ -1189,6 +1485,7 @@ def flow(b, url, work, server_box):
     b.key("ArrowDown", 40)
     b.wait("document.querySelector('#line21.selected') !== null")
     b.shot("linked")
+
     # The middle of the picture is the stock.
     b.enter("#slider", b.js("document.querySelector('#slider').max"), "change")
     b.click("#fit")
@@ -1198,42 +1495,55 @@ def flow(b, url, work, server_box):
     print("line 21:", *linked, "| picked:", text(b, "#pickInfo"))
     b.shot("simulated")
 
+
+def shading(b):
+    """The view is lit so that depths differ, and the wood is as in the legend."""
     # Seen from straight above, different depths have different shades.
     b.click("#colorLoad")
-    x, y, width, height = b.rect("#view")
-    x, y = x + width / 2, y + height / 2
-    for kind, down in (("mousePressed", 0), ("mouseMoved", 100), ("mouseMoved", 250), ("mouseReleased", 250)):
-        b.mouse(kind, x, y + down)
+    left, top, width, height = b.rect("#view")
+    x, y = left + width / 2, top + height / 2
+    # Turned by a drag downwards.
+    for event, down in (("mousePressed", 0), ("mouseMoved", 100), ("mouseMoved", 250),
+                        ("mouseReleased", 250)):
+        b.mouse(event, x, y + down)
     b.sleep(0.5)
-    shades = b.js("""new Promise((done) => {
-        document.querySelector("#fit").click();
-        requestAnimationFrame(() => {
-          const from = document.querySelector("#view"), copy = document.createElement("canvas");
-          copy.width = from.width; copy.height = from.height;
-          const c = copy.getContext("2d");
-          c.drawImage(from, 0, 0);
-          // Without the axes in the lower left corner.
-          const d = c.getImageData(0, 0, copy.width, copy.height - 100).data, seen = {};
-          for (let i = 0; i < d.length; i += 4) if (d[i + 3] === 255) seen[d[i]] = (seen[d[i]] || 0) + 1;
-          done(Object.values(seen).filter((n) => n > 50).length);
-        });
-      })""")
+    # How many reds more than 50 pixels have, without the axes in the lower left corner.
+    shades = b.js(of_the_picture("copy.height - 100", """
+        const seen = {};
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] === 255) seen[d[i]] = (seen[d[i]] || 0) + 1;
+        return Object.values(seen).filter((n) => n > 50).length;"""))
     b.shot("above", "#canvasBox")
     print("shades from above:", shades)
     assert shades > 6, shades  # 4 without the depth: two colors, the marked line and its edge
-    b.click("#colorLoad")
+    # The lightest of the untouched stock is about as in the legend, whose color
+    # it is from above and turned.
+    wood = [185, 165, 135]
+    # The lightest red of the pixels with the hue of the wood, darker or lighter.
+    lightest_wood = of_the_picture("copy.height", """
+        const seen = {};
+        for (let i = 0; i < d.length; i += 4) {
+          const hue = Math.abs(d[i + 1] / d[i] - 0.89) < 0.02 && Math.abs(d[i + 2] / d[i] - 0.73) < 0.02;
+          if (d[i + 3] === 255 && hue) seen[d[i]] = (seen[d[i]] || 0) + 1;
+        }
+        return Math.max(...Object.keys(seen).filter((red) => seen[red] > 200).map(Number));""")
+    for way in ("above", "turned"):
+        if way == "turned":
+            for event, down in (("mousePressed", 0), ("mouseMoved", -90), ("mouseReleased", -90)):
+                b.mouse(event, x, y + down)
+            b.sleep(0.5)
+        red = b.js(lightest_wood)
+        print(f"lightest wood {way}: {red} of {wood[0]}")
+        assert abs(red - wood[0]) <= 0.08 * wood[0], (way, red)
 
-    # The tool paths: every move that cuts, as far as the slider.
-    picture = """new Promise((done) => {
-        document.querySelector("#fit").click();
-        requestAnimationFrame(() => {
-          const from = document.querySelector("#view"), copy = document.createElement("canvas");
-          copy.width = from.width; copy.height = from.height;
-          const c = copy.getContext("2d");
-          c.drawImage(from, 0, 0);
-          done(c.getImageData(0, 0, copy.width, copy.height).data.reduce((a, v) => (a * 31 + v) | 0, 0));
-        });
-      })"""
+
+def tool_paths(b, work):
+    """Every move that cuts, as far as the slider."""
+    open_page(b, work, pocket)
+    simulate(b)
+    # A hash of the picture, to see whether it changed.
+    picture = of_the_picture("copy.height", "return d.reduce((a, v) => (a * 31 + v) | 0, 0);")
+
+    # With the paths the picture is another, and again the same after the slider.
     without = b.js(picture)
     b.click("#paths")
     b.sleep(1)
@@ -1245,8 +1555,10 @@ def flow(b, url, work, server_box):
     b.enter("#slider", b.js("document.querySelector('#slider').max"), "change")
     b.sleep(1)
     assert without != whole and b.js(picture) == whole
+
     # Only the heaviest.
-    assert b.js("[...document.querySelectorAll('#percentiles button')].map((e) => e.innerText)") == ["All", "90", "95", "99", "99.5", "99.9"]
+    buttons = b.js("[...document.querySelectorAll('#percentiles button')].map((e) => e.innerText)")
+    assert buttons == ["All", "90", "95", "99", "99.5", "99.9"]
     b.click("#percentiles button:nth-child(4)")
     least = b.js("""fetch("/api/result/segments").then((r) => r.json()).then((s) => {
         const loads = s.load.filter((l, i) => s.class[i] === "Cutting" && !s.rapid[i]);
@@ -1255,26 +1567,43 @@ def flow(b, url, work, server_box):
     assert least[0] < shown <= least[1] + 1, (least, shown)
     b.shot("paths_heavy")
     assert b.js(picture) not in (whole, without)
+
+    # All again, and then none.
     b.click("#percentiles button:first-child")
     assert b.js(picture) == whole and not text(b, "#pathLoads")
     b.click("#paths")
     b.sleep(0.5)
     assert b.js(picture) == without
 
+
+def view_bar(b, work):
+    """The bars around the picture, in windows of several sizes."""
+    open_page(b, work, pocket)
+    simulate(b)
     bar_height(b)
 
-    # Optimize, save.
-    b.click("#optimize")
-    status(b, "Optimized")
-    b.wait("document.querySelector('#report table') && !document.querySelector('#save').disabled")
+
+def optimize_and_save(b, work):
+    """A run, the saved file, and after a reload everything back."""
+    # The file is opened in the page, which then knows its name.
+    open_page(b, work, lambda job, presets: (pocket(job, presets), job.update(gcode="")))
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    b.wait("document.querySelector('#fileInfo').textContent.includes('pocket_air')")
+    optimize(b)
     assert selected_tab(b) == "optimization"
     for name in ("simulation", "load", "optimization"):
         show_tab(b, name)
         b.shot(f"tab_{name}", "#side")
     assert "Verification passed." in text(b, "#report")
+    # The same file once more changes nothing.
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    b.sleep(1)
+    assert not disabled(b, "#simulate") and not disabled(b, "#save")
     b.js("document.querySelector('#gcode').scrollTop = 0")
     b.wait("document.querySelector('#line8.Deleted') && document.querySelector('#line19.Deleted')")
     b.shot("fates")
+
+    # The saved file has the name of the opened one.
     downloads = work / "downloads"
     b.call("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
     b.click("#save")
@@ -1283,6 +1612,7 @@ def flow(b, url, work, server_box):
     while not saved.exists() and time.time() < end:
         b.sleep(0.1)
     assert saved.stat().st_size > 100, "nothing saved"
+
     b.click("#after")
     b.sleep(1)
     assert disabled(b, "#slider")
@@ -1292,7 +1622,6 @@ def flow(b, url, work, server_box):
     show_tab(b, "simulation")
     print("summary:", " ".join(text(b, "#summary").split()))
 
-    # A reload brings everything back.
     b.call("Page.reload")
     b.sleep(0.5)
     status(b, "Optimized")
@@ -1301,9 +1630,17 @@ def flow(b, url, work, server_box):
     assert b.js(f"document.querySelector('{path('voxel')}').value") == "0.25"
     assert "gen_3axis_pocket_air.nc: 92 lines" in text(b, "#fileInfo")
 
+
+def load_limit(b, work):
+    """Slowing down for load."""
+    open_page(b, work, pocket)
+    optimize(b)
     slow_down(b)
 
-    # Changes to the tool library are not lost without a question.
+
+def library_discard(b, work):
+    """Changes to the tool library are not lost without a question."""
+    open_page(b, work, pocket)
     b.click("#editTools")
     b.click("#libAdd")
     b.click("#libClose")
@@ -1316,93 +1653,584 @@ def flow(b, url, work, server_box):
     b.click("#ask button[value=yes]")
     b.wait("!document.querySelector('#library').open")
 
-    # A failed verification cannot be had from outside, so the page is told one.
+
+def job_tool(b, expected):
+    """Waits until the server's job has this T1."""
+    end = time.time() + 10
+    while server_job(b)["tools"]["1"] != expected:
+        assert time.time() < end, (server_job(b)["tools"]["1"], expected)
+        b.sleep(0.1)
+
+
+def edit_tool(b, index, field, entered):
+    """Changes a field of a tool of the library, and saves it."""
+    b.click("#editTools")
+    b.enter("#libList", index, "change")
+    b.enter(f"#libForm [name={field}]", entered)
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+
+
+def library_edit(b, work):
+    """A job that has a tool as it was in the library gets the new values."""
+    open_page(b, work, pocket)
+    edit_tool(b, 0, "diameter", 5)
+    job_tool(b, dict(FLAT6, shape={"Flat": {"diameter": 5}}))
+    b.wait("document.querySelector('#tool1').value === '0'")
+    # A tool that the job does not have.
+    edit_tool(b, 1, "diameter", 2)
+    b.sleep(1)
+    assert server_job(b)["tools"] == {"1": dict(FLAT6, shape={"Flat": {"diameter": 5}})}
+    # A deleted one stays in the job.
+    b.click("#editTools")
+    b.click("#libDelete")
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+    b.sleep(1)
+    assert server_job(b)["tools"]["1"]["shape"] == {"Flat": {"diameter": 5}}
+    # One of the same id that was not as in the library is left as it is.
+    b.js("""(async () => { const job = await (await fetch('/api/job')).json();
+        job.tools["1"] = {id: "tool2", name: "Ball 3", shape: {Ball: {diameter: 2.5}}};
+        await fetch('/api/job', {method: 'PUT', body: JSON.stringify(job)}); })()""")
+    b.wait("document.querySelector('#tool1').value === 'job'")
+    edit_tool(b, 0, "diameter", 4)
+    b.sleep(1)
+    assert server_job(b)["tools"]["1"]["shape"] == {"Ball": {"diameter": 2.5}}
+    # What the mark says depends on whether the library has a tool of the id.
+    assert text(b, "#tools td .warn") == "differs from your library"
+    assert options(b, "#tool1")[-1].endswith("(differs from your library)")
+    b.click("#editTools")
+    b.click("#libDelete")
+    b.click("#libSave")
+    b.wait("document.querySelector('#tools td .warn').textContent === 'not in your library'")
+    assert options(b, "#tool1")[-1].endswith("(not in your library)")
+
+
+# Tool, field, what is entered, and what is said of it. In a library of a flat
+# tool, a V and a tapered ball.
+WRONG_TOOLS = [
+    (0, "diameter", "", "Diameter (mm): enter a number."),
+    (0, "diameter", 0, "Diameter (mm): must be more than 0."),
+    (0, "id", "", "Id: enter an id."),
+    (2, "id", "tool1", "Id: another tool has this id."),
+    (1, "angle", 180, "Included angle (degrees): must be between 0 and 180."),
+    (1, "tip_diameter", -1, "Tip diameter (mm): must not be negative."),
+    (1, "tip_diameter", 7, "Tip diameter (mm): must not be more than the diameter."),
+    (2, "tip_radius", 0, "Tip radius (mm): must be more than 0."),
+    (2, "tip_radius", 4, "Tip radius (mm): must not be more than half the diameter."),
+]
+
+
+def wrong_tools(b, work):
+    """A tool that cannot be saved is selected, and its field named."""
+    tools = [FLAT6,
+             {"id": "v", "name": "V", "shape": {"V": {"angle": 60, "tip_diameter": 0.1, "diameter": 6}}},
+             {"id": "t", "name": "Taper",
+              "shape": {"TaperedBall": {"angle": 10, "tip_radius": 0.5, "diameter": 6}}}]
+    open_page(b, work, tools=tools)
+
+    # Each wrong value is said at Save and undone again; nothing is sent.
+    b.click("#editTools")
+    b.requests.clear()
+    for index, field, entered, said in WRONG_TOOLS:
+        b.enter("#libList", index, "change")
+        kept = value(b, f"#libForm [name={field}]")
+        b.enter(f"#libForm [name={field}]", entered)
+        # Another tool is looked at when Save is clicked.
+        b.enter("#libList", (index + 1) % 3, "change")
+        b.click("#libSave")
+        assert text(b, "#libError") == said, (field, entered, text(b, "#libError"))
+        assert value(b, "#libList") == str(index), (field, entered)
+        assert b.js("document.activeElement.name") == field, (field, entered)
+        b.enter(f"#libForm [name={field}]", kept)
+    assert not any(method == "PUT" for method, _ in b.requests)
+
+    # The list shows "?" for a missing number.
+    b.enter("#libList", 0, "change")
+    b.enter("#libForm [name=diameter]", "")
+    assert options(b, "#libList")[0] == "Flat 6 (flat ? mm)", options(b, "#libList")
+    b.click("#libSave")
+    b.shot("wrong_tool")
+    b.enter("#libForm [name=diameter]", 6)
+    b.click("#libSave")
+    b.wait("!document.querySelector('#library').open")
+
+
+def failed_verification(b, work):
+    """It cannot be had from outside, so the page is told one."""
+    open_page(b, work, pocket)
+    simulate(b)
     b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
         const answer = await real(url, options);
         if (url !== "/api/optimized") return answer;
         const body = await answer.json();
         body.report.passed = false;
         return new Response(JSON.stringify(body)); }; })()""")
+
+    # The report and the alerts say so.
     b.click("#optimize")
     b.wait("document.querySelector('#report').textContent.includes('FAILED')")
     b.wait("!document.querySelector('#save').disabled")
     assert flag(b, "optimization") == "bad"
+    report = " ".join(text(b, "#report").split())
+    for words in ("Voxels left standing or missing below the surface", "Largest such spot"):
+        assert words in report, report
+    assert not b.js("!!document.querySelector('#report .help')")
     show_tab(b, "load")
     assert seen(b, "#serious button") and "Verification FAILED" in text(b, "#serious")
     show_tab(b, "optimization")
+
+    # Saving asks first.
     b.requests.clear()
     b.click("#save")
     b.wait("document.querySelector('#ask[open]').textContent.includes('FAILED')")
     b.shot("ask")
     b.click("#ask button[value='']")
     b.sleep(0.5)
-    assert not any("gcode" in u for _, u in b.requests), "saved without consent"
+    assert not any("gcode" in url for _, url in b.requests), "saved without consent"
     b.click("#save")
     b.wait("document.querySelector('#ask[open]')")
     b.click("#ask button[value=yes]")
     b.sleep(0.5)
     assert any(u.endswith("gcode?override=true") for _, u in b.requests)
     b.shot("failed_report")
-    # A job that is slow to arrive: until it is there, nothing can be entered,
-    # as it would be lost when the job fills the fields.
+
+
+def late_job(b, work):
+    """A job that is slow to arrive: until it is there, nothing can be entered,
+    as it would be lost when the job fills the fields."""
+    open_page(b, work, pocket)
+    optimize(b)
+    # The page's request of the job is held back.
     slow = b.call("Page.addScriptToEvaluateOnNewDocument", source="""const real = window.fetch;
         window.fetch = (url, options) => url === "/api/job" && (options?.method ?? "GET") === "GET"
             ? new Promise((done) => setTimeout(done, 2000)).then(() => real(url, options))
             : real(url, options);""")
     b.call("Page.reload")
     b.sleep(0.5)
-    status(b, "Optimized")
+    status(b, "Loading the job")
     assert b.js("document.querySelector('#lock').disabled"), "the fields are open without a job"
     b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
     b.wait("!document.querySelector('#lock').disabled")
+    status(b, "Optimized")
+
+
+def serious_and_change(b, work):
+    """The alerts whatever tab is open, and a change that takes the results away."""
+    open_page(b, work, pocket)
+    b.wait("!document.querySelector('#simulate').disabled")
     serious(b)
 
     # A change discards the results.
     b.enter(path("stock.shape.Box.z"), 11)
-    status(b, "Ready")
+    status(b, "Simulate first")
     b.wait("!document.querySelector('#summary table') && !document.querySelector('#report table')")
     assert not seen(b, "#serious button") and flag(b, "simulation") == flag(b, "optimization") == ""
     assert disabled(b, "#save") and disabled(b, "#optimize")
 
-    # A long run locks the setup and can be cancelled.
+
+def cancel_and_memory(b, work):
+    """A long run locks the setup and can be cancelled."""
+    open_page(b, work, pocket)
+    b.enter(path("stock.shape.Box.z"), 11)
     b.enter(path("voxel"), 0.07)
-    assert b.js(f"document.querySelector('{path('analysis.air_margin')}').value") == "0.07", "the margin follows"
-    b.wait("document.querySelector('#memory').textContent.includes('GB') && !document.querySelector('#simulate').disabled")
+    margin = b.js(f"document.querySelector('{path('analysis.air_margin')}').value")
+    assert margin == "0.07", "the margin follows"
+    b.wait("""document.querySelector('#memory').textContent.includes('GB')
+        && !document.querySelector('#simulate').disabled""")
     b.click("#simulate")
     b.wait("document.querySelector('#lock').disabled && !document.querySelector('#cancel').disabled")
     b.shot("running")
     b.click("#cancel")
-    b.wait("document.querySelector('#message').textContent.includes('cancelled')")
+    b.wait("document.querySelector('#message span').textContent === 'Simulation cancelled.'")
     assert not b.js("document.querySelector('#lock').disabled")
+    # A change of the job takes the message of the run away.
+    assert seen(b, "#message")
     b.enter(path("voxel"), 0.005)
+    b.wait("document.querySelector('#message').hidden", 2)
     b.wait("document.querySelector('#memory').className === 'warn'")
-    b.enter(path("voxel"), 0.25)
 
-    # Bad files.
+
+def bad_files(b, work):
+    """A program that does not parse, and a file that is not text."""
+    open_page(b, work, pocket)
     bad = work / "drill.nc"
     bad.write_text("G21 G90\nT1 M6\nG81 X1 Y1 Z-1 R2 F100\n")
     b.files("#file", bad)
-    b.wait("!document.querySelector('#jobError').hidden")
+    b.wait("document.querySelector('#jobError .goline')")
     assert disabled(b, "#simulate")
+    status(b, "Fix the error in the gcode")
     b.click("#jobError .goline")
     b.wait("document.querySelector('#line2.selected') !== null")
     print("bad gcode:", " ".join(text(b, "#jobError").split()))
+
     latin = work / "latin1.nc"
     latin.write_bytes(b"(Fr\xe4ser)\nG0 X1\n")
     b.files("#file", latin)
     b.wait("document.querySelector('#message').textContent.includes('not UTF-8')")
     assert "drill.nc" in text(b, "#fileInfo")
+    # Not the message of a run, so a change of the job leaves it.
+    b.enter(path("voxel"), 0.3)
+    assert seen(b, "#message")
+    one = work / "one.nc"
+    one.write_text("G0 X1\n")
+    b.files("#file", one)
+    b.wait("document.querySelector('#fileInfo').textContent === 'one.nc: 1 line'")
 
+
+def problem_of(b, selector):
+    """What the field says is wrong with it: the texts of the problems that it
+    names, after a check that it is marked if it names any."""
+    marked, texts = b.js(f"""(() => {{ const e = document.querySelector({json.dumps(selector)});
+        const problems = (e.getAttribute('aria-describedby') ?? '').split(' ')
+            .filter((id) => id.startsWith('problem'));
+        return [e.ariaInvalid, problems.map((id) => document.getElementById(id).innerText)]; }})()""")
+    assert marked == "true" or not texts, (selector, marked, texts)
+    return " ".join(texts)
+
+
+def reason(b, button):
+    """Why the button is disabled, as a screen reader hears it."""
+    return b.js(f"""(() => {{ const e = document.querySelector('{button}');
+        const why = document.getElementById(e.getAttribute('aria-describedby'));
+        return e.disabled ? why?.textContent : null; }})()""")
+
+
+def below(b, selector):
+    """The field's problem stands below it, in the panel, and can be seen."""
+    assert b.js(f"""(() => {{ const field = document.querySelector({json.dumps(selector)});
+        const problem = document.getElementById(field.getAttribute('aria-describedby').split(' ')
+            .find((id) => id.startsWith('problem')));
+        const top = problem.getBoundingClientRect().top;
+        return !!problem.closest('#setup') && problem.getClientRects().length > 0
+            && top >= field.getBoundingClientRect().bottom - 1; }})()"""), selector
+
+
+def looks(b, name):
+    """Screenshots, light and dark, in a large and a small window."""
+    for scheme in ("light", "dark"):
+        b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": scheme}])
+        for wide, high in ((1400, 900), (1000, 700)):
+            b.call("Emulation.setDeviceMetricsOverride", width=wide, height=high, deviceScaleFactor=1,
+                   mobile=False)
+            b.sleep(0.3)
+            b.shot(f"{name}_{scheme}_{wide}")
+    b.call("Emulation.clearDeviceMetricsOverride")
+    b.call("Emulation.setEmulatedMedia", features=[])
+
+
+def put_job(b, change):
+    """Changes the server's job from outside, and so the page's."""
+    b.js(f"""(async () => {{ const job = await (await fetch('/api/job')).json();
+        {change};
+        await fetch('/api/job', {{method: 'PUT', body: JSON.stringify(job)}}); }})()""")
+
+
+def problems_at_fields(b, work):
+    """Each problem of the estimate at its field, and the header says why a
+    button is disabled."""
+    open_page(b, work, pocket)
+    status(b, "Simulate first")
+    assert reason(b, "#simulate") is None and reason(b, "#optimize") == "Simulate first"
+    voxel, lead = path("voxel"), path("optimize.lead_in")
+
+    # Several at once.
+    b.enter(voxel, 100)
+    b.enter(lead, 0.1)
+    status(b, "Fix the 2 settings marked in red")
+    assert "at most 5 mm" in problem_of(b, voxel) and "0.1 mm is risky" in problem_of(b, lead)
+    below(b, voxel)
+    below(b, lead)
+    assert b.js("document.querySelector('#message').hidden")
+    assert reason(b, "#simulate") == reason(b, "#optimize") == "Fix the 2 settings marked in red"
+    # The explanation of the field stays.
+    assert b.js(f"document.querySelector('{voxel}').getAttribute('aria-describedby').split(' ').length") == 2
+    looks(b, "problems")
+
+    # A fixed one goes; what stops only Optimize leaves Simulate.
+    b.enter(voxel, 0.25)
+    status(b, "Fix the setting marked in red")
+    assert problem_of(b, voxel) == "" and b.js(f"document.querySelector('{voxel}').ariaInvalid") is None
+    assert not disabled(b, "#simulate") and reason(b, "#optimize") == "Fix the setting marked in red"
+    b.enter(lead, 1)
+    status(b, "Simulate first")
+    assert not b.js("!!document.querySelector('#setup .problem, #setup [aria-invalid]')")
+
+    # A field without a number.
+    b.enter("#boxX", "")
+    status(b, "Fix the setting marked in red")
+    assert b.js("document.querySelector('#boxX').ariaInvalid") == "true" and disabled(b, "#simulate")
+    b.enter("#boxX", -5)
+    b.wait("document.querySelector('#boxX').getAttribute('aria-describedby')?.includes('problem')")
+    assert "stock X size" in problem_of(b, "#boxX")
+    b.enter("#boxX", 60)
+    status(b, "Simulate first")
+
+    # Of the machine: below its list.
+    put_job(b, "job.machine.max_rate[0] = 0")
+    b.wait("document.querySelector('#machine').ariaInvalid === 'true'")
+    assert "speed limit of axis X" in problem_of(b, "#machine")
+    below(b, "#machine")
+    put_job(b, "job.machine.max_rate[0] = 3000")
+    b.wait("document.querySelector('#machine').ariaInvalid !== 'true'")
+
+    # Of a tool: in its row. An unused one has no row: the bar has it.
+    put_job(b, "job.gcode = 'G21 G90\\nT1 M6\\nG1 X1 F100\\n'; job.tools['1'].shape.Flat.diameter = -1;"
+               "job.tools['7'] = structuredClone(job.tools['1'])")
+    b.wait("document.querySelector('#tool1')?.ariaInvalid === 'true'")
+    assert "tool T1" in problem_of(b, "#tool1")
+    below(b, "#tool1")
+    b.wait("document.querySelector('#message span').textContent.includes('tool T7')")
+    put_job(b, "delete job.tools['1']; delete job.tools['7']")
+    status(b, "Choose a tool for T1")
+    b.wait("document.querySelector('#message').hidden")
+    assert reason(b, "#simulate") == "Choose a tool for T1"
+
+
+    put_job(b, "job.gcode = ''")
+    status(b, "Open a gcode file")
+    assert reason(b, "#simulate") == reason(b, "#optimize") == "Open a gcode file"
+
+
+def wrong_setup(b, work):
+    """A wrong zero is seen before a run in the ranges, and after it in a warning."""
+    open_page(b, work, pocket)
+    b.wait("!document.querySelector('#ranges').hidden")
+    assert text(b, "#programRange") == "-10 to 70" and text(b, "#stockRange") == "0 to 60"
+    assert not seen(b, "#ranges .bad")
+    never = "The program never touches the stock"
+    assert never not in text(b, "#alerts")
+
+    # An X zero far off: the ranges are marked, and a run says that it misses.
+    right = value(b, path("stock.xy_zero.0"))
+    b.enter(path("stock.xy_zero.0"), 100)
+    b.wait("document.querySelector('#ranges').classList.contains('apart')")
+    assert text(b, "#stockRange") == "-100 to -40"
+    assert seen(b, "#ranges .bad") and "never reaches the stock" in text(b, "#ranges .bad")
+    b.js("document.querySelector('#ranges').scrollIntoView({block: 'center'})")
+    looks(b, "ranges")
+
+    run(b, "#simulate", never)
+    b.wait(f"document.querySelector('#serious .bad')?.textContent.startsWith('{never}')")
+    assert "zero" in text(b, "#serious") and not seen(b, "#serious button")
+    assert b.js("document.querySelector('#serious').getBoundingClientRect().bottom"
+                " <= document.querySelector('#tabs').getBoundingClientRect().top")
+    assert disabled(b, "#optimize") and reason(b, "#optimize") == never
+    assert not disabled(b, "#simulate") and flag(b, "simulation") == "bad"
+    looks(b, "misses")
+
+    # The right zero again.
+    b.enter(path("stock.xy_zero.0"), right)
+    status(b, "Simulate first")
+    b.wait("!document.querySelector('#ranges').classList.contains('apart') && !document.querySelector('#serious .bad')")
+    assert not seen(b, "#ranges .bad")
+    run(b, "#simulate", "Simulated")
+    b.wait("!document.querySelector('#optimize').disabled")
+
+    # Without a feed move there is nothing to show.
+    still = work / "still.nc"
+    still.write_text("G0 X1\n")
+    b.files("#file", still)
+    b.wait("document.querySelector('#ranges').hidden")
+
+
+def job_becomes_saved(b, expected):
+    """Waits until the server's job is this one."""
+    end = time.time() + 10
+    while server_job(b) != expected:
+        assert time.time() < end, server_job(b)
+        b.sleep(0.1)
+
+
+def job_files(b, work):
+    """Save job and Open job: the whole setup as a file."""
+    open_page(b, work, lambda job, presets: (pocket(job, presets), job.update(gcode="")))
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    status(b, "Simulate first")
+    first = server_job(b)
+
+    # Save job: the server's job as a file.
+    downloads = work / "downloads"
+    b.call("Browser.setDownloadBehavior", behavior="allow", downloadPath=str(downloads))
+    b.click("#saveJob")
+    saved = downloads / "gen_3axis_pocket_air.job.json"
+    end = time.time() + 10
+    while not saved.exists() and time.time() < end:
+        b.sleep(0.1)
+    assert json.loads(saved.read_text()) == first
+    b.shot("job_buttons")
+    # The button opens the file chooser of the hidden input.
+    b.js("document.querySelector('#jobFile').onclick = (e) => { window.chooser = true; e.preventDefault(); }")
+    b.click("#openJob")
+    b.wait("window.chooser")
+
+    # What the server refuses changes nothing, and says why.
+    for name, content, why in (("typo.job.json", json.dumps(dict(first, voxle=1)), "voxle"),
+                               ("notes.json", "not json", "not a job file")):
+        (work / name).write_text(content)
+        b.files("#jobFile", work / name)
+        b.wait(f"document.querySelector('#message span').textContent.includes('{name} was not opened')")
+        assert why in text(b, "#message") and server_job(b) == first, text(b, "#message")
+        assert text(b, "#fileInfo").startswith("gen_3axis_pocket_air.nc")
+
+
+    # A job file fills the page.
+    other = dict(first, gcode="G0 X1\nG0 X2\n", voxel=0.5)
+    (work / "part.job.json").write_text(json.dumps(other))
+    b.files("#jobFile", work / "part.job.json")
+    job_becomes_saved(b, other)
+    b.wait("document.querySelector('#fileInfo').textContent === 'part.nc: 2 lines'")
+    assert value(b, path("voxel")) == "0.5" and "G0 X2" in text(b, "#gcode")
+    assert b.js("document.querySelector('#message').hidden")
+
+    # Dropped on the page, a job is opened as one.
+    b.js(f"""(() => {{ const data = new DataTransfer();
+        data.items.add(new File([{json.dumps(saved.read_text())}], "again.job.json"));
+        document.body.dispatchEvent(new DragEvent("drop", {{bubbles: true, dataTransfer: data}})); }})()""")
+    job_becomes_saved(b, first)
+    b.wait("document.querySelector('#fileInfo').textContent.startsWith('again.nc: 92')")
+    looks(b, "job")
+
+
+def listed_lines(b):
+    """The lines of the gcode list that are drawn, by their number."""
+    return dict(b.js("""[...document.querySelectorAll('#gcode .row')]
+        .map((row) => [Number(row.dataset.line), row.querySelector('span').textContent])"""))
+
+
+def shows(b, lines):
+    """Waits until the list shows this program."""
+    b.wait(f"""(() => {{ const lines = {json.dumps(lines)};
+        const rows = [...document.querySelectorAll('#gcode .row')];
+        const same = (row) => row.querySelector('span').textContent === lines[row.dataset.line];
+        return rows.length && rows.every(same)
+            && document.querySelector('#gcode > div').style.height
+            === `${{18 * lines.length}}px`; }})()""", 10)
+
+
+def pressed_which(b):
+    return b.js("document.querySelector('#which [aria-pressed=true]').id")
+
+
+def new_program(b, work):
+    """With "After" the list shows the optimized program."""
+    open_page(b, work, pocket)
+    simulate(b)
+    # The server finds neither here, so the page is told.
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
+        const answer = await real(url, options);
+        if (url !== "/api/optimized") return answer;
+        const body = await answer.json();
+        body.report.new_rapid_cuts = [3];
+        body.report.out_of_bounds = [30];
+        return new Response(JSON.stringify(body)); }; })()""")
+    run(b, "#optimize", "Optimized")
+
+    # Before: the program with its marks. After: the new one, without.
+    b.wait("document.querySelector('#line8.Deleted')")
+    old = program("gen_3axis_pocket_air.nc").splitlines()
+    new = b.js("fetch('/api/optimized/gcode?override=true').then((r) => r.text())").splitlines()
+    assert old != new
+    shows(b, old)
+
+    b.click("#after")
+    shows(b, new)
+    assert not b.js("!!document.querySelector('#gcode :is(.Deleted, .MadeRapid, .Split, .marked)')")
+    assert not any(b.js("[...document.querySelectorAll('#gcode .row i')].map((e) => e.textContent)"))
+    b.js("document.querySelector('#gcode').focus()")
+    b.key("End", 35)
+    b.wait(f"document.querySelector('#line{len(new) - 1}.selected')")
+    b.key("Home", 36)
+    b.click("#line2")
+    b.wait("document.querySelector('#line2.selected')")
+    looks(b, "after")
+    b.click("#before")
+    shows(b, old)
+    assert b.js("!!document.querySelector('#line8.Deleted')")
+
+    # About the same place.
+    share = """(() => { const list = document.querySelector('#gcode');
+        return list.scrollTop / list.scrollHeight; })()"""
+    b.js("document.querySelector('#gcode').scrollTop = 600")
+    at = b.js(share)
+    b.click("#after")
+    shows(b, new)
+    assert abs(b.js(share) - at) < 0.05, (b.js(share), at)
+
+    # A line of the new file: its link goes to After, one of the original to Before.
+    b.click("#before")
+    show_tab(b, "optimization")
+    for line in (3, 30):
+        links = f"""[...document.querySelectorAll('#report .link')]
+            .find((e) => e.textContent === 'line {line + 1}')"""
+        b.click("#before")
+        b.js(f"{links}.click()")
+        b.wait(f"document.querySelector('#line{line}.selected')")
+        assert pressed_which(b) == "after" and listed_lines(b)[line] == new[line]
+
+    # The lines of the histogram are of the original.
+    show_tab(b, "load")
+    b.click("#histogram button:last-child")
+    b.wait("document.querySelector('.row.marked')")
+    assert pressed_which(b) == "before"
+    shows(b, old)
+    b.click("#after")
+    shows(b, new)
+    b.click("#histLines button")
+    shows(b, old)
+    assert pressed_which(b) == "before" and b.js("!!document.querySelector('.row.selected')")
+
+    # Another file while After is shown.
+    b.click("#after")
+    shows(b, new)
+    one = work / "one.nc"
+    one.write_text("G0 X1\n")
+    b.files("#file", one)
+    shows(b, ["G0 X1"])
+    b.wait("""document.querySelector('#after').disabled
+        && document.querySelector('#after').ariaPressed === 'false'""")
+
+    # 200000 lines of a new program, which the page is given.
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    b.wait("document.querySelector('#fileInfo').textContent.includes('pocket_air')")
+    run(b, "#simulate", "Simulated")
+    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) =>
+        url.startsWith("/api/optimized/gcode")
+            ? new Response(Array.from({length: 200000}, (_, i) => `G1 X${i} F600`).join("\\n"))
+            : real(url, options); })()""")
+    run(b, "#optimize", "Optimized")
+    b.wait("!document.querySelector('#after').disabled")
+    took = b.js("""new Promise((done) => { const start = performance.now();
+        document.querySelector('#after').click();
+        const look = () => document.querySelector('#gcode').scrollHeight === 3600000
+            || performance.now() - start > 10000
+            ? done(performance.now() - start) : setTimeout(look, 5);
+        look(); })""")
+    print(f"200000 new lines shown after {took:.0f} ms")
+    assert took < 2000, took
+    b.click("#line3")
+    b.key("End", 35)
+    b.wait("document.querySelector('#line199999.selected')")
+    assert b.js("document.querySelectorAll('.row').length") < 100
+
+
+def gcode_colors(b, work):
+    """The colors of the words of the gcode list."""
+    open_page(b, work, pocket)
     tokens(b, work)
 
-    # Markup in a file stays text; 286000 lines, dropped on the page.
+
+def long_program(b, work):
+    """Markup in a file stays text; 286000 lines, dropped on the page."""
+    open_page(b, work, pocket)
     b.js("""(() => { const lines = ["(<img src=x onerror=console.error(1)>)", "G21 G90", "T1 M6"];
         for (let i = 0; i < 286000; i++) lines.push(`N${i} G1 X${i % 7}.125 Y-1.5 Z-0.25 A90 F600 (c)`);
         const data = new DataTransfer();
         data.items.add(new File([lines.join("\\n")], "long.nc"));
         document.body.dispatchEvent(new DragEvent("drop", {bubbles: true, dataTransfer: data})); })()""")
     b.wait("document.querySelector('#fileInfo').textContent.includes('286003 lines')")
-    b.wait("document.querySelector('#line0') && document.querySelector('#line0').textContent.includes('<img')")
+    b.wait("""document.querySelector('#line0')
+        && document.querySelector('#line0').textContent.includes('<img')""")
     b.click("#line3")
     b.key("End", 35)
     b.wait("document.querySelector('#line286002.selected') !== null")
@@ -1420,25 +2248,65 @@ def flow(b, url, work, server_box):
     print(f"rows of one scroll: median {times[20]:.1f} ms, most {times[-1]:.1f} ms")
     assert times[20] < 8, times
 
-    # 4 axis on the rotary machine.
+
+def four_axis(b, work):
+    """On the rotary machine: what comes with the program, the Tab key, a run."""
+    open_page(b, work, pocket)
     b.files("#file", DATA / "gen_4axis_air_toolchange.nc")
     b.enter("#shape", "Cylinder", "change")
     b.enter("#zzero", "Centerline", "change")
-    for name, value in (("stock.shape.Cylinder.length", 40), ("stock.shape.Cylinder.diameter", 20),
-                        ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 40), ("voxel", 0.2),
-                        ("analysis.air_margin", 0.2)):
-        b.enter(path(name), value)
-    b.enter("#machine", b.js("[...document.querySelector('#machine').options].find(o => o.text.includes('Z1')).value"), "change")
-    b.wait("!document.querySelector('#rotary').hidden && document.querySelector('#tool2') !== null")
-    # What comes with the program is offered after the user's own, and marked.
+    for name, number in (("stock.shape.Cylinder.length", 40), ("stock.shape.Cylinder.diameter", 20),
+                         ("stock.xy_zero.0", 0), ("stock.xy_zero.1", 0), ("start.2", 40), ("voxel", 0.2),
+                         ("analysis.air_margin", 0.2)):
+        b.enter(path(name), number)
+    z1_option = b.js("""[...document.querySelector('#machine').options]
+        .find(o => o.text.includes('Z1')).value""")
+    b.enter("#machine", z1_option, "change")
+    b.wait("document.querySelector('#tool2') !== null")
+    offered_presets(b)
+
+    b.enter("#tool1", "0", "change")
+    b.enter("#tool2", "1", "change")
+    b.wait("!document.querySelector('#simulate').disabled")
+    # The Z1 can wind up without limit, and the user can say otherwise.
+    assert b.js("document.querySelector('#endless').checked")
+    endless = "fetch('/api/job').then((r) => r.json()).then((j) => j.machine.rotary.endless === %s)"
+    b.click("#endless")
+    b.wait(endless % "false")
+    b.click("#endless")
+    b.wait(endless % "true")
+
+    tabbing(b)
+    optimize(b)
+    b.sleep(1)
+    print("4 axis:", " ".join(text(b, "#report").split()))
+    b.shot("rotary")
+    b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+    show_tab(b, "load")
+    b.click("#histogram button:last-child")
+    b.js("document.querySelector('#setup').scrollTop = 1000")
+    b.sleep(0.5)
+    b.shot("dark")
+
+
+def offered_presets(b):
+    """What comes with the program is offered after the user's own, and marked.
+    Leaves the machine as it was."""
     pick = "[...document.querySelector('%s').options]"
+    # The size is added only to a name that does not say it.
+    tools = options(b, "#tool1")
+    assert {"Flat 6 (flat 6 mm)", "6 mm flat (AI, unverified)", "6 mm ball (AI, unverified)",
+            "1/8 in flat (AI, unverified) (flat 3.175 mm)",
+            "R0.5 mm tapered ball (AI, unverified) (tapered ball 3.175 mm 8°)"} <= set(tools), tools
     preset = b.js(f"{pick % '#tool1'}.find(o => o.text.startsWith('6 mm flat (AI, unverified)')).value")
     b.enter("#tool1", preset, "change")
     assert b.js("document.querySelector('#tool1').selectedOptions[0]?.text.includes('AI, unverified')")
     assert seen(b, "#tools td .warn") and "AI, unverified" in text(b, "#tools td .warn")
     assert b.js(f"{pick % '#machine'}.filter(o => o.text === 'Makera Z1 Pro').length") == 1
     z1 = b.js("document.querySelector('#machine').value")
-    b.enter("#machine", b.js(f"{pick % '#machine'}.find(o => o.text.startsWith('Tormach 1100M, microARC 4 (AI')).value"), "change")
+    tormach = b.js(f"""{pick % '#machine'}
+        .find(o => o.text.startsWith('(AI, unverified) Tormach 1100M, microARC 4')).value""")
+    b.enter("#machine", tormach, "change")
     b.wait("document.querySelector('#notes').textContent.startsWith('AI, unverified')")
     assert seen(b, "#machineMark") and "AI, unverified" in text(b, "#machineMark")
     # The long notes of a machine are in sight as a whole, or can be scrolled.
@@ -1450,77 +2318,115 @@ def flow(b, url, work, server_box):
     assert not open_tips(b)
     b.shot("presets")
     b.enter("#machine", z1, "change")
-    b.enter("#tool1", "0", "change")
-    b.enter("#tool2", "1", "change")
-    b.wait("!document.querySelector('#simulate').disabled")
-    # The Z1 can wind up without limit, and the user can say otherwise.
-    assert b.js("document.querySelector('#endless').checked")
-    b.click("#endless")
-    b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.machine.rotary.endless === false)")
-    b.click("#endless")
-    b.wait("fetch('/api/job').then((r) => r.json()).then((j) => j.machine.rotary.endless === true)")
-    tabbing(b)
-    b.wait("!document.querySelector('#simulate').disabled")
-    b.click("#simulate")
-    status(b, "Simulated")
-    b.click("#optimize")
-    status(b, "Optimized")
-    b.wait("document.querySelector('#report table') && document.querySelector('#histogram button')")
-    b.sleep(1)
-    print("4 axis:", " ".join(text(b, "#report").split()))
-    b.shot("rotary")
-    b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
-    show_tab(b, "load")
-    b.click("#histogram button:last-child")
-    b.js("document.querySelector('#setup').scrollTop = 1000")
-    b.sleep(0.5)
-    b.shot("dark")
 
+
+def several_tools(b, work):
+    """Each tool has a histogram and a limit of its own."""
+    open_page(b, work, pocket)
     two_tools(b, work)
+
+
+def inverse_time_feed(b, work):
+    """A G93 program."""
+    open_page(b, work, pocket)
     inverse_time(b, work)
 
+
+def machine_of_the_job(b, work):
+    open_page(b, work, pocket)
     edited_machine(b)
+
+
+def machine_profiles(b, work):
+    open_page(b, work, pocket)
     machine_editor(b, work)
 
-    errors = list(b.errors)
 
-    # A server that was restarted has a fresh job.
-    server_box[0].kill()
-    server_box[0].wait()
+def restart(b, work):
+    """A server that was restarted keeps the job, not the results."""
+    url = open_page(b, work, lambda job, presets: (pocket(job, presets), job.update(gcode="")))
+    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
+    optimize(b)
+    check_errors(b)
+
+    # The server goes, and comes back at the same address.
+    SERVERS[0].kill()
+    SERVERS[0].wait()
     status(b, "Disconnected, trying again")
     assert disabled(b, "#simulate") and b.js("document.querySelector('#lock').disabled")
-    server_box[0], _ = serve(work / "data", url.removeprefix("http://"))
-    status(b, "Ready")
-    b.wait("document.querySelector('#fileInfo').textContent === 'No file loaded.'")
+    SERVERS[0], _ = serve(work / "data", url.removeprefix("http://"))
+    status(b, "Simulate first")
+    assert text(b, "#fileInfo") == "gen_3axis_pocket_air.nc: 92 lines"
+    b.wait("!document.querySelector('#summary table, #report table')")
     assert not b.js("!!document.querySelector('#summary table, #report table')")
-    return errors
+    b.errors.clear()  # of the time without a server
+
+
+STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
+         library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change,
+         cancel_and_memory, bad_files, problems_at_fields, wrong_setup, job_files, new_program, gcode_colors,
+         long_program, four_axis, several_tools, inverse_time_feed, machine_of_the_job, machine_profiles,
+         restart]
+
+
+def check_errors(b):
+    """No errors in the console. Chrome logs the 400 of the estimate for a bad
+    file or a bad value itself."""
+    unexpected = [e for e in b.errors if "status of 400" not in e]
+    assert not unexpected, unexpected
+    b.errors.clear()
 
 
 def main():
+    names = [step.__name__ for step in STEPS]
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("shots", nargs="?", type=Path, help="directory for screenshots")
+    parser.add_argument("--only", choices=names, metavar="NAME", help="one step: " + ", ".join(names))
+    args = parser.parse_args()
+    global SHOTS
+    SHOTS = args.shots
+
+    # One browser for all steps; each step has a directory and a server of its own.
     work = Path(tempfile.mkdtemp(prefix="camulator-ui-"))
-    machines = work / "data/camulator/machines"
-    machines.mkdir(parents=True)
-    for profile in (ROOT / "machines").glob("*.json"):
-        shutil.copy(profile, machines)
-    server, url = serve(work / "data")
-    server_box = [server]
     browser = None
+    name = None  # of the step that runs, for the message of a failure
     try:
         browser = Browser(work / "chrome")
-        errors = flow(browser, url, work, server_box)
-        # Chrome logs the 400 of the estimate for the bad file itself.
-        unexpected = [e for e in errors if "status of 400" not in e]
-        print("console errors:", unexpected or "none", f"(and {len(errors) - len(unexpected)} expected 400)")
-        assert not unexpected
+        for step in STEPS:
+            name = step.__name__
+            if args.only not in (None, name):
+                continue
+            print("step", name, flush=True)
+            browser.requests.clear()
+            browser.call("Emulation.clearDeviceMetricsOverride")
+            browser.call("Emulation.setEmulatedMedia", features=[])
+            (work / name).mkdir()
+            step(browser, work / name)
+            check_errors(browser)
+            # Away from the page first, so that it does not miss its server.
+            browser.call("Page.navigate", url="about:blank")
+            stop_servers()
+            browser.errors.clear()
         print("passed")
+    except BaseException:
+        print("FAILED in step", name, flush=True)
+        raise
     finally:
         if browser:
             browser.process.kill()
             browser.process.wait()
-        server_box[0].kill()
-        server_box[0].wait()
+        stop_servers()
         time.sleep(0.5)
         shutil.rmtree(work, ignore_errors=True)
+
+
+def stop_servers():
+    """Kills the servers of the step."""
+    for server in SERVERS:
+        server.kill()
+        server.wait()
+    SERVERS.clear()
 
 
 if __name__ == "__main__":

@@ -27,6 +27,27 @@ function fileFor(name, taken) {
   return file;
 }
 
+/// A machine's name as the lists show it. A list may cut off the end of a name,
+/// so the mark of what is unverified comes first.
+export const listedName = (name) => name.includes(" (AI, unverified)")
+  ? `(AI, unverified) ${name.replace(" (AI, unverified)", "")}` : name;
+
+/// The names, as in the editor, of the fields in which two machines differ. The
+/// notes are not one of them.
+export function differing(a, b) {
+  const label = (id) => $(`label[for=${id}]`).textContent;
+  const at = (machine, key) => key.split(".").reduce((object, k) => object?.[k], machine) ?? null;
+  const rule = (machine) => typeof machine.rotary.feed_rule === "object" ? "TurnLength" : machine.rotary.feed_rule;
+  return [...$("#machForm").querySelectorAll("[data-key], #machRule")].flatMap((field) => {
+    const key = field.dataset.key;
+    if (key === "name" || key === "notes") return [];
+    const differs = key ? at(a, key) !== at(b, key) : rule(a) !== rule(b);
+    // The numbers of the other rules are not there to differ.
+    if (!differs || (key?.startsWith("rotary.feed_rule") && rule(a) !== rule(b))) return [];
+    return `${key?.startsWith("max_rate") ? "Speed limit " : ""}${label(field.id)}`;
+  });
+}
+
 const url = (file) => `/api/machines/${encodeURIComponent(file)}`;
 
 /// `presets()` are the built in profiles, `isChosen(machine)` says whether the
@@ -95,11 +116,11 @@ export function machineDialog({ presets, isChosen, listed }) {
   function showList() {
     const options = (wanted) => items.flatMap((one, i) => {
       if (Boolean(one.builtin) !== wanted) return [];
-      const text = one.broken ? `${one.file} (cannot be read)` : one.machine.name;
+      const text = one.broken ? `${one.file} (cannot be read)` : listedName(one.machine.name);
       return el("option", { value: i, title: text }, text);
     });
     const own = options(false);
-    if (item && !item.builtin && !item.file) own.push(el("option", { value: -1 }, `${draft.name} (not saved)`));
+    if (item && !item.builtin && !item.file) own.push(el("option", { value: -1 }, `${listedName(draft.name)} (not saved)`));
     list.replaceChildren(el("optgroup", { label: "Your profiles" }, ...own),
       el("optgroup", { label: "Built in" }, ...options(true)));
     list.value = items.indexOf(item);
