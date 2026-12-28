@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::block::DropTurns;
+use super::turns::{TurnsCommand, TurnsCommands};
 use crate::geom::{Error, Result};
 
 /// Where a controller's gcode differs from the usual.
@@ -26,14 +26,14 @@ impl Dialect {
     }
 
     /// The drop_turns and the return_a line, read.
-    pub(super) fn commands(&self) -> Result<[Option<DropTurns>; 2]> {
+    pub(super) fn commands(&self) -> Result<TurnsCommands> {
         let failed = |name| move |message| Error::new(format!("{name}: {message}"));
-        let drop_turns = self.drop_turns.as_deref().map(DropTurns::read).transpose();
-        let return_a = self.return_a.as_deref().map(DropTurns::read_return).transpose();
-        Ok([
-            drop_turns.map_err(failed("the line that drops turns"))?,
-            return_a.map_err(failed("the line that returns A"))?,
-        ])
+        let drop_turns = self.drop_turns.as_deref().map(TurnsCommand::read).transpose();
+        let return_a = self.return_a.as_deref().map(TurnsCommand::read_return).transpose();
+        Ok(TurnsCommands {
+            drop_turns: drop_turns.map_err(failed("the line that drops turns"))?,
+            return_a: return_a.map_err(failed("the line that returns A"))?,
+        })
     }
 }
 

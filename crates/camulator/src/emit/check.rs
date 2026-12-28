@@ -1,8 +1,7 @@
 //! Whether an edit plan can be applied to its program at all.
 
-use crate::gcode::{Motion, Move, Program};
+use crate::gcode::{Feed, Motion, Move, Program};
 use crate::geom::{Error, LineId, Result};
-use crate::gcode::Feed;
 use crate::machine::Machine;
 use crate::optimize::{check_mm, rapid_keeps_to_path, Cursor, Plan, Replacement};
 

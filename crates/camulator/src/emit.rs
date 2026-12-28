@@ -7,11 +7,10 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::gcode::{
-    a_line, after_drop_turns, after_return_a, plane_axes, ControllerState, Line, LineContent, Modes, Motion, Move,
-    Plane, Program, AXIS_LETTERS,
+    a_line, after_drop_turns, after_return_a, plane_axes, ControllerState, Feed, Line, LineContent,
+    Modes, Motion, Move, OnA, Plane, Program, AXIS_LETTERS,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
-use crate::gcode::Feed;
 use crate::machine::Machine;
 use crate::optimize::{relink_path, Cursor, Edit, Plan, Replacement};
 
@@ -199,9 +198,9 @@ impl<'a> Writer<'a> {
             // The line relies on a G2 or G3 that was not restored. The return_a
             // line is a move that relies on no motion code.
             let relies = !m.states_motion && self.modes.motion != mode;
-            if let Some(code) =
-                mode.filter(|_| relies && !a_line(&text, &self.machine.dialect).returns)
-            {
+            let is_return =
+                || matches!(a_line(&text, &self.machine.dialect).on_a, OnA::Returns);
+            if let Some(code) = mode.filter(|_| relies && !is_return()) {
                 let Some(restored) = with_code(&text, code, self.machine) else {
                     return self.too_long(line.id);
                 };
@@ -219,22 +218,28 @@ impl<'a> Writer<'a> {
     fn turned<'l>(&mut self, line: &'l Line) -> Result<Cow<'l, str>> {
         let text = line.text.as_str();
         let a = a_line(text, &self.machine.dialect);
-        self.ended = a.ends;
-        if a.returns {
-            self.return_a(line)?;
-        } else if a.drops_turns {
-            self.drop_turns(line.id);
-        } else if a.renames {
-            self.turns.program = 0;
-        } else if a.homes {
-            // Input and output are now at the same place on the machine.
-            self.turns.program -= self.turns.machine;
-            self.turns.machine = 0;
+        self.ended = a.ends_program;
+        match a.on_a {
+            OnA::Returns => self.return_a(line)?,
+            OnA::DropsTurns => self.drop_turns(line.id),
+            OnA::Renames => self.turns.program = 0,
+            OnA::Homes => {
+                // Input and output are now at the same place on the machine.
+                self.turns.program -= self.turns.machine;
+                self.turns.machine = 0;
+            }
+            // Only an A in G90 is a place, which is turns off.
+            OnA::MovesTo(number) if line.state_after.absolute && self.turns.program != 0 => {
+                return self.with_a_turned(line, number);
+            }
+            OnA::MovesTo(_) | OnA::Untouched => {}
         }
-        let target = a.target.filter(|_| line.state_after.absolute && self.turns.program != 0);
-        let Some(span) = target else {
-            return Ok(Cow::Borrowed(text));
-        };
+        Ok(Cow::Borrowed(text))
+    }
+
+    /// The line with the number at `span`, its A word's, less the skipped turns.
+    fn with_a_turned<'l>(&self, line: &'l Line, span: Range<usize>) -> Result<Cow<'l, str>> {
+        let text = line.text.as_str();
         let turned = with_turns(text, span, self.turns.program);
         let length = |written: &str| written.trim_end_matches(['\r', '\n']).len();
         let limit = self.machine.dialect.max_line_length.unwrap_or(usize::MAX);
@@ -673,7 +678,8 @@ impl<'a> Writer<'a> {
         let mut words = Vec::new();
         self.set_feed_mode(target.inverse_time)?;
         // Known wherever a new G0 has set it.
-        if let Some(speed) = target.rapid_feed.filter(|&f| self.modes.rapid_feed != Some(f)) {
+        let rapid_feed = target.rapid_feed.map(|f| f.mm);
+        if let Some(speed) = rapid_feed.filter(|&f| self.modes.rapid_feed != Some(f)) {
             let text = number(speed, 6);
             self.modes.rapid_feed = text.parse().ok();
             self.push_words(&["G0".to_string(), format!("F{text}")])?;
@@ -682,6 +688,7 @@ impl<'a> Writer<'a> {
         // The kept lines get the very feed they had.
         let mut feed = target
             .feed
+            .map(|f| f.mm)
             .filter(|&feed| self.modes.feed != Some(feed))
             .map(|feed| number(feed, 6));
         if let Some(wanted) = &mut feed {

@@ -1,8 +1,7 @@
 //! The text of lines: numbers, motion words, line length and line endings.
 
-use crate::gcode::{plane_axes, Motion, Plane, AXIS_LETTERS, OFFSET_LETTERS};
+use crate::gcode::{plane_axes, Feed, Motion, Plane, AXIS_LETTERS, OFFSET_LETTERS};
 use crate::geom::Axes;
-use crate::gcode::Feed;
 use crate::machine::Machine;
 
 /// Decimals of new coordinates, unless the line gets too long. Enough to write

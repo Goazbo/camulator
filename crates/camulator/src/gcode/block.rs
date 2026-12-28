@@ -9,12 +9,15 @@ pub(super) type LineResult<T> = std::result::Result<T, String>;
 
 // ---------------------------------------------------------------- tokens
 
+/// Reads the words of a line one after another, past spaces and comments.
 struct Scanner<'a> {
     text: &'a str,
+    /// The byte of `text` that is read next.
     at: usize,
+    /// A '(' without its ')' has been passed.
     unclosed_comment: bool,
-    /// Where the last number read begins.
-    number_from: usize,
+    /// The byte where the last number read begins.
+    number_start: usize,
 }
 
 impl<'a> Scanner<'a> {
@@ -23,7 +26,7 @@ impl<'a> Scanner<'a> {
             text,
             at: 0,
             unclosed_comment: false,
-            number_from: 0,
+            number_start: 0,
         }
     }
 
@@ -78,8 +81,8 @@ impl<'a> Scanner<'a> {
 
     fn number(&mut self, letter: u8) -> LineResult<f64> {
         self.skip_while(|b| b == b' ' || b == b'\t');
-        let from = self.at;
-        self.number_from = from;
+        let start = self.at;
+        self.number_start = start;
         if matches!(self.peek(), Some(b'+' | b'-')) {
             self.at += 1;
         }
@@ -88,60 +91,76 @@ impl<'a> Scanner<'a> {
             self.at += 1;
             self.skip_while(|b| b.is_ascii_digit());
         }
-        match self.text[from..self.at].parse::<f64>() {
+        match self.text[start..self.at].parse::<f64>() {
             Ok(value) if value.is_finite() => Ok(value),
             _ => Err(format!("{} needs a number", char::from(letter))),
         }
     }
 }
 
-/// Where the number of the line's A word is.
+/// The bytes of the line that are the number of its A word.
 pub(super) fn a_number(text: &str) -> Option<Range<usize>> {
     let mut scanner = Scanner::new(text);
     while let Ok(Some((letter, _))) = scanner.next_word() {
         if letter == b'A' {
-            return Some(scanner.number_from..scanner.at);
+            return Some(scanner.number_start..scanner.at);
         }
     }
     None
 }
 
-/// Smoothieware cuts a line up into commands at its G, M and T words. A word
+/// Refuses a line that a Smoothieware machine would run differently from how
+/// it reads, so that the simulation shows what the machine does.
+///
+/// Its firmware cuts a line up into commands at the G, M and T words. A word
 /// that its command has no use for is dropped in silence, as are lower case
-/// words and what follows a comment. It runs them in the order written, while
-/// here the move is the last thing that a line does. Fails if either matters on
-/// this line.
+/// words and what follows a comment. It runs the commands in the order written,
+/// while here the move is the last thing that a line does.
 pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
+    let words = words_read_by_smoothieware(text)?;
+    if words.len() > 1 && words[0].0 == b'N' {
+        return Err("this machine ignores lines with a line number: remove the numbers".into());
+    }
+    check_word_order(&words)
+}
+
+/// The words of the line. Fails if the machine would not see one of them.
+fn words_read_by_smoothieware(text: &str) -> LineResult<Vec<(u8, f64)>> {
     let mut words = Vec::new();
     let mut scanner = Scanner::new(text);
     while let Some((letter, value)) = scanner.next_word()? {
-        // Where the letter is, before spaces and the number.
-        let at = text[..scanner.number_from].trim_end().len();
-        let written = text[..at].chars().next_back();
         if letter == b'%' {
             continue;
         }
+        // Back from the number over the spaces, to just after the letter.
+        let letter_end = text[..scanner.number_start].trim_end().len();
+        let written = text[..letter_end].chars().next_back();
         if written.is_some_and(|c| c.is_ascii_lowercase()) {
             return Err("this machine ignores lower case letters".into());
         }
-        if text[..at].contains('(') {
+        if text[..letter_end].contains('(') {
             return Err("this machine ignores what follows a comment on the same line".into());
         }
         words.push((letter, value));
     }
-    if words.len() > 1 && words[0].0 == b'N' {
-        return Err("this machine ignores lines with a line number: remove the numbers".into());
-    }
+    Ok(words)
+}
+
+/// Fails if a word would be dropped, or a command run after what it should come
+/// before.
+fn check_word_order(words: &[(u8, f64)]) -> LineResult<()> {
     let has_m = words.iter().any(|w| w.0 == b'M');
-    // The word that the next ones belong to. None is the motion in effect.
+    // The G, M, T or S that the next words belong to. None is the motion in
+    // effect.
     let mut command = None;
-    // Whether a command with axes or F came before.
-    let mut done = false;
+    // Whether axes or F came before.
+    let mut used_axes_or_f = false;
     for (i, &(letter, value)) in words.iter().enumerate() {
         match letter {
-            // Taken to the front of the line, wherever it is.
+            // G90 and G91 are taken to the front of the line, wherever they are.
             b'G' if i > 0 && (value == 90.0 || value == 91.0) => {}
-            b'G' | b'M' if done && (letter == b'G' || value == 6.0) => {
+            // Another G, or a tool change, would come after the move.
+            b'G' | b'M' if used_axes_or_f && (letter == b'G' || value == 6.0) => {
                 return Err(format!(
                     "this machine does {}{value} after what is before it on the line: \
                     write it on a line of its own",
@@ -149,26 +168,29 @@ pub(super) fn check_smoothieware(text: &str) -> LineResult<()> {
                 ));
             }
             b'G' | b'M' | b'T' => command = Some((letter, value)),
+            // S is a word of an M, but on its own at the start.
             b'S' if i == 0 || has_m => command = Some((letter, value)),
             b'X' | b'Y' | b'Z' | b'A' | b'F' | b'I' | b'J' | b'K' | b'R' => {
-                let used = match command {
+                let of_an_arc = matches!(letter, b'I' | b'J' | b'K' | b'R');
+                let understood = match command {
+                    // Motion, homing, G53 and the G92 family.
                     Some((b'G', code)) => {
-                        (0.0..=3.0).contains(&code) || [28.0, 30.0, 53.0].contains(&code) || code.floor() == 92.0
+                        (0.0..=3.0).contains(&code)
+                            || [28.0, 30.0, 53.0].contains(&code)
+                            || code.floor() == 92.0
                     }
                     Some(_) => false,
-                    // A line that begins with F is a G1.
-                    None if i == 0 => {
-                        !matches!(letter, b'I' | b'J' | b'K' | b'R') && (letter != b'F' || words.len() == 1)
-                    }
+                    // A line that begins with F is a G1, and only F is taken.
+                    None if i == 0 => !of_an_arc && (letter != b'F' || words.len() == 1),
                     None => true,
                 };
-                if !used {
+                if !understood {
                     return Err(format!(
                         "this machine ignores or misreads {} here: write it after a G0, G1, G2 or G3",
                         char::from(letter)
                     ));
                 }
-                done = true;
+                used_axes_or_f = true;
             }
             _ => {}
         }
@@ -200,40 +222,9 @@ impl Words {
     pub(super) fn has(&self, letter: u8) -> bool {
         self.0.iter().any(|word| word.0 == letter)
     }
-}
 
-/// The machine's command for dropping whole turns, the drop_turns or the
-/// return_a one.
-pub(super) struct DropTurns {
-    words: Words,
-}
-
-impl DropTurns {
-    pub(super) fn read(setting: &str) -> LineResult<DropTurns> {
-        let (words, _) = Words::read(setting)?;
-        let drop_turns = DropTurns { words };
-        if !drop_turns.words.has(b'A') {
-            return Err(format!("{setting:?} does not name the A axis"));
-        }
-        Ok(drop_turns)
-    }
-
-    /// The setting of a command that also returns A to zero.
-    pub(super) fn read_return(setting: &str) -> LineResult<DropTurns> {
-        let command = DropTurns::read(setting)?;
-        if !command.words.0.contains(&(b'A', 0.0)) {
-            return Err(format!("{setting:?} does not turn A to 0"));
-        }
-        Ok(command)
-    }
-
-    /// Whether the line is this command, and then whether it has an unclosed
-    /// comment.
-    pub(super) fn matches(&self, line: &str) -> Option<bool> {
-        match Words::read(line) {
-            Ok((words, unclosed)) if words == self.words => Some(unclosed),
-            _ => None,
-        }
+    pub(super) fn has_word(&self, letter: u8, value: f64) -> bool {
+        self.0.contains(&(letter, value))
     }
 }
 
@@ -245,7 +236,7 @@ pub(super) enum G92 {
     Clear,
 }
 
-/// The words of one line, sorted by what they do.
+/// What one line says: its words, sorted by what they do.
 #[derive(Default)]
 pub(super) struct Block {
     pub(super) motion: Option<u8>,

@@ -3,7 +3,7 @@
 //! lines do that: the controller forgets the turns, also when it homes later.
 //! They stay on the table, so only where A is endless.
 
-use crate::gcode::{a_line, after_drop_turns, after_return_a, Program};
+use crate::gcode::{a_line, after_drop_turns, after_return_a, OnA, Program};
 use crate::machine::Machine;
 
 /// The next line that matters for turns that are skipped.
@@ -32,12 +32,13 @@ impl Turns {
         let mut following = None;
         for (i, line) in program.lines.iter().enumerate().rev() {
             let a = a_line(&line.text, &machine.dialect);
-            let kind = if a.returns {
-                Some(Next::Return)
-            } else if a.drops_turns {
-                Some(Next::Drop)
-            } else {
-                (a.loses || a.homes || a.renames || a.ends).then_some(Next::Stays)
+            let kind = match a.on_a {
+                OnA::Returns => Some(Next::Return),
+                OnA::DropsTurns => Some(Next::Drop),
+                OnA::Homes | OnA::Renames => Some(Next::Stays),
+                OnA::MovesTo(_) | OnA::Untouched => {
+                    (a.may_move_a || a.ends_program).then_some(Next::Stays)
+                }
             };
             following = kind.map(|found| (i, found)).or(following);
             next[i] = following;

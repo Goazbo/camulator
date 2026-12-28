@@ -1,30 +1,60 @@
 //! Runs the lines of a file in order, as the controller would, and records them.
+//!
+//! ControllerState.position is where the controller takes the machine to be.
+//! Three lists with one entry per axis (X Y Z A) say how far to trust that:
+//!
+//! - mentioned: some line of the program moves the axis. Set before the first
+//!   line runs. G28, G30 and G53 only make such an axis unknown; one that the
+//!   program never moves stays where the user said it starts.
+//! - certain: the program has stated the axis in G90 and nothing has moved it
+//!   since, so the machine is surely there. The optimizer edits only moves that
+//!   start so.
+//! - lost: a tool change, a tool length (Z only) or an unknown M code may have
+//!   moved the axis, and the program has not stated it in G90 since. G92 on such
+//!   an axis is refused.
+//!
+//! certain and lost start all false: the start position is the user's word,
+//! which is enough to simulate. An example:
+//!
+//! ```text
+//! G90 G0 X0 Y0 Z5    certain X Y Z   lost none
+//! T2 M6              certain none    lost X Y Z A
+//! G91 G0 X5          certain none    lost X Y Z A   (from where is not known)
+//! G90 G0 X10         certain X       lost Y Z A
+//! G28                certain none    lost Y Z A
+//! ```
 
 use super::arc;
-use super::block::{check_smoothieware, without_bom, Block, DropTurns, LineResult, G92};
+use super::block::{check_smoothieware, without_bom, Block, LineResult, G92};
+use super::turns::TurnsCommands;
 use super::{
-    after_drop_turns, after_return_a, ControllerState, Line, LineContent, Modes, Motion, Move, Plane, Program,
-    Warning, AXIS_LETTERS, SAME, Feed, Firmware,
+    after_drop_turns, after_return_a, ControllerState, FWord, Feed, Firmware, Line, LineContent,
+    Modes, Motion, Move, Plane, Program, Warning, AXIS_LETTERS, SAME,
 };
 use crate::geom::{Axes, Error, LineId, MoveId, Result};
 
 /// The most lines of one program. Each takes a few hundred bytes.
 const MAX_LINES: usize = 5_000_000;
 
+/// The machine's lines for whole turns, which are not read as gcode.
+enum TurnsLine {
+    Drop,
+    Return,
+}
+
 /// Interprets the whole text, from the machine at `start`.
 pub(super) fn run(
     text: &str,
     start: Axes,
-    drop_turns: Option<DropTurns>,
-    return_a: Option<DropTurns>,
+    commands: TurnsCommands,
     firmware: Firmware,
 ) -> Result<Program> {
     // Counted first: each line takes memory.
     if text.split_inclusive('\n').nth(MAX_LINES).is_some() {
         return Err(Error::new(format!("the program has more than {MAX_LINES} lines")));
     }
-    let mentioned = mentioned_axes(text, drop_turns.as_ref(), return_a.as_ref());
-    let mut interpreter = Interpreter::new(start, mentioned, drop_turns, return_a, firmware);
+    let mentioned = mentioned_axes(text, &commands);
+    let mut interpreter = Interpreter::new(start, mentioned, commands, firmware);
     for (index, line) in text.split_inclusive('\n').enumerate() {
         // Some controllers end a line there, others read on.
         if line.trim_end_matches(['\r', '\n']).contains('\r') {
@@ -34,23 +64,23 @@ pub(super) fn run(
     }
     let mut program = interpreter.program;
     let speeds = program.lines.iter().filter_map(|line| line.state_after.rapid_feed);
-    program.fastest_rapid = speeds.reduce(f64::max);
+    program.fastest_rapid = speeds.map(|f| f.mm).reduce(f64::max);
     Ok(program)
 }
 
 struct Interpreter {
     state: ControllerState,
+    /// These three: see the top of the file.
     mentioned: [bool; 4],
-    /// Axes stated in G90 since the machine last may have moved by itself.
     certain: [bool; 4],
-    /// Axes that the machine may have moved by itself, or renamed, since.
     lost: [bool; 4],
-    drop_turns: Option<DropTurns>,
-    return_a: Option<DropTurns>,
+    commands: TurnsCommands,
     firmware: Firmware,
+    /// M2 or M30 has run: the lines after it are only kept.
     ended: bool,
     /// A G92 has named A.
     renamed_a: bool,
+    /// What has been read so far.
     program: Program,
 }
 
@@ -58,8 +88,7 @@ impl Interpreter {
     fn new(
         start: Axes,
         mentioned: [bool; 4],
-        drop_turns: Option<DropTurns>,
-        return_a: Option<DropTurns>,
+        commands: TurnsCommands,
         firmware: Firmware,
     ) -> Self {
         Interpreter {
@@ -70,9 +99,7 @@ impl Interpreter {
                 inches: false,
                 inverse_time: false,
                 feed: None,
-                written_feed: None,
                 rapid_feed: None,
-                written_rapid_feed: None,
                 selected_tool: 0,
                 loaded_tool: 0,
                 position: start.map(Some),
@@ -81,8 +108,7 @@ impl Interpreter {
             mentioned,
             certain: [false; 4],
             lost: [false; 4],
-            drop_turns,
-            return_a,
+            commands,
             firmware,
             ended: false,
             renamed_a: false,
@@ -113,40 +139,25 @@ impl Interpreter {
         Ok(())
     }
 
+    /// What one line before the program's end does. Says what kind of line it
+    /// is.
     fn interpret(&mut self, id: LineId, code: &str) -> LineResult<LineContent> {
-        let dropped = self.drop_turns.as_ref().and_then(|d| d.matches(code));
-        if let Some(unclosed_comment) = dropped {
+        if let Some((command, unclosed_comment)) = self.turns_line(code) {
             if unclosed_comment {
                 self.warn(id, "unclosed comment".into());
             }
-            self.drop_whole_turns();
-            return Ok(LineContent::Barrier);
+            return match command {
+                TurnsLine::Drop => {
+                    self.drop_whole_turns();
+                    Ok(LineContent::Barrier)
+                }
+                TurnsLine::Return => self.return_a_to_zero(id),
+            };
         }
-        let returned = self.return_a.as_ref().and_then(|c| c.matches(code));
-        if let Some(unclosed_comment) = returned {
-            if unclosed_comment {
-                self.warn(id, "unclosed comment".into());
-            }
-            return self.return_a_to_zero(id);
-        }
-        let block = Block::read(code)?;
-        if self.firmware.own_rapid_feed() {
-            check_smoothieware(code)?;
-            if block.inverse_time == Some(true) && self.firmware.ignores_g93() {
-                return Err("G93 is not supported on this machine: its firmware ignores it \
-                    and would take F as mm/min"
-                    .into());
-            }
-        }
-        if self.firmware.halts_at_g20_and_f0() {
-            check_community(&block)?;
-        }
-        if let Some(number) = block.unknown_m {
-            self.warn(id, format!("unknown code M{number} is kept as it is"));
-        }
-        if block.unclosed_comment {
-            self.warn(id, "unclosed comment".into());
-        }
+        let block = self.read_block(id, code)?;
+
+        // What takes effect before the motion: modes, then what may move or
+        // rename axes.
         self.apply_modes(&block);
         self.ended = block.ends_program;
         self.check_machine_move(&block)?;
@@ -159,6 +170,7 @@ impl Interpreter {
         }
 
         let arc_mode = matches!(self.state.motion, Some(2 | 3));
+        // An arc may state only its center: a full circle.
         let moves = block.axes_are_targets()
             && (block.has_axes() || (arc_mode && block.has_center()));
         if block.home {
@@ -173,10 +185,10 @@ impl Interpreter {
             None
         };
 
+        // Only now: the move itself starts from what was certain before it.
         if moves && self.state.absolute {
             for axis in (0..4).filter(|&axis| block.axes[axis].is_some()) {
-                self.certain[axis] = true;
-                self.lost[axis] = false;
+                self.trust(axis);
             }
         }
 
@@ -196,6 +208,45 @@ impl Interpreter {
             None if block.sets_mode() => LineContent::ModeOnly,
             None => LineContent::Passive,
         })
+    }
+
+    /// Whether the line is one of the machine's for whole turns, and then
+    /// whether it has an unclosed comment.
+    fn turns_line(&self, code: &str) -> Option<(TurnsLine, bool)> {
+        let drop_turns = self.commands.drop_turns.as_ref().and_then(|c| c.matches(code));
+        let return_a = self.commands.return_a.as_ref().and_then(|c| c.matches(code));
+        drop_turns
+            .map(|unclosed_comment| (TurnsLine::Drop, unclosed_comment))
+            .or(return_a.map(|unclosed_comment| (TurnsLine::Return, unclosed_comment)))
+    }
+
+    /// The words of the line, refused or warned about as this machine needs.
+    fn read_block(&mut self, id: LineId, code: &str) -> LineResult<Block> {
+        let block = Block::read(code)?;
+        if self.firmware.own_rapid_feed() {
+            check_smoothieware(code)?;
+            if block.inverse_time == Some(true) && self.firmware.ignores_g93() {
+                return Err("G93 is not supported on this machine: its firmware ignores it \
+                    and would take F as mm/min"
+                    .into());
+            }
+        }
+        if self.firmware.halts_at_g20_and_f0() {
+            check_community(&block)?;
+        }
+        if let Some(number) = block.unknown_m {
+            self.warn(id, format!("unknown code M{number} is kept as it is"));
+        }
+        if block.unclosed_comment {
+            self.warn(id, "unclosed comment".into());
+        }
+        Ok(block)
+    }
+
+    /// The program has stated this axis in G90.
+    fn trust(&mut self, axis: usize) {
+        self.certain[axis] = true;
+        self.lost[axis] = false;
     }
 
     fn warn(&mut self, line: LineId, message: String) {
@@ -224,23 +275,17 @@ impl Interpreter {
         if state.inverse_time != modes.inverse_time {
             state.inverse_time = modes.inverse_time;
             state.feed = None;
-            state.written_feed = None;
         }
         state.motion = modes.motion;
         state.plane = modes.plane;
         state.absolute = modes.absolute;
         state.inches = block.inches.unwrap_or(state.inches);
-        // Each F is kept as written, which is degrees/min where only A moves,
-        // and in mm/min for all other moves.
-        if let Some(feed) = modes.feed {
-            state.written_feed = Some(feed);
-            state.feed = Some(state.mm(feed));
-        }
+        let both = |written| FWord { mm: state.mm(written), written };
+        let feed = modes.feed.map(both);
         // The F of G0 is not kept where it counts for its line only.
-        if let Some(feed) = modes.rapid_feed.filter(|_| !self.firmware.rapid_f_per_line()) {
-            state.written_rapid_feed = Some(feed);
-            state.rapid_feed = Some(state.mm(feed));
-        }
+        let rapid_feed = modes.rapid_feed.filter(|_| !self.firmware.rapid_f_per_line()).map(both);
+        state.feed = feed.or(state.feed);
+        state.rapid_feed = rapid_feed.or(state.rapid_feed);
         state.selected_tool = block.tool.unwrap_or(state.selected_tool);
         if block.change_tool {
             state.loaded_tool = state.selected_tool;
@@ -335,27 +380,44 @@ impl Interpreter {
         target[3] = Some(self.state.shift[3]);
         let ends = (known(self.state.position), known(target));
         self.state.position = target;
-        let certain = self.certain;
-        self.certain[3] = true;
-        self.lost[3] = false;
-        let (Some(start), Some(end)) = ends else {
-            return Ok(LineContent::Barrier);
+        let content = match ends {
+            (Some(start), Some(end)) => {
+                let feed = self.rapid_speed(&start, &end)?;
+                let stated = [false, false, false, true];
+                let id = self.push_move(line, Motion::Rapid, (start, end), feed, stated, false);
+                LineContent::Move { id, has_other_commands: true }
+            }
+            _ => LineContent::Barrier,
         };
-        let feed = self.rapid_speed(&start, &end)?;
+        // After the move, which starts from what was certain before it.
+        self.trust(3);
+        Ok(content)
+    }
+
+    /// Records a move, with the tool in the spindle and what is certain now.
+    fn push_move(
+        &mut self,
+        line: LineId,
+        motion: Motion,
+        (start, end): (Axes, Axes),
+        feed: Option<Feed>,
+        stated: [bool; 4],
+        states_motion: bool,
+    ) -> MoveId {
         let id = self.program.moves.len() as MoveId;
         self.program.moves.push(Move {
             id,
             line,
-            motion: Motion::Rapid,
+            motion,
             start,
             end,
             feed,
             tool: self.state.loaded_tool,
-            stated: [false, false, false, true],
-            certain,
-            states_motion: false,
+            stated,
+            certain: self.certain,
+            states_motion,
         });
-        Ok(LineContent::Move { id, has_other_commands: true })
+        id
     }
 
     /// A written axis word in mm or degrees. Rotary words are degrees in
@@ -393,11 +455,7 @@ impl Interpreter {
             if mode != 0 {
                 return Err("cutting move from an unknown position".into());
             }
-            self.state.position = target;
-            if let Some(z) = target[2].filter(|_| self.state.absolute && block.axes[2].is_some()) {
-                let highest = self.program.unmoved_z.map_or(z, |other| other.max(z));
-                self.program.unmoved_z = Some(highest);
-            }
+            self.go_from_unknown(block, target);
             return Ok(None);
         };
         // Smoothieware reads the center from I, J and K alone.
@@ -409,27 +467,37 @@ impl Interpreter {
             1 => Motion::Linear,
             _ => arc::motion(block, &self.state, mode == 3, &start, &end)?,
         };
-        let feed = match motion {
-            Motion::Rapid if self.firmware.rapid_f_per_line() => block.feed.map(Feed::Rapid),
-            Motion::Rapid => self.rapid_speed(&start, &end)?,
-            _ if self.state.inverse_time => Some(inverse_time(block)?),
-            _ => Some(Feed::Speed(self.speed(motion, &start, &end)?)),
-        };
-        let id = self.program.moves.len() as MoveId;
-        self.program.moves.push(Move {
-            id,
-            line,
-            motion,
-            start,
-            end,
-            feed,
-            tool: self.state.loaded_tool,
-            stated: block.axes.map(|word| self.state.absolute && word.is_some()),
-            certain: self.certain,
-            states_motion: block.motion.is_some(),
-        });
+        let feed = self.move_feed(block, motion, &start, &end)?;
+        let stated = block.axes.map(|word| self.state.absolute && word.is_some());
+        let states_motion = block.motion.is_some();
+        let id = self.push_move(line, motion, (start, end), feed, stated, states_motion);
         self.state.position = target;
         Ok(Some(id))
+    }
+
+    /// A G0 from an unknown position is no move that could be simulated. A Z that
+    /// it states still says how high the program goes.
+    fn go_from_unknown(&mut self, block: &Block, target: [Option<f64>; 4]) {
+        self.state.position = target;
+        if let Some(z) = target[2].filter(|_| self.state.absolute && block.axes[2].is_some()) {
+            let highest = self.program.unmoved_z.map_or(z, |other| other.max(z));
+            self.program.unmoved_z = Some(highest);
+        }
+    }
+
+    fn move_feed(
+        &self,
+        block: &Block,
+        motion: Motion,
+        start: &Axes,
+        end: &Axes,
+    ) -> LineResult<Option<Feed>> {
+        Ok(match motion {
+            Motion::Rapid if self.firmware.rapid_f_per_line() => block.feed.map(Feed::Rapid),
+            Motion::Rapid => self.rapid_speed(start, end)?,
+            _ if self.state.inverse_time => Some(inverse_time(block)?),
+            _ => Some(Feed::Speed(self.speed(motion, start, end)?)),
+        })
     }
 
     /// The feed of a G0, None while the program has not given it a speed.
@@ -445,12 +513,12 @@ impl Interpreter {
         let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
         let straight = matches!(motion, Motion::Rapid | Motion::Linear);
         let only_rotary = straight && !(0..3).any(goes) && goes(3);
-        let state = &self.state;
-        let (feed, written) = match motion {
-            Motion::Rapid => (state.rapid_feed, state.written_rapid_feed),
-            _ => (state.feed, state.written_feed),
+        let f_word = match motion {
+            Motion::Rapid => self.state.rapid_feed,
+            _ => self.state.feed,
         };
-        match if only_rotary { written } else { feed } {
+        // A turn without travel takes the number as degrees/min.
+        match f_word.map(|f| if only_rotary { f.written } else { f.mm }) {
             Some(used) if used > 0.0 => Ok(used),
             _ if motion == Motion::Rapid => Err("G0 at F0".into()),
             _ => Err("feed move without a feed rate".into()),
@@ -481,20 +549,16 @@ fn inverse_time(block: &Block) -> LineResult<Feed> {
     Ok(Feed::Minutes(minutes))
 }
 
-/// The axes that some G0-G3 line names. Only these can become unknown.
-fn mentioned_axes(
-    text: &str,
-    drop_turns: Option<&DropTurns>,
-    return_a: Option<&DropTurns>,
-) -> [bool; 4] {
+/// The axes that some line moves, before the program ends.
+fn mentioned_axes(text: &str, commands: &TurnsCommands) -> [bool; 4] {
     let mut mentioned = [false; 4];
     for raw in text.split_inclusive('\n') {
         // A line that cannot be read is reported by the main pass.
         let line = without_bom(raw);
-        if drop_turns.is_some_and(|d| d.matches(line).is_some()) {
+        if commands.drop_turns.as_ref().is_some_and(|c| c.matches(line).is_some()) {
             continue;
         }
-        if return_a.is_some_and(|c| c.matches(line).is_some()) {
+        if commands.return_a.as_ref().is_some_and(|c| c.matches(line).is_some()) {
             mentioned[3] = true;
             continue;
         }

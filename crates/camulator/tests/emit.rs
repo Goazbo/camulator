@@ -162,7 +162,7 @@ fn wanted(program: &Program, edits: &[Edit], machine: &Machine) -> Vec<Want> {
     let mut want = Vec::new();
     // Where G0 has its own speed, new ones get the fastest that the program
     // gives it, once it has given one.
-    let speeds = program.lines.iter().filter_map(|line| line.state_after.rapid_feed);
+    let speeds = program.lines.iter().filter_map(|line| line.state_after.rapid_feed.map(|f| f.mm));
     let fastest = speeds.reduce(f64::max);
     let new_rapid = |m: &Move| {
         let known = program.lines[m.line as usize].state_after.rapid_feed;
@@ -344,8 +344,8 @@ fn state_difference(want: &ControllerState, got: &ControllerState) -> Option<Str
         && want.absolute == got.absolute
         && want.inches == got.inches
         && want.inverse_time == got.inverse_time
-        && near_feed(want.feed, got.feed)
-        && near_feed(want.written_feed, got.written_feed)
+        && near_feed(want.feed.map(|f| f.mm), got.feed.map(|f| f.mm))
+        && near_feed(want.feed.map(|f| f.written), got.feed.map(|f| f.written))
         && want.loaded_tool == got.loaded_tool
         && want.selected_tool == got.selected_tool
         && near_axes(&want.shift, &got.shift)

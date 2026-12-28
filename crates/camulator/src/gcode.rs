@@ -1,7 +1,9 @@
-//! Text -> Program: every original line plus the decoded moves.
+//! Reads gcode. `parse` turns the text into a `Program`: every line as it was,
+//! the moves decoded from them, and what the controller remembers after each
+//! line. Also for emit, which writes lines back: the modes that lines rely on
+//! and what a line does to the whole turns of A.
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 
 use crate::geom::{Axes, Error, Interval, LineId, MoveId, Result, Vec3};
 
@@ -9,26 +11,55 @@ mod arc;
 mod block;
 mod dialect;
 mod interpreter;
+mod modes;
+mod turns;
 
-use block::{a_number, without_bom, Block, DropTurns, G92};
 pub use dialect::{Dialect, Feed, Firmware};
+pub(crate) use modes::Modes;
+pub(crate) use turns::{a_line, after_drop_turns, after_return_a, OnA};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Plane {
-    XY,
-    ZX,
-    YZ,
+/// A whole file as the controller would run it. Joining the text of all lines
+/// gives back the input exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    pub lines: Vec<Line>,
+    /// In the order run. A move's id is its index here.
+    pub moves: Vec<Move>,
+    pub warnings: Vec<Warning>,
+    /// The optimizer may not skip turns of A in this program, see
+    /// clarified_architecture.txt section 6.2.1.
+    pub keeps_turns: bool,
+    /// The highest Z stated in G90 by a line that is no move, as the machine
+    /// came from an unknown place.
+    pub unmoved_z: Option<f64>,
+    /// The highest speed that the program gives G0.
+    pub(crate) fastest_rapid: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub id: LineId,
+    /// Exact text including its line ending.
+    pub text: String,
+    pub content: LineContent,
+    /// What the controller remembers once this line has run.
+    pub state_after: ControllerState,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Motion {
-    Rapid,
-    Linear,
-    /// Center is absolute. `sweep` is signed degrees, positive is
-    /// counterclockwise. A helix moves the third axis linearly.
-    Arc { plane: Plane, center: Vec3, sweep: f64 },
+pub enum LineContent {
+    /// With `has_other_commands`, as in "G1 X10 M5", the line is never edited
+    /// and air is never joined across it.
+    Move { id: MoveId, has_other_commands: bool },
+    /// Comment or blank.
+    Passive,
+    /// Only sets modes or F.
+    ModeOnly,
+    /// Anything else. Air is never joined across it.
+    Barrier,
 }
 
+/// One motion of the machine, from one line.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Move {
     pub id: MoveId,
@@ -48,6 +79,26 @@ pub struct Move {
     pub states_motion: bool,
 }
 
+/// How the tool gets from the start of a move to its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Motion {
+    /// G0: as fast as the machine can.
+    Rapid,
+    /// G1: straight, at the feed.
+    Linear,
+    /// G2 or G3. Center is absolute. `sweep` is signed degrees, positive is
+    /// counterclockwise. A helix moves the third axis linearly.
+    Arc { plane: Plane, center: Vec3, sweep: f64 },
+}
+
+/// The plane that an arc turns in: G17, G18 or G19.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Plane {
+    XY,
+    ZX,
+    YZ,
+}
+
 /// What the controller remembers at a point in the program. The emitter
 /// compares two of these to know what it must restore after an edit.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,15 +111,11 @@ pub struct ControllerState {
     pub inches: bool,
     /// G93: F is 1/minutes and holds for its own line only.
     pub inverse_time: bool,
-    /// Always mm/min, also when the file is in inches. None in G93.
-    pub feed: Option<f64>,
-    /// The F number as written, for moves where it means degrees/min. It was
-    /// written in inches when it differs from `feed`.
-    pub written_feed: Option<f64>,
-    /// The speed of G0, where it has one of its own: mm/min, and as written.
-    /// None before the program sets it, see Firmware::own_rapid_feed.
-    pub rapid_feed: Option<f64>,
-    pub written_rapid_feed: Option<f64>,
+    /// The F of G1, G2 and G3. None before the first, and in G93.
+    pub feed: Option<FWord>,
+    /// The F of G0, where it has one of its own. None before the program sets
+    /// it, see Firmware::own_rapid_feed.
+    pub rapid_feed: Option<FWord>,
     /// Set by T. Not in the spindle until M6.
     pub selected_tool: u32,
     /// Set by M6.
@@ -80,6 +127,30 @@ pub struct ControllerState {
     pub shift: Axes,
 }
 
+/// An F word that holds for the lines after it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FWord {
+    /// As a speed along XYZ: mm/min, also when the file is in inches.
+    pub mm: f64,
+    /// The number as written, which is degrees/min for a move of A alone. It
+    /// differs from `mm` when written in inches.
+    pub written: f64,
+}
+
+/// Something odd in a line that does not stop the program from being read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warning {
+    pub line: Option<LineId>,
+    pub message: String,
+}
+
+/// Reads a whole program. `start` is where the machine is before the first
+/// line, `dialect` how its controller reads gcode. Fails at the first line
+/// whose effect is not surely understood.
+pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
+    interpreter::run(text, start, dialect.commands()?, dialect.firmware)
+}
+
 impl ControllerState {
     /// A length as written, in mm.
     fn mm(&self, written: f64) -> f64 {
@@ -89,19 +160,6 @@ impl ControllerState {
             written
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LineContent {
-    /// With `has_other_commands`, as in "G1 X10 M5", the line is never edited
-    /// and air is never joined across it.
-    Move { id: MoveId, has_other_commands: bool },
-    /// Comment or blank.
-    Passive,
-    /// Only sets modes or F.
-    ModeOnly,
-    /// Anything else. Air is never joined across it.
-    Barrier,
 }
 
 impl LineContent {
@@ -118,47 +176,10 @@ impl LineContent {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Line {
-    pub id: LineId,
-    /// Exact text including its line ending.
-    pub text: String,
-    pub content: LineContent,
-    /// What the controller remembers once this line has run.
-    pub state_after: ControllerState,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Warning {
-    pub line: Option<LineId>,
-    pub message: String,
-}
-
 impl std::fmt::Display for Warning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         Error { message: self.message.clone(), line: self.line }.fmt(f)
     }
-}
-
-/// Joining the text of all lines gives back the input exactly.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Program {
-    pub lines: Vec<Line>,
-    pub moves: Vec<Move>,
-    pub warnings: Vec<Warning>,
-    /// The optimizer may not skip turns of A in this program, see
-    /// clarified_architecture.txt section 6.2.1.
-    pub keeps_turns: bool,
-    /// The highest Z stated in G90 by a line that is no move, as the machine
-    /// came from an unknown place.
-    pub unmoved_z: Option<f64>,
-    /// The highest speed that the program gives G0.
-    pub(crate) fastest_rapid: Option<f64>,
-}
-
-pub fn parse(text: &str, start: Axes, dialect: &Dialect) -> Result<Program> {
-    let [drop_turns, return_a] = dialect.commands()?;
-    interpreter::run(text, start, drop_turns, return_a, dialect.firmware)
 }
 
 impl Move {
@@ -248,75 +269,6 @@ impl Program {
     }
 }
 
-/// What a line means for the whole turns that emit takes off A words.
-#[derive(Default)]
-pub(crate) struct ALine {
-    /// It is the machine's drop_turns line.
-    pub(crate) drops_turns: bool,
-    /// It is the machine's return_a line.
-    pub(crate) returns: bool,
-    /// G92 with A.
-    pub(crate) renames: bool,
-    /// G28, G30 or G53 that moves A.
-    pub(crate) homes: bool,
-    /// Where the number of an A word that says where to move is.
-    pub(crate) target: Option<Range<usize>>,
-    /// M2 or M30.
-    pub(crate) ends: bool,
-    /// M6 or an unknown M code, which may move A.
-    pub(crate) loses: bool,
-}
-
-/// Reads a line that the parser has accepted. `dialect` is the one it parsed
-/// with.
-pub(crate) fn a_line(text: &str, dialect: &Dialect) -> ALine {
-    let code = without_bom(text);
-    let is = |setting: &Option<String>| {
-        let command = setting.as_deref().and_then(|s| DropTurns::read(s).ok());
-        command.is_some_and(|c| c.matches(code).is_some())
-    };
-    let (drops_turns, returns) = (is(&dialect.drop_turns), is(&dialect.return_a));
-    if drops_turns || returns {
-        return ALine { drops_turns, returns, ..ALine::default() };
-    }
-    // Only after the program's end can there be a line that it cannot read.
-    let Ok(block) = Block::read(code) else {
-        return ALine::default();
-    };
-    let a = block.axes[3].is_some();
-    let bom = text.len() - code.len();
-    ALine {
-        drops_turns: false,
-        returns: false,
-        renames: a && matches!(block.g92, Some(G92::Set)),
-        // G53 without axis words moves nothing, G28 and G30 then move all.
-        homes: block.home && (a || (!block.machine_coords && !block.has_axes())),
-        target: a_number(code)
-            .filter(|_| block.axes_are_targets())
-            .map(|span| span.start + bom..span.end + bom),
-        ends: block.ends_program,
-        loses: block.change_tool || block.unknown_m.is_some(),
-    }
-}
-
-/// What the drop_turns line leaves of an A that the program sees as `seen`.
-pub(crate) fn after_drop_turns(seen: f64) -> f64 {
-    // Sums and shifts leave a value a hair off, which at a whole turn would
-    // change what is left.
-    let rounded = (seen * 1e6).round() / 1e6;
-    if rounded.abs() > 360.0 {
-        rounded % 360.0
-    } else {
-        seen
-    }
-}
-
-/// What the return_a line leaves of an A that the program sees as `seen`, and
-/// turns back from to zero.
-pub(crate) fn after_return_a(seen: f64) -> f64 {
-    ((seen * 1e6).round() / 1e6) % 360.0
-}
-
 const MM_PER_INCH: f64 = 25.4;
 /// Positions closer than this differ only by rounding.
 const SAME: f64 = 1e-6;
@@ -334,65 +286,5 @@ pub(crate) fn plane_axes(plane: Plane) -> [usize; 3] {
         Plane::XY => [0, 1, 2],
         Plane::ZX => [2, 0, 1],
         Plane::YZ => [1, 2, 0],
-    }
-}
-
-/// The modes that later lines rely on. The parser and the writer both follow
-/// them, and must agree on what a line does.
-pub(crate) struct Modes {
-    /// None before the first G0-G3 and after G80.
-    pub(crate) motion: Option<u8>,
-    pub(crate) plane: Plane,
-    pub(crate) absolute: bool,
-    pub(crate) inverse_time: bool,
-    /// As written. Stays unset in G93.
-    pub(crate) feed: Option<f64>,
-    /// As written, of G0 where that has its own.
-    pub(crate) rapid_feed: Option<f64>,
-}
-
-impl Modes {
-    /// Updates the modes with what one line says. A mode that the line does not
-    /// mention stays as it was.
-    fn apply(&mut self, block: &Block, own_rapid_feed: bool) {
-        self.plane = block.plane.unwrap_or(self.plane);
-        self.absolute = block.absolute.unwrap_or(self.absolute);
-
-        // F means 1/minutes in G93 and a speed in G94, so an F from before the
-        // change says nothing any more.
-        if block.inverse_time.is_some_and(|inverse| inverse != self.inverse_time) {
-            self.inverse_time = !self.inverse_time;
-            self.feed = None;
-        }
-
-        // G80 ends the motion mode. A G0-G3 sets it, also on the same line.
-        if block.cancel_motion {
-            self.motion = None;
-        }
-        self.motion = block.motion.or(self.motion);
-
-        // Smoothieware and the community firmware read a line that has an F,
-        // but no G0-G3 and no axis, as G1.
-        let only_sets_feed = block.motion.is_none() && !block.has_axes();
-        if own_rapid_feed && block.feed.is_some() && only_sets_feed {
-            self.motion = Some(1);
-        }
-
-        // Where G0 has a feed of its own, F on a G0 sets that one. Everywhere
-        // else F is the feed of G1-G3. In G93 it counts for its own line only,
-        // so it is not remembered.
-        if own_rapid_feed && self.motion == Some(0) {
-            self.rapid_feed = block.feed.or(self.rapid_feed);
-        } else if !self.inverse_time {
-            self.feed = block.feed.or(self.feed);
-        }
-    }
-
-    /// Takes in a line that the parser has accepted. Only after the program's
-    /// end can there be one that it cannot read, and nothing depends on those.
-    pub(crate) fn read(&mut self, text: &str, own_rapid_feed: bool) {
-        if let Ok(block) = Block::read(without_bom(text)) {
-            self.apply(&block, own_rapid_feed);
-        }
     }
 }

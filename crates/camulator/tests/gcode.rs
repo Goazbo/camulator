@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 use std::path::Path;
 
 use camulator::gcode::{
-    parse, ControllerState, LineContent, Motion, Move, Plane, Program, Warning,
+    parse, ControllerState, FWord, LineContent, Motion, Move, Plane, Program, Warning,
 };
 use camulator::geom::Axes;
 use camulator::gcode::{Dialect, Feed, Firmware};
@@ -277,7 +277,7 @@ fn inches_convert_lengths_and_feed_but_not_rotary_words() {
     assert_close(&m.end, &[25.4, -50.8, 12.7, 90.0]);
     assert_close(&[speed(m)], &[254.0]);
     assert!(state(&p).inches);
-    assert_close(&[state(&p).feed.unwrap()], &[254.0]);
+    assert_close(&[state(&p).feed.unwrap().mm], &[254.0]);
 }
 
 #[test]
@@ -821,9 +821,7 @@ fn state_before_any_command_is_the_default() {
         inches: false,
         inverse_time: false,
         feed: None,
-        written_feed: None,
         rapid_feed: None,
-        written_rapid_feed: None,
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
@@ -841,10 +839,8 @@ fn state_after_each_line_records_every_field() {
         absolute: false,
         inches: false,
         inverse_time: false,
-        feed: Some(200.0),
-        written_feed: Some(200.0),
+        feed: Some(FWord { mm: 200.0, written: 200.0 }),
         rapid_feed: None,
-        written_rapid_feed: None,
         selected_tool: 0,
         loaded_tool: 0,
         position: START.map(Some),
@@ -1379,7 +1375,7 @@ fn a_rotary_only_feed_in_inches_is_degrees_per_minute() {
     assert_close(&[speed(&p.moves[0])], &[360.0]);
     // 360 in/min = 9144 mm/min
     assert_close(&[speed(&p.moves[1])], &[9144.0]);
-    assert_close(&[p.lines[1].state_after.feed.unwrap()], &[9144.0]);
+    assert_close(&[p.lines[1].state_after.feed.unwrap().mm], &[9144.0]);
 }
 
 // ---------------------------------------------------------------- what a move line says itself
@@ -1427,7 +1423,8 @@ fn states_motion_tells_a_line_with_its_own_g_code_from_a_bare_one() {
 /// (feed, written_feed) after the last line.
 fn feeds(text: &str) -> (Option<f64>, Option<f64>) {
     let p = run(text);
-    (state(&p).feed, state(&p).written_feed)
+    let feed = state(&p).feed;
+    (feed.map(|f| f.mm), feed.map(|f| f.written))
 }
 
 #[test]
@@ -1805,9 +1802,8 @@ fn a_change_of_the_feed_mode_forgets_f() {
     assert_eq!(p.moves[1].feed, Some(Feed::Speed(300.0)));
     assert!(state(&run("F100\nG93\n")).inverse_time);
     assert_eq!(state(&run("F100\nG93\nG94\n")).feed, None);
-    assert_eq!(state(&run("F100\nG93\nG94\n")).written_feed, None);
     // The mode it is in already is no change.
-    assert_eq!(state(&run("F100\nG94\n")).feed, Some(100.0));
+    assert_eq!(state(&run("F100\nG94\n")).feed.map(|f| f.mm), Some(100.0));
     assert_eq!(state(&run("G93\nG93\n")).inverse_time, true);
 }
 
