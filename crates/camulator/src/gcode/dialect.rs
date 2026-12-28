@@ -30,10 +30,16 @@ impl Dialect {
         let failed = |name| move |message| Error::new(format!("{name}: {message}"));
         let drop_turns = self.drop_turns.as_deref().map(TurnsCommand::read).transpose();
         let return_a = self.return_a.as_deref().map(TurnsCommand::read_return).transpose();
-        Ok(TurnsCommands {
+        let commands = TurnsCommands {
             drop_turns: drop_turns.map_err(failed("the line that drops turns"))?,
             return_a: return_a.map_err(failed("the line that returns A"))?,
-        })
+        };
+        if commands.drop_turns.is_some() && commands.drop_turns == commands.return_a {
+            return Err(Error::new(
+                "the line that drops turns and the one that returns A must differ",
+            ));
+        }
+        Ok(commands)
     }
 }
 

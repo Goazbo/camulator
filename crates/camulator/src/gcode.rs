@@ -67,7 +67,8 @@ pub struct Move {
     pub motion: Motion,
     pub start: Axes,
     pub end: Axes,
-    /// Of a G0 the speed it was given, see Firmware::own_rapid_feed. None for a G0 at the machine's own.
+    /// None for a G0 that goes as fast as the machine can. Some firmwares let
+    /// the program give G0 a speed, see Firmware::own_rapid_feed.
     pub feed: Option<Feed>,
     /// T number in the spindle.
     pub tool: u32,
@@ -194,6 +195,8 @@ impl Move {
             sweep,
         } = self.motion
         {
+            // The arc turns in the plane of the axes u and v, say X and Y. From the
+            // center, the start is du along u and dv along v.
             let [u, v, _] = plane_axes(plane);
             let (du, dv) = (self.start[u] - center[u], self.start[v] - center[v]);
             let angle = dv.atan2(du) + sweep.to_radians() * t;
@@ -230,7 +233,8 @@ impl Move {
         extent
     }
 
-    /// XYZ path length in mm.
+    /// How far X, Y and Z travel, in mm, along the line or arc. Turning A does not
+    /// count.
     pub fn path_mm(&self) -> f64 {
         let delta: Axes = std::array::from_fn(|i| self.end[i] - self.start[i]);
         match self.motion {

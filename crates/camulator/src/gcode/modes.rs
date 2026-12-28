@@ -1,4 +1,4 @@
-//! The modes that later lines rely on.
+//! What a line does to the controller's modes, for the parser and for emit.
 
 use super::block::{without_bom, Block};
 use super::Plane;

@@ -10,6 +10,7 @@ use super::Dialect;
 
 /// The machine's drop_turns or return_a line. A line of the program is that
 /// command when it has the same words, in any order.
+#[derive(PartialEq)]
 pub(super) struct TurnsCommand {
     words: Words,
 }

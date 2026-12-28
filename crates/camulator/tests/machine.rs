@@ -370,6 +370,16 @@ fn a_command_line_that_is_none_is_not_saved() {
     }
 }
 
+/// A program's line would be both.
+#[test]
+fn the_two_lines_for_turns_must_differ() {
+    let mut m = machine(table());
+    m.dialect.drop_turns = Some("G92.4 A0 R0".to_string());
+    m.dialect.return_a = Some("n5 g92.4 r0 a0 (home)".to_string());
+    let error = m.validate().unwrap_err().message;
+    assert!(error.contains("must differ"), "{error}");
+}
+
 // Feed rule: P = 2 pi r + 30, r from the end point's Y and Z
 
 const TURN_LENGTH: FeedRule =

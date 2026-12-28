@@ -433,6 +433,8 @@ impl Interpreter {
         }
     }
 
+    /// Where the axes are after a move of this line. None for an axis that is not
+    /// known.
     fn target(&self, block: &Block) -> [Option<f64>; 4] {
         std::array::from_fn(|axis| {
             let now = self.state.position[axis];
@@ -448,7 +450,8 @@ impl Interpreter {
         })
     }
 
-    /// Returns None for a G0 that starts from an unknown position.
+    /// Runs the line's G0-G3 and records the move. None for a G0 that starts from
+    /// an unknown position, which cannot be simulated.
     fn run_motion(&mut self, line: LineId, block: &Block) -> LineResult<Option<MoveId>> {
         let Some(mode) = self.state.motion else {
             return Err("axis words without G0, G1, G2 or G3".into());
@@ -488,6 +491,7 @@ impl Interpreter {
         }
     }
 
+    /// The F that holds for a move, in the way that the firmware reads it.
     fn move_feed(
         &self,
         block: &Block,
@@ -511,6 +515,7 @@ impl Interpreter {
         Ok(Some(Feed::Speed(self.speed(Motion::Rapid, start, end)?)))
     }
 
+    /// The F in effect for this move: mm/min, or degrees/min when only A moves.
     fn speed(&self, motion: Motion, start: &Axes, end: &Axes) -> LineResult<f64> {
         // Unit conversions leave a restated position a hair off.
         let goes = |axis: usize| (end[axis] - start[axis]).abs() > SAME;
@@ -580,6 +585,7 @@ fn mentioned_axes(text: &str, commands: &TurnsCommands) -> [bool; 4] {
     mentioned
 }
 
+/// The position, if every axis of it is known.
 fn known(position: [Option<f64>; 4]) -> Option<Axes> {
     let mut axes = [0.0; 4];
     for (axis, value) in axes.iter_mut().zip(position) {

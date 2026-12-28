@@ -122,8 +122,9 @@ impl Machine {
         Pose { tip, axis: [0.0, -sin, cos] }
     }
 
-    /// How long a move takes, in minutes. `feed` None means G0. `path_mm` is the XYZ path length, which
-    /// for an arc is longer than the distance between its ends.
+    /// How long a move takes, in minutes. `feed` None means G0. `path_mm` is the
+    /// XYZ path length, which for an arc is longer than the distance between its
+    /// ends.
     pub fn duration(&self, from: &Axes, to: &Axes, path_mm: f64, feed: Option<Feed>) -> f64 {
         let fastest = self.limit_minutes(from, to);
         match feed.or(self.dialect.firmware.seek_rate().map(Feed::Rapid)) {
