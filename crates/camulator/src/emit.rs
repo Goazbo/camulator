@@ -191,9 +191,9 @@ impl<'a> Writer<'a> {
 
     /// New lines end like the input line they follow or replace.
     fn follow_ending(&mut self, line: &Line) {
-        let ending = ending(&line.text);
-        if !ending.is_empty() {
-            self.newline = ending;
+        let line_end = ending(&line.text);
+        if !line_end.is_empty() {
+            self.newline = line_end;
         }
     }
 

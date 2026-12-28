@@ -244,13 +244,13 @@ fn line_numbers(lines: &[LineId]) -> String {
 /// What analyze prints.
 fn report_analysis(simulation: &Simulation, with_histogram: bool, out: &mut dyn Write) -> Outcome {
     let Simulation { segments, analysis, .. } = simulation;
-    let totals = totals(analysis, segments);
-    writeln!(out, "total {:.2} min", totals.minutes())?;
-    writeln!(out, "cutting {:.2} min", totals.cutting_minutes)?;
-    writeln!(out, "contact {:.2} min", totals.contact_minutes)?;
-    writeln!(out, "air {:.2} min", totals.air_minutes)?;
-    writeln!(out, "G0 {:.2} min", totals.rapid_minutes)?;
-    writeln!(out, "removed {:.1} mm3", totals.volume)?;
+    let sums = totals(analysis, segments);
+    writeln!(out, "total {:.2} min", sums.minutes())?;
+    writeln!(out, "cutting {:.2} min", sums.cutting_minutes)?;
+    writeln!(out, "contact {:.2} min", sums.contact_minutes)?;
+    writeln!(out, "air {:.2} min", sums.air_minutes)?;
+    writeln!(out, "G0 {:.2} min", sums.rapid_minutes)?;
+    writeln!(out, "removed {:.1} mm3", sums.volume)?;
     let lines = rapid_cut_lines(analysis, segments);
     if !lines.is_empty() {
         writeln!(out, "G0 cuts material in lines {}", line_numbers(&lines))?;
@@ -277,11 +277,11 @@ fn finish(
 ) -> Outcome {
     let report = &optimized.report;
     if !report.passed {
-        let failure = failure(report);
+        let complaint = failure(report);
         if !override_check {
-            return Err(failure.into());
+            return Err(complaint.into());
         }
-        let _ = writeln!(err, "warning: {failure}");
+        let _ = writeln!(err, "warning: {complaint}");
     }
     save_gcode(optimized, path, override_check)?;
 

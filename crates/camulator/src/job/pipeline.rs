@@ -34,15 +34,15 @@ impl Default for Limits {
 /// is unusable.
 pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
     let limits = Limits::default();
-    let (Ok(dims), Ok(slabs)) = (dims(stock, voxel), slabs(stock, voxel, limits.slab_bytes)) else {
+    let (Ok(grid_dims), Ok(cut_into)) = (dims(stock, voxel), slabs(stock, voxel, limits.slab_bytes)) else {
         return u64::MAX;
     };
-    let [nx, ny, nz] = dims;
+    let [nx, ny, nz] = grid_dims;
     // The thickest slab, with what it shares with its neighbors to compare.
-    let thickness = nx.min(slabs[0].len() + 2 * HALO);
+    let thickness = nx.min(cut_into[0].len() + 2 * HALO);
     let slab = thickness as u64 * ny as u64 * nz as u64;
-    let step = view_step(dims, limits.view_voxels);
-    let view = dims.map(|n| n.div_ceil(step) as u64).iter().product::<u64>();
+    let step = view_step(grid_dims, limits.view_voxels);
+    let view = grid_dims.map(|n| n.div_ceil(step) as u64).iter().product::<u64>();
     2 * (slab + view) * BYTES_PER_VOXEL
 }
 
@@ -62,15 +62,14 @@ impl Job {
         let cancelled = || progress.cancelled();
         let (machine, stock) = (&self.machine, &self.stock);
         let segments = split(&program, machine, stock, self.granularity, &cancelled)?;
-        let slabs = slabs(&self.stock, self.voxel, limits.slab_bytes)?;
+        let stock_slabs = slabs(&self.stock, self.voxel, limits.slab_bytes)?;
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };
-
 
         // Each slab is simulated and analyzed, the original beside it too: the
         // progress counts these stages.
         let settings = self.used_analysis();
-        let stages = slabs.len() * if original.is_some() { 3 } else { 2 };
+        let stages = stock_slabs.len() * if original.is_some() { 3 } else { 2 };
         let mut started = 0;
         let mut stage = || {
             started += 1;
@@ -86,7 +85,7 @@ impl Job {
         let mut tally = Tally::new(segments.len());
         let mut comparison = Comparison::default();
         let mut viewed = None;
-        for slab in slabs {
+        for slab in stock_slabs {
             // With the layers on each side that the comparison looks into;
             // only those of the slab itself are counted.
             let loaded = slab.start.saturating_sub(halo)..layers.min(slab.end + halo);

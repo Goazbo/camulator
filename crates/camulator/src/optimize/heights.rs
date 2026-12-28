@@ -39,10 +39,10 @@ pub(crate) fn check_retract(
 ) -> Result<()> {
     // Returning early, the estimate need not go through the moves.
     let Some(z) = retract_z else { return Ok(()) };
-    let heights = heights(program, machine, stock);
-    if z < heights.lowest - super::SAME {
+    let allowed = heights(program, machine, stock);
+    if z < allowed.lowest - super::SAME {
         // Rounded up, so that the named height works.
-        let lowest = (heights.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
+        let lowest = (allowed.lowest * 1000.0 - 1e-6).ceil() / 1000.0;
         return Err(Error::new(format!(
             "a retract height of Z{z} is too low: G0 would come too close to the \
              stock; the lowest that works is Z{lowest}"

@@ -84,16 +84,16 @@ impl MotionLine {
         } = self.motion
         {
             let [u, v, _] = plane_axes(plane);
-            let plane = [u, v];
+            let in_plane = [u, v];
             // In the order I, J, K.
-            let mut by_letter = plane;
+            let mut by_letter = in_plane;
             by_letter.sort_unstable();
             for k in by_letter {
                 let text = number(center[k] - self.from[k], decimals);
                 offsets.push(format!("{}{text}", char::from(OFFSET_LETTERS[k])));
             }
             // Ends closer than the controller resolves would read as one.
-            let [chord_u, chord_v] = plane.map(|k| self.to[k] - self.from[k]);
+            let [chord_u, chord_v] = in_plane.map(|k| self.to[k] - self.from[k]);
             if chord_u.hypot(chord_v) < 10.0_f64.powi(-i32::from(machine.decimals)) {
                 if sweep.abs() < 180.0 {
                     // It would be read as a full circle.
@@ -101,7 +101,7 @@ impl MotionLine {
                     offsets.clear();
                 } else {
                     // Ends told apart might read as hardly any turn.
-                    axes.retain(|word| !plane.contains(&word.0));
+                    axes.retain(|word| !in_plane.contains(&word.0));
                 }
             }
         }

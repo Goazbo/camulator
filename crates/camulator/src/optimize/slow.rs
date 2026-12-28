@@ -23,10 +23,10 @@ pub(super) fn edits(
     slow_down: &SlowDown,
 ) -> Result<Vec<Edit>> {
     let segments = planner.segments;
-    let steps = steps(planner, analysis, &slow_down.max_load);
-    let covered = covered(segments, air);
+    let step_counts = steps(planner, analysis, &slow_down.max_load);
+    let in_air_edits = covered(segments, air);
     let slowable = |i: usize| {
-        steps[i] > 0 && !covered[i] && editable(planner.program, segments[i].line)
+        step_counts[i] > 0 && !in_air_edits[i] && editable(planner.program, segments[i].line)
     };
     let mut edits = Vec::new();
     let mut at = 0;
@@ -36,12 +36,12 @@ pub(super) fn edits(
             // Neighbors of one move with the same speed become one edit.
             while end < segments.len()
                 && segments[end].move_id == segments[at].move_id
-                && steps[end] == steps[at]
+                && step_counts[end] == step_counts[at]
                 && slowable(end)
             {
                 end += 1;
             }
-            edits.extend(edit(planner, &segments[at..end], steps[at], slow_down.min_feed)?);
+            edits.extend(edit(planner, &segments[at..end], step_counts[at], slow_down.min_feed)?);
         }
         at = end;
     }

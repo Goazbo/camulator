@@ -49,7 +49,7 @@ impl SkippedTurns {
                     (a.may_move_a || a.ends_program).then_some(Next::Stays)
                 }
             };
-            following = kind.map(|kind| Event { line: i, kind }).or(following);
+            following = kind.map(|found| Event { line: i, kind: found }).or(following);
             next[i] = following;
         }
         let endless = machine.rotary.endless;
@@ -85,11 +85,11 @@ impl SkippedTurns {
     }
 
     /// May the output be `behind` turns short of the input from here on?
-    fn gone(&self, program: &Program, event: Option<Event>, behind: i32) -> bool {
+    fn gone(&self, program: &Program, next_event: Option<Event>, behind: i32) -> bool {
         if behind == 0 {
             return true;
         }
-        let Some(event) = event else {
+        let Some(event) = next_event else {
             return false;
         };
         if !self.endless {

@@ -52,7 +52,7 @@ pub(crate) fn histogram(simulation: &Simulation) -> Value {
 /// One array for each property, all as long as there are segments.
 pub(crate) fn segments(simulation: &Simulation) -> Value {
     let results = &simulation.analysis.results;
-    let class = |class| match class {
+    let class = |of| match of {
         Class::Cutting => "Cutting",
         Class::Contact => "Contact",
         Class::Air => "Air",

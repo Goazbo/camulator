@@ -275,7 +275,7 @@ impl Splitter<'_> {
         };
         let even_minutes = move_minutes / n;
         let surface_mm = self.stock_radius * angle.to_radians() / n;
-        let pieces = pieces((angle + swept(mv)) / n);
+        let curve_pieces = pieces((angle + swept(mv)) / n);
         let mut from = self.pose(&mv.start);
         (0..count).map(move |k| {
             // The axes and poses at the 5 places of the curve. The first pose is
@@ -299,10 +299,10 @@ impl Splitter<'_> {
             from = poses[4];
 
             // Where it turns little, the 5 poses measure it well enough.
-            let tip_mm = if pieces == 1 {
+            let tip_mm = if curve_pieces == 1 {
                 curve_length(poses.map(|p| p.tip))
             } else {
-                self.travel(mv, t0, t1, pieces)
+                self.travel(mv, t0, t1, curve_pieces)
             };
 
             let minutes = if arc {

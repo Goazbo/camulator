@@ -58,7 +58,7 @@ impl Writer<'_> {
         };
 
         // In G93 the time of so short a way is all but nothing.
-        let feed = last.feed.map(|feed| match feed {
+        let feed = last.feed.map(|had| match had {
             Feed::Minutes(_) => Feed::Minutes(CORRECTION_MINUTES),
             other => other,
         });
@@ -101,11 +101,11 @@ impl Writer<'_> {
         own_f: Option<String>,
         code: u8,
     ) -> Result<Option<String>> {
-        let Some(feed) = feed else {
+        let Some(wanted) = feed else {
             return Ok(None);
         };
-        self.set_feed_mode(matches!(feed, Feed::Minutes(_)))?;
-        let Feed::Speed(speed) = feed else {
+        self.set_feed_mode(matches!(wanted, Feed::Minutes(_)))?;
+        let Feed::Speed(speed) = wanted else {
             return Ok(own_f);
         };
         let text = self.number(speed);
@@ -138,8 +138,8 @@ impl Writer<'_> {
         mut words: Vec<String>,
         feed: Option<String>,
     ) -> Result<()> {
-        if let Some(feed) = feed {
-            words.push(feed);
+        if let Some(f_word) = feed {
+            words.push(f_word);
             // An F that counts for its line only must stay on it.
             if !self.output.modes.inverse_time && fitted(&words, self.machine).is_none() {
                 let mut alone = words.split_off(words.len() - 1);
