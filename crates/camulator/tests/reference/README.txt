@@ -88,7 +88,7 @@ start_tool becomes tool 0. Voxel 0.25 mm (--voxel), air margin one voxel.
 A seek rate (the community Makera firmware) is like it, but the F of a G0
 line counts for that line only, and the others run at the seek rate.
 
-A speed of G0. Where the machine has rapid_has_own_feed, F on a G0 line sets
+A speed of G0. Where the firmware gives G0 its own, F on a G0 line sets
 the speed of G0, which rs274 does not know: e2e.py takes it out of the text
 before rs274 reads it, leaves a comment that says it, and times G0 with it.
 fuzz.py also checks that a G0 line that is kept runs at the speed it had.

@@ -5,8 +5,7 @@
 use std::f64::consts::PI;
 use std::path::Path;
 
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::files::{file_error, read_json, write_json};
 use crate::gcode::{Dialect, Feed, Motion, Move};
@@ -27,7 +26,6 @@ pub struct Machine {
     /// Where the numbers come from. Shown to the user.
     pub notes: String,
     /// The A axis.
-    #[serde(deserialize_with = "rotary_axis")]
     pub rotary: RotaryAxis,
     /// mm/min or degrees/min.
     pub max_rate: Axes,
@@ -48,7 +46,6 @@ pub struct RotaryAxis {
     pub feed_rule: FeedRule,
     /// A may turn without limit. Else the output keeps A within the range
     /// that the original has.
-    #[serde(default)]
     pub endless: bool,
 }
 
@@ -202,13 +199,6 @@ impl Machine {
         let [y, z] = self.rotary.center;
         z + stock.max_radius() + y.hypot(z) + clearance - stock.program_zero()[2]
     }
-}
-
-/// Reads the A axis of a machine. null for it gets a sentence that says why it
-/// is refused.
-fn rotary_axis<'de, D: Deserializer<'de>>(from: D) -> std::result::Result<RotaryAxis, D::Error> {
-    let stated = Option::<RotaryAxis>::deserialize(from)?;
-    stated.ok_or_else(|| D::Error::custom("camulator needs a machine with an A axis"))
 }
 
 /// What F divides under FeedRule::SurfaceSpeed.

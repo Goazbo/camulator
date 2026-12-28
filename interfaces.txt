@@ -44,9 +44,9 @@ errors, to catch typing mistakes.
     out, is the recommended height: the higher of the lowest that may be used,
     0.5 mm above the stock (above all that a turning table sweeps), and the
     highest Z that the original states in G90 or reaches from a place that was
-    stated (not by G28, G30, G53). A height below the lowest is refused. A
-    "clearance" of an old job is read and dropped. plunge_gap: how far above the
-    end of the way down G0 ends and plunge_feed begins. lead_in: how far before
+    stated (not by G28, G30, G53). A height below the lowest is refused.
+    plunge_gap: how far above the end of the way down G0 ends and plunge_feed
+    begins. lead_in: how far before
     material a G0 along the path ends. Both are at least 0.5 mm. slow_down
     lowers the F of feed moves with a load above the max_load of their tool, but
     not below min_feed (mm/min, or degrees/min when only A moves). A tool
@@ -77,10 +77,9 @@ errors, to catch typing mistakes.
                         plus this, mm
         min_radius      mm
         rotary_only_max mm
-      endless           A may turn without limit. May be left out: false. If
-                        false, turns of A are left out only so far that the
-                        output stays within the lowest and highest A of the
-                        original
+      endless           A may turn without limit. If false, turns of A are left
+                        out only so far that the output stays within the lowest
+                        and highest A of the original
     max_rate            [X, Y, Z, A], mm/min and degrees/min
     rapid_is_straight   whether G0 goes in a straight line
     decimals            what the controller resolves. F is written with these,
@@ -93,7 +92,7 @@ errors, to catch typing mistakes.
                         "G92.4 A0 R0". May be left out: null
       max_line_length   null, or the longest line the controller reads, without
                         the line ending
-      firmware          how the controller reads F. May be left out:
+      firmware          how the controller reads F:
                         "Standard", as LinuxCNC, GRBL and Mach3.
                         "Smoothieware", also Makera's own: F on a G0 line sets
                         the speed of G0 only, and a line with only an F means
@@ -105,9 +104,6 @@ errors, to catch typing mistakes.
                         degrees/min when only A moves; more than 0), an F on a
                         G0 counts for its line only, G93 is accepted, and G20
                         and F0 are refused.
-    Files from before firmware still load: "rapid_has_own_feed": true is
-    Smoothieware, with "seek_rate" MakeraCommunity, else Standard. A seek_rate
-    without rapid_has_own_feed is refused.
 
 
 --- web API ---

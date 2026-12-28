@@ -334,16 +334,6 @@ fn a_high_load_is_slowed_down_to_the_limit_and_the_part_is_the_same() {
     assert!(now <= 1.05 * limit, "{now} over {limit}, from {highest}");
 }
 
-#[test]
-fn a_job_saved_without_slow_down_loads_with_none() {
-    let dir = TempDir::new();
-    let path = dir.file("old.job");
-    let mut old = saved_json(&path);
-    old["optimize"].as_object_mut().unwrap().remove("slow_down").unwrap();
-    std::fs::write(&path, old.to_string()).unwrap();
-    assert_eq!(Job::load(&path).unwrap().optimize.slow_down, None);
-}
-
 /// A saved job as JSON, for a test to damage.
 fn saved_json(path: &Path) -> serde_json::Value {
     unusual_job().save(path).unwrap();
@@ -1126,42 +1116,41 @@ const ON_A_G0: &str = r#"{"gcode": "F70\nT2M6\nG0 X0 Y4.74\nz16.221\nA231\nG1 X8
 "diameter": 9.480521812103689}}, "z_zero": "Centerline", "xy_zero": [0.0, 0.0]},
 "machine": {"name": "fuzz", "notes": "", "rotary": {"center": [-1.1753537580370903,
 -0.5302916653454304], "reversed": true, "feed_rule": {"extra": 29.125175960361958,
-"min_radius": 1.9121055682189763, "rotary_only_max": 287.2840028628707}},
+"min_radius": 1.9121055682189763, "rotary_only_max": 287.2840028628707}, "endless": false},
 "max_rate": [938.3112373761833, 3468.415468931198, 1701.0845808312297, 10629.541325196624],
 "rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null,
-"max_line_length": null, "rapid_has_own_feed": false}}, "tools": {"2": {"id": "t2",
+"max_line_length": null, "firmware": "Standard"}}, "tools": {"2": {"id": "t2",
 "name": "", "shape": {"Ball": {"diameter": 1.950029124505818}}}}, "start": [5.0, -4.0,
 20.0, 0.0], "voxel": 0.40253774100084544, "granularity": 0.7423142506740987,
 "analysis": {"air_margin": 0.0, "workers": 1},
 "optimize": {"min_air_run": 5.066044978797436, "lead_in": 1.9606685070320964,
-"clearance": 2.065303837880492, "plunge_gap": 0.7910215388983488, "plunge_feed": 451.0,
+"plunge_gap": 0.7910215388983488, "plunge_feed": 451.0,
 "slow_down": null}}"#;
 
 const FIFTH_DECIMAL: &str = r#"{"gcode": "G21 G90\nT1 M6\nG0 X1.08749 Y-19.672\nG0 Z-0.6\nG1 Y4.0004 F450\n", "stock":
 {"shape": {"Box": {"x": 8.4357, "y": 8.8208, "z": 4.9028}}, "z_zero": "Surface", "xy_zero":
 [0.0, 4.409999999999999]}, "machine": {"name": "Makera Z1 Pro", "notes": "", "rotary":
 {"center": [4.409999999999999, 2.4514], "reversed": false, "feed_rule": {"extra": 0.0,
-"min_radius": 0.5, "rotary_only_max": 3600.0}}, "max_rate": [800.0, 5000.0, 600.0, 1800.0],
+"min_radius": 0.5, "rotary_only_max": 3600.0}, "endless": false}, "max_rate": [800.0, 5000.0, 600.0, 1800.0],
 "rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null, "max_line_length":
-48, "rapid_has_own_feed": true}}, "tools": {"1": {"id": "1", "name": "T1", "shape": {"Ball":
+48, "firmware": "Smoothieware"}}, "tools": {"1": {"id": "1", "name": "T1", "shape": {"Ball":
 {"diameter": 0.8}}}}, "start": [0.0, 0.0, 30.0, 0.0], "voxel": 0.025, "granularity": 0.1,
 "analysis": {"air_margin": 0.025, "workers": 2}, "optimize": {"min_air_run": 1.0, "lead_in":
-0.5, "clearance": 5.0, "plunge_gap": 0.7, "plunge_feed": 50.0, "slow_down": null}}"#;
+0.5, "plunge_gap": 0.7, "plunge_feed": 50.0, "slow_down": null}}"#;
 
 const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nF712\nZ22.75832\nG92Z-2.1178\nX-1.20577 Y-6.13889 Z-31.79556 A-324\nX-17.15736 Y-8.39729 A712\nX-5.70415 Y6.88312 A-478\n",
 "stock": {"shape": {"Cylinder": {"length": 23.060428373515606,
 "diameter": 13.838880782946944}}, "z_zero": "Centerline", "xy_zero": [11.530214186757803,
 0.0]}, "machine": {"name": "fuzz", "notes": "", "rotary": {"center": [0.0, 0.0],
 "reversed": false, "feed_rule": {"extra": 18.177096778526902,
-"min_radius": 0.7706463518552482, "rotary_only_max": 298.2766119018197}},
+"min_radius": 0.7706463518552482, "rotary_only_max": 298.2766119018197}, "endless": false},
 "max_rate": [4108.935082796961, 4561.765113379806, 1354.1521335020661, 18199.837265722454],
 "rapid_is_straight": true, "decimals": 3, "dialect": {"drop_turns": null,
-"max_line_length": null, "rapid_has_own_feed": true}}, "tools": {"1": {"id": "t1",
+"max_line_length": null, "firmware": "Smoothieware"}}, "tools": {"1": {"id": "t1",
 "name": "", "shape": {"Ball": {"diameter": 1.9862720035016537}}}}, "start": [3.0, -6.0,
 22.0, 0.0], "voxel": 0.6022642571049144, "granularity": 1.27564398040995,
 "analysis": {"air_margin": 0.6022642571049144, "workers": 1},
-"optimize": {"min_air_run": 0.0, "lead_in": 0.5, "clearance": 2.915748036466539,
-"plunge_gap": 0.9907232206314802, "plunge_feed": 341.0, "slow_down": null}}"#;
+"optimize": {"min_air_run": 0.0, "lead_in": 0.5, "plunge_gap": 0.9907232206314802, "plunge_feed": 341.0, "slow_down": null}}"#;
 
 // ---------------------------------------------------------------- inverse time feed
 
@@ -1667,22 +1656,6 @@ fn a_box_held_at_a0_gets_the_retract_height_of_one_that_turns() {
         job.optimize.retract_z = Some(held.lowest);
         assert_passed(&optimize(&job).1);
     }
-}
-
-#[test]
-fn a_job_with_the_clearance_of_old_loads_without_it() {
-    let dir = TempDir::new();
-    let path = dir.file("job.json");
-    let mut wanted = unusual_job();
-    wanted.optimize.retract_z = None;
-    let mut json = saved_json(&path);
-    json["optimize"]["clearance"] = 5.0.into();
-    json["optimize"].as_object_mut().unwrap().remove("retract_z");
-    std::fs::write(&path, json.to_string()).unwrap();
-    let loaded = Job::load(&path).unwrap();
-    assert_eq!(loaded, wanted);
-    loaded.save(&path).unwrap();
-    assert!(saved_json(&path)["optimize"].get("clearance").is_none());
 }
 
 // the bound check

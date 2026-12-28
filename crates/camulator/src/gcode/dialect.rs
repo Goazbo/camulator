@@ -7,7 +7,7 @@ use crate::geom::{Error, Result};
 
 /// Where a controller's gcode differs from the usual.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "DialectFile")]
+#[serde(deny_unknown_fields)]
 pub struct Dialect {
     /// The line that drops whole turns of A without moving it.
     pub drop_turns: Option<String>,
@@ -90,35 +90,6 @@ impl Firmware {
     /// In G93, an arc shorter than the pieces that the firmware cuts it into.
     pub fn stalls_on_short_arcs(self) -> bool {
         matches!(self, Firmware::MakeraCommunity { .. })
-    }
-}
-
-/// A dialect as a file has it, also one from before `firmware`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DialectFile {
-    drop_turns: Option<String>,
-    return_a: Option<String>,
-    max_line_length: Option<usize>,
-    firmware: Option<Firmware>,
-    rapid_has_own_feed: Option<bool>,
-    seek_rate: Option<f64>,
-}
-
-impl TryFrom<DialectFile> for Dialect {
-    type Error = &'static str;
-
-    fn try_from(file: DialectFile) -> std::result::Result<Dialect, &'static str> {
-        let firmware = match (file.firmware, file.rapid_has_own_feed, file.seek_rate) {
-            (Some(firmware), None, None) => firmware,
-            (Some(_), ..) => return Err("firmware replaces rapid_has_own_feed and seek_rate"),
-            (None, Some(true), Some(seek_rate)) => Firmware::MakeraCommunity { seek_rate },
-            (None, _, Some(_)) => return Err("a seek rate needs rapid_has_own_feed"),
-            (None, Some(true), None) => Firmware::Smoothieware,
-            (None, _, None) => Firmware::Standard,
-        };
-        let DialectFile { drop_turns, return_a, max_line_length, .. } = file;
-        Ok(Dialect { drop_turns, return_a, max_line_length, firmware })
     }
 }
 

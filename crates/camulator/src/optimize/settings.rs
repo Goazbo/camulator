@@ -8,7 +8,7 @@ use crate::geom::{positive, sane, zero_or_more, Error, Result};
 
 /// What the user chooses about optimizing. Lengths mm, feeds mm/min.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "SettingsRead")]
+#[serde(deny_unknown_fields)]
 pub struct OptimizeSettings {
     /// Air shorter than this, in mm of feed travel, is left as it is.
     pub min_air_run: f64,
@@ -21,40 +21,7 @@ pub struct OptimizeSettings {
     pub plunge_gap: f64,
     pub plunge_feed: f64,
     /// None leaves every feed as it is.
-    #[serde(default)]
     pub slow_down: Option<SlowDown>,
-}
-
-/// As in a job file, which may still have the `clearance` of old.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SettingsRead {
-    min_air_run: f64,
-    lead_in: f64,
-    #[serde(default)]
-    retract_z: Option<f64>,
-    /// Above the stock. Not used any more.
-    #[serde(default, rename = "clearance")]
-    _clearance: Option<f64>,
-    plunge_gap: f64,
-    plunge_feed: f64,
-    #[serde(default)]
-    slow_down: Option<SlowDown>,
-}
-
-impl From<SettingsRead> for OptimizeSettings {
-    fn from(read: SettingsRead) -> Self {
-        let SettingsRead { min_air_run, lead_in, retract_z, plunge_gap, .. } = read;
-        let SettingsRead { plunge_feed, slow_down, .. } = read;
-        OptimizeSettings {
-            min_air_run,
-            lead_in,
-            retract_z,
-            plunge_gap,
-            plunge_feed,
-            slow_down,
-        }
-    }
 }
 
 /// Feed moves with a higher load get a lower F.

@@ -249,28 +249,20 @@ fn a_machine_file_survives_a_round_trip() {
 /// The dialect's fields other than the command lines and the line length, and
 /// what they mean: None if the file is refused.
 #[test]
-fn the_firmware_loads_in_every_old_form_and_the_new_one() {
+fn the_firmware_loads_in_every_form_and_no_other() {
     use Firmware::{MakeraCommunity, Smoothieware, Standard};
     let community = Some(MakeraCommunity { seek_rate: 2000.0 });
     let dir = TempDir::new();
     let path = dir.file("m.json");
     let good = serde_json::to_value(machine(table())).unwrap();
     for (fields, expected) in [
-        ("", Some(Standard)),
-        (r#""rapid_has_own_feed": false"#, Some(Standard)),
-        (r#""rapid_has_own_feed": true"#, Some(Smoothieware)),
-        (r#""rapid_has_own_feed": false, "seek_rate": null"#, Some(Standard)),
-        (r#""rapid_has_own_feed": true, "seek_rate": null"#, Some(Smoothieware)),
-        (r#""rapid_has_own_feed": true, "seek_rate": 2000"#, community),
-        (r#""seek_rate": 2000"#, None),
-        (r#""rapid_has_own_feed": false, "seek_rate": 2000"#, None),
+        ("", None),
         (r#""firmware": "Standard""#, Some(Standard)),
         (r#""firmware": "Smoothieware""#, Some(Smoothieware)),
         (r#""firmware": {"MakeraCommunity": {"seek_rate": 2000}}"#, community),
         (r#""firmware": "MakeraCommunity""#, None),
         (r#""firmware": {"MakeraCommunity": {"seek_rate": 2000, "x": 1}}"#, None),
         (r#""firmware": {"MakeraCommunity": {"seek_rate": 0}}"#, None),
-        (r#""firmware": "Standard", "rapid_has_own_feed": false"#, None),
         (r#""firmware": "Smoothieware", "seek_rate": 2000"#, None),
         (r#""firmwar": "Standard""#, None),
     ] {
@@ -281,11 +273,9 @@ fn the_firmware_loads_in_every_old_form_and_the_new_one() {
         std::fs::write(&path, json.to_string()).unwrap();
         let loaded = Machine::load(&path);
         assert_eq!(loaded.as_ref().ok().map(|m| m.dialect.firmware), expected, "{fields}: {loaded:?}");
-        // Written in the new form, and read back as the same.
+        // Written and read back as the same.
         if let Ok(m) = loaded {
             m.save(&path).unwrap();
-            let text = std::fs::read_to_string(&path).unwrap();
-            assert!(text.contains("firmware") && !text.contains("rapid_has_own_feed"), "{text}");
             assert_eq!(Machine::load(&path).unwrap(), m, "{fields}");
         }
     }
@@ -324,28 +314,6 @@ fn validate_rejects_a_bad_feed_rule_or_dialect() {
     let mut m = machine(table());
     m.dialect.max_line_length = Some(0);
     assert_invalid(m);
-}
-
-#[test]
-fn a_machine_without_an_a_axis_is_refused_and_told_why() {
-    let dir = TempDir::new();
-    let path = dir.file("m.json");
-    let mut json = serde_json::to_value(machine(table())).unwrap();
-    for absent in [false, true] {
-        if absent {
-            assert!(json.as_object_mut().unwrap().remove("rotary").is_some());
-        } else {
-            json["rotary"] = serde_json::Value::Null;
-        }
-        std::fs::write(&path, json.to_string()).unwrap();
-        let error = Machine::load(&path).unwrap_err().message;
-        let why = if absent {
-            "missing field `rotary`"
-        } else {
-            "camulator needs a machine with an A axis"
-        };
-        assert!(error.contains(why), "{absent}: {error}");
-    }
 }
 
 /// A line that cannot be read would only fail later, with every program.
