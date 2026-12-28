@@ -141,7 +141,15 @@ Job
                                               "highest": Z | null} | null,
                                   "problems": [{"message",
                                       "line": number | null, "setting",
-                                      "stops": "simulate" | "optimize"}]}
+                                      "stops": "simulate" | "optimize"}],
+                                  "ranges": {"program": [X, Y, Z],
+                                             "stock": [X, Y, Z]} | null}
+                             ranges: of the feed moves at known places, and of
+                             the stock, in program coordinates; each X, Y, Z
+                             is [min, max] | null. null for an axis that no
+                             feed move is known for; when A turns, for Y and Z
+                             of both. ranges is null without any such move, a
+                             program that parses or a valid stock.
                              retract: the retract heights of the job; highest:
                              the original's highest Z. null also if the stock
                              is invalid.

@@ -656,6 +656,7 @@ fn sequence(case: &mut Case, cache: &mut HashMap<String, Arc<Expected>>) -> Chec
                     || estimate["tools_used"] != json!(tools_used)
                     || estimate["retract"] != json!(retract)
                     || estimate["problems"] != json!(problems)
+                    || estimate["ranges"] != json!(checked.program.as_ref().and_then(|p| job.ranges(p)))
                 {
                     return fail("results: estimate is not the library's".to_string());
                 }

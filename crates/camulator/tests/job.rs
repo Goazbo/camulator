@@ -1937,3 +1937,37 @@ fn a_program_whose_feed_moves_all_miss_the_stock_is_not_optimized() {
         assert_eq!(refusal.as_deref(), misses.then_some(wanted), "{gcode:?}");
     }
 }
+
+#[test]
+fn the_ranges_show_where_the_feed_moves_and_the_stock_are() {
+    let some = |low: f64, high: f64| Some([low, high]);
+    for (gcode, wanted) in [
+        ("", None),
+        ("G0 X1 Y2 Z3\n", None),
+        (
+            "T1 M6\nG0 X-3 Y0 Z-1\nG1 X23 F600\nG0 Z5\n",
+            Some([some(-3.0, 23.0), some(0.0, 0.0), some(-1.0, -1.0)]),
+        ),
+        // The whole arc, not only its ends.
+        (
+            "G0 X0 Y0 Z-1\nG2 X10 I5 J0 F600\n",
+            Some([some(0.0, 10.0), some(0.0, 5.0), some(-1.0, -1.0)]),
+        ),
+        // Where X and Y come from is unknown, and no feed move says Y.
+        ("G1 Z-1 F600\nG1 X4\n", Some([some(4.0, 4.0), None, some(-1.0, -1.0)])),
+    ] {
+        let job = job(gcode);
+        let program = job.check().program.expect("a program");
+        let ranges = job.ranges(&program);
+        assert_eq!(ranges.map(|r| r.program), wanted, "{gcode:?}");
+        if let Some(ranges) = ranges {
+            assert_eq!(ranges.stock, [some(0.0, 20.0), some(-5.0, 5.0), some(-5.0, 0.0)]);
+        }
+    }
+    // Turning, Y and Z of the program and the stock are not the same directions.
+    let mut job = job("G0 X0 Y0 Z9 A0\nG1 X5 A90 F600\n");
+    job.machine = rotary_machine();
+    let ranges = job.ranges(&job.check().program.expect("a program")).expect("ranges");
+    assert_eq!(ranges.program, [some(0.0, 5.0), None, None]);
+    assert_eq!(ranges.stock, [some(0.0, 20.0), None, None]);
+}

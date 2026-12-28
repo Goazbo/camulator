@@ -569,7 +569,11 @@ fn the_estimate_gives_bytes_and_tools_or_says_what_is_wrong() {
     // The program states Z5, above the 0.5 mm over the stock.
     let retract = json!({"lowest": 0.5, "recommended": 5.0, "highest": 5.0});
     let wanted = json!({
-        "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": []
+        "bytes": 128000, "tools_used": [1, 3], "retract": retract, "problems": [],
+        // Only X of G1 X2 and G1 X3: after M6 the machine may be anywhere. The
+        // stock of 20 x 10 x 5 has Z0 on top.
+        "ranges": {"program": [[2.0, 3.0], null, null],
+                   "stock": [[0.0, 20.0], [-5.0, 5.0], [-5.0, 0.0]]}
     });
     assert_eq!(server.fetch("/api/job/estimate"), wanted);
     // 2000 x 1000 x 500 voxels: counted, not allocated. Two slabs of 540

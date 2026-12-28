@@ -193,11 +193,13 @@ fn estimate(server: &Server) -> Answer {
         let Heights { lowest, recommended, highest } = heights(program, &job.machine, &job.stock);
         json!({"lowest": lowest, "recommended": recommended, "highest": highest})
     });
+    let ranges = program.as_ref().and_then(|program| job.ranges(program));
     ok(json!({
         "bytes": bytes,
         "tools_used": tools_used,
         "retract": retract,
         "problems": problems,
+        "ranges": ranges,
     }))
 }
 
