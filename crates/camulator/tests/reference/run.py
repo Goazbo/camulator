@@ -99,7 +99,8 @@ class Tools:
             f.writelines(f"T{n} P{n} D1 Z0\n" for n in numbers)
         with open(base + ".var", "w") as f:
             # Where G28 and G30 go: Z at home. The default, 0, may be in the stock.
-            f.write(f"5163\t{HOME_Z}\n5183\t{HOME_Z}\n")
+            # rs274 reads these in inches, whatever the program's units.
+            f.write(f"5163\t{HOME_Z / 25.4}\n5183\t{HOME_Z / 25.4}\n")
         if os.path.exists(base + ".canon"):
             os.remove(base + ".canon")
         # From inside the directory, as rs274 cuts long paths short.
