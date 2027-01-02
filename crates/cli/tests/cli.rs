@@ -35,10 +35,11 @@ const NEAR: f64 = 0.006;
 const SLOT: &str = "(Nut – Ø4)\r\nG21 G90 G17\r\nT1 M6\r\nM3\r\n\
     G0 X-3 Y0 Z5\r\nG0 Z-1\r\nG1 X23 F60\r\nG0 Z5\r\nM5";
 
-/// The slot, approached from 15 mm before the stock. G0: 15 + 6 + 6 mm.
-/// Feed: 38 mm at 60, of which X-15..-3 is air (12 mm), X-3..-2 and X19..23
-/// are contact (5 mm) and X-2..19 cuts (21 mm). X-15..-4 becomes G0.
-const AIR_IN_A_LINE: &str = "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F60\nG0 Z5\n";
+/// As the slot, but along Y over the stock of `across`, and approached from
+/// 15 mm before it: past an X end it would be in the bar. G0: 15 + 6 + 6 mm.
+/// Feed: 38 mm at 60, of which Y-15..-3 is air (12 mm), Y-3..-2 and Y19..23
+/// are contact (5 mm) and Y-2..19 cuts (21 mm). Y-15..-4 becomes G0.
+const AIR_IN_A_LINE: &str = "T1 M6\nG0 X0 Y-15 Z5\nG0 Z-1\nG1 Y23 F60\nG0 Z5\n";
 
 /// The slot, then three passes 1 mm above the stock, which are relinked.
 /// Before: G0 5 + 6 + 6 + 26 + 4 mm, feed 26 + 4 + 26 + 3 + 26 mm at 60.
@@ -97,6 +98,23 @@ fn job(gcode: &str) -> Job {
             slow_down: None,
         },
     }
+}
+
+/// The job with X and Y of its stock swapped: 10 x 20 x 5, program X0 in the
+/// middle of the 10 and Y0 at the start of the 20. It reaches farther from the
+/// A axis, so the retract height is left to the recommended one.
+fn across(gcode: &str) -> Job {
+    let mut swapped = job(gcode);
+    swapped.stock.shape = StockShape::Box { x: 10.0, y: 20.0, z: 5.0 };
+    swapped.stock.xy_zero = [5.0, -10.0];
+    swapped.optimize.retract_z = None;
+    swapped
+}
+
+fn setup_across(gcode: &str) -> TempDir {
+    let dir = TempDir::new();
+    dir.job("a.job", &across(gcode));
+    dir
 }
 
 fn limit(tool: u32, max_load: f64) -> SlowDown {
@@ -395,7 +413,7 @@ fn a_gcode_file_as_job_says_how_to_give_it() {
 
 #[test]
 fn analyze_prints_the_times_and_the_volume() {
-    let run = setup(AIR_IN_A_LINE).run(&["analyze", "a.job"]).ok();
+    let run = setup_across(AIR_IN_A_LINE).run(&["analyze", "a.job"]).ok();
     run.assert_minutes("cutting", 21.0 / 60.0);
     run.assert_minutes("contact", 5.0 / 60.0);
     run.assert_minutes("air", 12.0 / 60.0);
@@ -467,7 +485,7 @@ fn a_histogram_without_cutting_has_no_rows() {
 #[test]
 fn gcode_replaces_the_text_of_the_job() {
     // The job's own text is refused, so it must not even be parsed.
-    let dir = setup("G81 X1 Z-1 R1 F100\n");
+    let dir = setup_across("G81 X1 Z-1 R1 F100\n");
     dir.write("in.nc", AIR_IN_A_LINE);
     let job_before = dir.read("a.job");
     let run = dir.run(&["analyze", "a.job", "--gcode", "in.nc"]).ok();
@@ -556,7 +574,7 @@ fn an_error_while_planning_writes_nothing() {
 
 #[test]
 fn an_output_that_cannot_be_written_is_an_error_that_names_it() {
-    let dir = setup(AIR_IN_A_LINE);
+    let dir = setup_across(AIR_IN_A_LINE);
     let error = dir.run(&["optimize", "a.job", "-o", "no/out.nc"]).failed();
     assert!(error.contains("out.nc"), "{error}");
 }
@@ -566,17 +584,17 @@ fn an_output_that_cannot_be_written_is_an_error_that_names_it() {
 #[test]
 fn a_program_with_inverse_time_feed_is_optimized() {
     let dir = TempDir::new();
-    let program = "T1 M6\nG0 X-3 Y0 Z5\nG93\nG1 Z-1 F60\nG1 X40 F1\nG0 Z5\n";
-    dir.job("a.job", &job(program));
+    let program = "T1 M6\nG0 X0 Y-3 Z5\nG93\nG1 Z-1 F60\nG1 Y40 F1\nG0 Z5\n";
+    dir.job("a.job", &across(program));
     dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
     let out = String::from_utf8(dir.read("out.nc")).unwrap();
-    assert!(out.starts_with("T1 M6\nG0 X-3 Y0 Z5\nG93\nG1 Z-1 F60\nG1 X"), "{out}");
+    assert!(out.starts_with("T1 M6\nG0 X0 Y-3 Z5\nG93\nG1 Z-1 F60\nG1 Y"), "{out}");
     assert!(out.len() > program.len(), "{out}");
 }
 
 #[test]
 fn optimize_writes_the_output_and_says_what_changed() {
-    let dir = setup(AIR_IN_A_LINE);
+    let dir = setup_across(AIR_IN_A_LINE);
     let run = dir.run(&["optimize", "a.job", "-o", "out.nc"]).ok();
     let before = 38.0 / 60.0 + 27.0 / 120.0;
     run.assert_minutes("before", before);
@@ -588,7 +606,7 @@ fn optimize_writes_the_output_and_says_what_changed() {
     assert_eq!(run.stderr, "");
     assert_eq!(dir.names(), ["a.job", "out.nc"]);
     let out = String::from_utf8(dir.read("out.nc")).unwrap();
-    assert!(out.contains("G0 X-4\n"), "{out}");
+    assert!(out.contains("G0 Y-4\n"), "{out}");
 
     // The output is a program that has the times optimize announced.
     let check = dir.run(&["analyze", "a.job", "--gcode", "out.nc"]).ok();
@@ -676,13 +694,13 @@ fn optimize_relinks_air_over_several_lines() {
 
 #[test]
 fn optimize_reads_the_gcode_file_and_replaces_an_old_output() {
-    let dir = setup(SLOT);
+    let dir = setup_across(SLOT);
     dir.write("in.nc", AIR_IN_A_LINE);
     dir.write("out.nc", "G0 X9\n".repeat(100));
     let run = dir.run(&["optimize", "a.job", "--gcode", "in.nc", "-o", "out.nc"]).ok();
     assert_eq!(run.edits("rapid"), 1.0);
     let out = String::from_utf8(dir.read("out.nc")).unwrap();
-    assert!(out.starts_with("T1 M6\n") && out.contains("G0 X-4\n"), "{out}");
+    assert!(out.starts_with("T1 M6\n") && out.contains("G0 Y-4\n"), "{out}");
     assert!(out.len() < 200, "{out}");
     assert_eq!(dir.read("in.nc"), AIR_IN_A_LINE.as_bytes());
     assert_eq!(dir.names(), ["a.job", "in.nc", "out.nc"]);
@@ -707,7 +725,7 @@ fn with_nothing_to_improve_the_output_is_the_input() {
 
 #[test]
 fn override_changes_nothing_when_the_verification_passes() {
-    let dir = setup(AIR_IN_A_LINE);
+    let dir = setup_across(AIR_IN_A_LINE);
     let plain = dir.run(&["optimize", "a.job", "-o", "a.nc"]).ok();
     let forced = dir.run(&["optimize", "a.job", "-o", "b.nc", "--override"]).ok();
     assert_eq!(dir.read("a.nc"), dir.read("b.nc"));
@@ -752,7 +770,7 @@ fn assert_refused(dir: &TempDir, args: &[&str]) {
 }
 
 fn inputs() -> TempDir {
-    let dir = setup(AIR_IN_A_LINE);
+    let dir = setup_across(AIR_IN_A_LINE);
     dir.write("in.nc", AIR_IN_A_LINE);
     dir
 }

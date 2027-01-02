@@ -48,6 +48,9 @@ pub struct Analysis {
     pub results: Vec<SegmentResult>,
     /// G0 segments that cut material.
     pub rapid_cuts: Vec<SegmentId>,
+    /// past_ends[i]: what segments[i] does to the bar that may go on past the
+    /// X ends of the stock. Nothing else here is about that bar.
+    pub past_ends: Vec<Class>,
 }
 
 /// One bar of a histogram: the loads from `from` to `to`, mm3/min.
@@ -151,7 +154,9 @@ impl Tally {
             }
             results.push(SegmentResult { class, volume, load });
         }
-        Analysis { results, rapid_cuts }
+        // A tally of the bar past the ends is made apart, see job/pipeline.rs.
+        let past_ends = vec![Class::Air; results.len()];
+        Analysis { results, rapid_cuts, past_ends }
     }
 }
 

@@ -400,6 +400,21 @@ fn job(gcode: &str) -> Value {
 /// Optimizing turns X-15..X-4 into G0, which saves 11 / 1200.
 const AIR: &str = "(Nut – Ø4)\nT1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\n";
 
+/// As AIR, but along Y over a stock with X and Y swapped, and so approached
+/// from beside it: past an X end it would be in the bar, which is not removed.
+const AIR_ACROSS: &str = "(Nut – Ø4)\nT1 M6\nG0 X0 Y-15 Z5\nG0 Z-1\nG1 Y23 F600\nG0 Z5\n";
+
+/// 10 x 20 x 5, program X0 in the middle of the 10 and Y0 at the start of the
+/// 20.
+fn job_across(gcode: &str) -> Value {
+    let mut across = job(gcode);
+    across["stock"]["shape"] = json!({"Box": {"x": 10.0, "y": 20.0, "z": 5.0}});
+    across["stock"]["xy_zero"] = json!([5.0, -10.0]);
+    // The recommended height, as this stock reaches farther from the A axis.
+    across["optimize"]["retract_z"] = Value::Null;
+    across
+}
+
 /// The same slot with nothing worth removing. CRLF, a non-ASCII comment and no
 /// last newline show whether the text was touched.
 const SLOT: &str = "(Nut – Ø4)\r\nG21 G90 G17\r\nT1 M6\r\nM3\r\n\
@@ -1427,7 +1442,7 @@ fn the_paths_are_the_segments_that_cut() {
 #[test]
 fn optimize_removes_the_air_and_nothing_else() {
     let server = Server::new();
-    server.optimize(&job(AIR));
+    server.optimize(&job_across(AIR_ACROSS));
     let optimized = server.fetch("/api/optimized");
     assert_keys(&optimized, &["report", "fates", "warnings"]);
     assert_eq!(optimized["warnings"], json!([]));
@@ -1457,10 +1472,10 @@ fn optimize_removes_the_air_and_nothing_else() {
     let disposition = file.header("content-disposition").unwrap_or("");
     assert!(disposition.starts_with("attachment"), "{disposition}");
     let text = String::from_utf8(file.body).unwrap();
-    assert!(text.starts_with("(Nut – Ø4)\nT1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG0 X-4\n"), "{text}");
+    assert!(text.starts_with("(Nut – Ø4)\nT1 M6\nG0 X0 Y-15 Z5\nG0 Z-1\nG0 Y-4\n"), "{text}");
 
     // The job is still the original, and the same stock is left.
-    assert_eq!(server.fetch("/api/job"), job(AIR));
+    assert_eq!(server.fetch("/api/job"), job_across(AIR_ACROSS));
     assert_eq!(mesh(&server, "?which=after").positions, mesh(&server, "").positions);
 
     // Nothing to improve: the file comes back byte for byte.

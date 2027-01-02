@@ -161,6 +161,7 @@ fn analysed(program: &Program, classes: &[&str]) -> (Vec<Segment>, Analysis) {
     (
         segments,
         Analysis {
+            past_ends: vec![Class::Air; results.len()],
             results,
             rapid_cuts,
         },

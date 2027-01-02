@@ -139,6 +139,15 @@ at its minimum corner. A size that is a whole number of voxels apart from
 floating point error is not rounded up. Voxels whose center is outside the
 stock, or on its surface, start as 0: a G0 along the surface cuts nothing.
 
+The stock may be part of a longer bar, held in the chuck or longer than
+entered. So the bar past both X ends is simulated too, as "ambient" material:
+the same cross-section, voxels and lattice, material all along X, with no gap to
+the stock. It reaches as far along X as the tools of the original can meet it
+(their radius, the air margin and a few voxels past the moves that come low
+enough), in slabs no thicker than those of the stock. It only decides what is
+air and what a G0 may do (6.1, 7). What is shown, loads, totals, the volume and
+the check for a wrong zero (6) are about the entered stock alone.
+
 A voxel is cut when its center is inside the cutter. In a column along Z, the
 voxels that a piece of a path sweeps are one run only while the tool's tilt
 stays the same; where it changes, every voxel that is still open is tested by
@@ -471,7 +480,9 @@ the line. It can still be simulated.
 6.1 Finding runs
 
 A run is a stretch of consecutive segments that are Air, or G0 that cut
-nothing. It starts with an Air feed segment. It ends before the first Cutting
+nothing, both of the stock and of the bar past its ends (3.3): a segment that
+cuts that bar, or comes within the air margin of it, is not air. What the
+program has already cut away there is air, as in the stock. It starts with an Air feed segment. It ends before the first Cutting
 or Contact segment, G0 that cuts, or barrier, or at the end of the program. A
 move line that has other commands is a barrier too. Moves without segments
 (zero length) do not end a run.
@@ -503,7 +514,8 @@ certain at the start of a relink's first move and of each move made a G0 or
 slowed, whatever the move changes, and A too if any line says where it goes.
 
 A move, also a G0, that is not certain in this way and cuts was simulated at a guessed
-place, and what it removed there may make later moves look like air. So from the
+place, and what it removed there, of the stock or of the bar past it, may make
+later moves look like air. So from the
 first such segment on nothing is made a G0 or relinked, and the plan names its
 line, which is shown as a warning. Slowing may go on.
 
@@ -744,7 +756,9 @@ Before saving, simulate the output and compare:
                       leaves lines one or two voxels wide (5 or 10 in such a
                       block); a missing pass leaves a patch (25). A missing
                       pass of a cutter under 3 voxels wide can still escape.
-  - No new G0 move cuts material. Original G0 moves that cut are a warning.
+  - No new G0 move cuts material, of the stock or of the bar past its ends
+    (3.3). Original G0 moves that cut the stock are a warning. The shape left of
+    the bar is not compared.
   - The output never goes or cuts where the original never did, also where the
     stock is not (the bound check). Two looks, and either fails:
       ranges  Every certain position of the output lies within the lowest and

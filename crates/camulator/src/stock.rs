@@ -82,10 +82,15 @@ impl Stock {
     /// Is there material at this point? Not on the surface itself, nor so close
     /// below it that a cutter that only slides along it would count as cutting.
     pub fn contains(&self, point: Vec3) -> bool {
+        self.between_the_ends(point[0]) && self.in_cross_section(point)
+    }
+
+    /// The rule of `contains` for Y and Z alone, which is the same all along X.
+    /// The voxel grid also asks it for the bar past the ends.
+    pub(crate) fn in_cross_section(&self, point: Vec3) -> bool {
         let skin = 2.0 * ON_SURFACE;
         let Aabb { min, max } = self.bounds();
-        let in_bounds = self.between_the_ends(point[0])
-            && (1..3).all(|i| point[i] > min[i] + skin && point[i] < max[i] - skin);
+        let in_bounds = (1..3).all(|i| point[i] > min[i] + skin && point[i] < max[i] - skin);
         match self.shape {
             StockShape::Box { .. } => in_bounds,
             StockShape::Cylinder { diameter, .. } => {
@@ -96,7 +101,7 @@ impl Stock {
     }
 
     /// The rule of `contains` for X alone. The voxel grid asks it for each of
-    /// its slices, as nothing but X differs from one to the next.
+    /// its slices.
     pub(crate) fn between_the_ends(&self, x: f64) -> bool {
         let skin = 2.0 * ON_SURFACE;
         let Aabb { min, max } = self.bounds();

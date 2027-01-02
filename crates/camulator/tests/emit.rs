@@ -2292,6 +2292,7 @@ fn planned_on(random: &mut Random, program: &Program, machine: &Machine) -> Vec<
         }
     }
     let analysis = Analysis {
+        past_ends: vec![Class::Air; results.len()],
         results,
         rapid_cuts: Vec::new(),
     };
@@ -2666,7 +2667,7 @@ fn turning_plan(random: &mut Random, program: &Program, machine: &Machine) -> Pl
         let class = if !rapid && random.chance(3) { Class::Cutting } else { Class::Air };
         results.push(SegmentResult { class, volume: 0.0, load: 0.0 });
     }
-    let analysis = Analysis { results, rapid_cuts: Vec::new() };
+    let analysis = Analysis { past_ends: vec![Class::Air; results.len()], results, rapid_cuts: Vec::new() };
     let stock = surface_stock(StockShape::Box { x: 400.0, y: 40.0, z: 10.0 });
     let settings = OptimizeSettings {
         min_air_run: random.pick(&[0.0, 5.0, 30.0]),

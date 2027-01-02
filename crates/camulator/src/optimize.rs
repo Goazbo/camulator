@@ -100,7 +100,7 @@ pub fn plan(
     check_retract(program, machine, stock, settings.retract_z)?;
     let recommended = || heights(program, machine, stock).recommended;
     let retract_z = settings.retract_z.unwrap_or_else(recommended);
-    if analysis.results.len() != segments.len() {
+    if analysis.results.len() != segments.len() || analysis.past_ends.len() != segments.len() {
         return Err(Error::new("the analysis does not belong to these segments"));
     }
     let mut planner = Planner::new(program, segments, analysis, machine, settings, retract_z);

@@ -48,7 +48,9 @@ never tried on the machine. Check every number before you rely on one.
 ## What it checks, and what not
 
 The new program is simulated too: the finished stock must match the original's,
-no new G0 may cut, and the tool may not go where the original never went. A
+no new G0 may cut, and the tool may not go where the original never went. Past
+the X ends of the stock the bar is taken to go on, held in the chuck or longer
+than entered: G0 goes there only where the program has already cut it away. A
 program that fails is not saved unless you override it.
 
 It does **not** check:

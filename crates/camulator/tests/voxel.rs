@@ -1,12 +1,15 @@
 mod common;
 
-use camulator::geom::SegmentId;
+use std::ops::Range;
+
+use camulator::geom::{Interval, SegmentId};
 use camulator::stock::{Stock, StockShape, ZZero};
 use camulator::voxel::{
+    bar_layers, create_bar,
     blank, create, create_layers, dims, slabs, Direction, VoxelGrid, MATERIAL, NEVER,
 };
 
-use common::{assert_vec, every_voxel, surface_stock, Random, BAD_SIZES};
+use common::{assert_vec, every_voxel, surface_stock, Random, BAD_SIZES, EPS};
 
 fn boxed(x: f64, y: f64, z: f64) -> Stock {
     surface_stock(StockShape::Box { x, y, z })
@@ -494,5 +497,49 @@ fn the_end_face_is_the_same_in_slabs_as_in_the_whole_grid() {
                 }
             }
         }
+    }
+}
+
+/// The last layer of a stock that is 20.4 voxels long has its center past the
+/// end, and is no stock. The bar starts right there, and before the start.
+#[test]
+fn the_bar_past_the_ends_leaves_no_gap() {
+    for stock in [boxed(10.2, 4.0, 4.0), cylinder()] {
+        let voxel = 0.5;
+        let main = grid(&stock, voxel);
+        let [nx, ny, nz] = main.dims();
+        let reach = Interval { low: -3.0, high: 14.0 };
+        let [low, high] = bar_layers(&stock, voxel, reach).unwrap();
+        assert_eq!(low.end, 0);
+        let [before, after] =
+            [low.clone(), high.clone()].map(|layers| create_bar(&stock, voxel, layers).unwrap());
+        // The centers cover the reach, on the lattice of the stock.
+        let x_of = |bar: &VoxelGrid, i: usize| {
+            bar.origin()[0] + (bar.first_layer() + i) as f64 * bar.size()
+        };
+        let main_x = |i: i64| main.origin()[0] + i as f64 * voxel;
+        assert!((x_of(&before, 0) - main_x(low.start)).abs() < EPS);
+        assert!((x_of(&after, 0) - main_x(high.start)).abs() < EPS);
+        assert!(x_of(&before, 0) < reach.low + voxel && x_of(&before, 0) >= reach.low);
+        let last = x_of(&after, after.dims()[0] - 1);
+        assert!(last > reach.high - voxel && last <= reach.high);
+        // A column through the middle is material in every layer, the stock's
+        // own layers included.
+        let (y, z) = (ny / 2, nz / 2);
+        for layer in 0..high.end {
+            let in_main = layer < nx as i64 && main.get(layer as usize, y, z) == MATERIAL;
+            assert_eq!(in_main, layer < high.start, "layer {layer}");
+        }
+        // The cross-section is that of the stock, and nothing outside it.
+        for bar in [&before, &after] {
+            for [x, y, z] in every_voxel(bar) {
+                assert_eq!(bar.get(x, y, z), main.get(0, y, z), "{x} {y} {z}");
+            }
+        }
+        assert_eq!(main.get(0, 0, 0) == NEVER, matches!(stock.shape, StockShape::Cylinder { .. }));
+        assert_eq!([after.dims()[1], after.dims()[2]], [ny, nz]);
+        // Nothing where the stock is not left.
+        let within = Interval { low: 1.0, high: 9.0 };
+        assert!(bar_layers(&stock, voxel, within).unwrap().iter().all(Range::is_empty));
     }
 }

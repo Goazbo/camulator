@@ -355,7 +355,7 @@ fn one_and_many_workers_give_the_same_analysis() {
 #[test]
 fn no_segments_give_an_empty_analysis() {
     let a = run(&block(), &[], VOXEL);
-    assert_eq!(a, Analysis { results: vec![], rapid_cuts: vec![] });
+    assert_eq!(a, Analysis { results: vec![], rapid_cuts: vec![], past_ends: vec![] });
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn cutting(line: LineId, load: f64, minutes: f64) -> Row {
 }
 
 fn made(rows: &[Row]) -> (Analysis, Vec<Segment>) {
-    let mut analysis = Analysis { results: vec![], rapid_cuts: vec![] };
+    let mut analysis = Analysis { results: vec![], rapid_cuts: vec![], past_ends: vec![] };
     let mut segments = vec![];
     for (&(line, class, load, minutes, is_rapid), id) in rows.iter().zip(1..) {
         // A cutting G0 has a volume but no load.
@@ -717,7 +717,7 @@ fn totals_split_the_minutes_by_class_with_g0_apart() {
         result(Class::Cutting, 2.0),
         result(Class::Air, 0.0),
     ];
-    let got = totals(&Analysis { results, rapid_cuts: vec![5] }, &segments);
+    let got = totals(&Analysis { results, rapid_cuts: vec![5], past_ends: vec![] }, &segments);
     let expected = Totals {
         rapid_minutes: 48.0,
         cutting_minutes: 9.0,
@@ -733,7 +733,7 @@ fn totals_split_the_minutes_by_class_with_g0_apart() {
 fn rapid_cut_lines_are_ascending_and_each_once() {
     let on = |id, line| Segment { line, ..some_rapid(id) };
     let segments = [on(1, 7), on(2, 3), on(3, 3), on(4, 5)];
-    let analysis = Analysis { results: vec![], rapid_cuts: vec![1, 2, 3] };
+    let analysis = Analysis { results: vec![], rapid_cuts: vec![1, 2, 3], past_ends: vec![] };
     assert_eq!(rapid_cut_lines(&analysis, &segments), [3, 7]);
 }
 

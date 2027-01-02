@@ -11,6 +11,11 @@
 //! no worker acts on what another has written except to save work, and joining
 //! the workers publishes all of it to whoever reads the result.
 //!
+//! The stock that the user entered may be part of a longer bar, held in the
+//! chuck or longer than said. Grids of the bar past its ends have the same
+//! lattice and cross-section, and material all along X. Their layers are
+//! numbered as those of the stock, so those before its start are negative.
+//!
 //! Voxels lie in columns along Z, which follow each other in memory. Most of
 //! the work runs up or down a column, over voxels that have long been cut. To
 //! skip those, each STRETCH of a column has a bound that none of its values
@@ -22,7 +27,7 @@
 use std::ops::Range;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::geom::{positive, Error, Result, SegmentId, Vec3};
+use crate::geom::{positive, Error, Interval, Result, SegmentId, Vec3};
 use crate::stock::Stock;
 
 /// The value where there never was any stock.
@@ -104,6 +109,49 @@ pub fn create_layers(stock: &Stock, voxel: f64, layers: Range<usize>) -> Result<
     let origin = stock.bounds().min.map(|min| min + voxel / 2.0);
     let mut grid = VoxelGrid::new(voxel, [layers.len(), ny, nz], origin)?;
     grid.first_layer = layers.start;
+    grid.clear_outside(stock);
+    // The last layer may stick out past the end.
+    for x in 0..layers.len() {
+        if !stock.between_the_ends(grid.origin[0] + (layers.start + x) as f64 * voxel) {
+            grid.clear_layer(x);
+        }
+    }
+    Ok(grid)
+}
+
+/// The X layers of the bar past the start and past the end of the stock that
+/// it takes to cover X from `reach.low` to `reach.high`, none where that stays
+/// between the ends. Together with those of the stock there is no gap: past the
+/// end, the first is the first whose center `create` does not count as stock.
+pub fn bar_layers(stock: &Stock, voxel: f64, reach: Interval) -> Result<[Range<i64>; 2]> {
+    let [nx, ny, nz] = dims(stock, voxel)?;
+    let origin = stock.bounds().min[0] + voxel / 2.0;
+    let start = (((reach.low - origin) / voxel).ceil() as i64).min(0);
+    let mut first_past = nx as i64;
+    while first_past > 0 && !stock.between_the_ends(origin + (first_past - 1) as f64 * voxel) {
+        first_past -= 1;
+    }
+    let end = (((reach.high - origin) / voxel).floor() as i64).saturating_add(1).max(first_past);
+    let layers = (end - first_past).saturating_sub(start);
+    if (layers as u64).saturating_mul(ny as u64 * nz as u64) > MAX_VOXELS {
+        return Err(Error::new(
+            "the program goes too far past the ends of the stock to simulate",
+        ));
+    }
+    Ok([start..0, first_past..end])
+}
+
+/// These X layers of the bar past one end of the stock, as `bar_layers` gives
+/// them: the cross-section of the stock, and material all along X.
+pub fn create_bar(stock: &Stock, voxel: f64, layers: Range<i64>) -> Result<VoxelGrid> {
+    let [_, ny, nz] = dims(stock, voxel)?;
+    assert!(layers.start < layers.end, "layers {layers:?} of the bar");
+    let mut origin = stock.bounds().min.map(|min| min + voxel / 2.0);
+    // `first_layer` cannot be negative: before the start the origin moves.
+    origin[0] += layers.start.min(0) as f64 * voxel;
+    let count = (layers.end - layers.start) as usize;
+    let mut grid = VoxelGrid::new(voxel, [count, ny, nz], origin)?;
+    grid.first_layer = layers.start.max(0) as usize;
     grid.clear_outside(stock);
     Ok(grid)
 }
@@ -277,25 +325,31 @@ impl VoxelGrid {
         })
     }
 
-    /// Mark the voxels whose center is not in the stock. Both shapes have the
-    /// same cross-section all along X, so the first slice serves for the rest.
+    /// Mark the voxels whose center is not in the cross-section of the stock,
+    /// in every layer, as it is the same all along X.
     fn clear_outside(&mut self, stock: &Stock) {
         let [_, ny, nz] = self.dims;
-        let (origin, size, first_layer) = (self.origin, self.size, self.first_layer);
+        let (origin, size) = (self.origin, self.size);
         let at = |axis: usize, i: usize| origin[axis] + i as f64 * size;
-        // The first slice is asked voxel by voxel.
+        // The first slice is asked voxel by voxel, and the others are like it.
         let (first, rest) = self.voxels.split_at_mut(ny * nz);
         for (i, voxel) in first.iter_mut().enumerate() {
-            if !stock.contains([at(0, first_layer), at(1, i / nz), at(2, i % nz)]) {
+            if !stock.in_cross_section([0.0, at(1, i / nz), at(2, i % nz)]) {
                 *voxel.get_mut() = NEVER;
             }
         }
-        // The others are like it, or past the end of the stock.
-        for (x, slice) in (first_layer + 1..).zip(rest.chunks_mut(ny * nz)) {
-            let past_the_end = !stock.between_the_ends(at(0, x));
+        for slice in rest.chunks_mut(ny * nz) {
             for (voxel, pattern) in slice.iter_mut().zip(first.iter_mut()) {
-                *voxel.get_mut() = if past_the_end { NEVER } else { *pattern.get_mut() };
+                *voxel.get_mut() = *pattern.get_mut();
             }
+        }
+    }
+
+    /// Mark all of the X layer `x` as never stock.
+    fn clear_layer(&mut self, x: usize) {
+        let [_, ny, nz] = self.dims;
+        for voxel in &mut self.voxels[x * ny * nz..][..ny * nz] {
+            *voxel.get_mut() = NEVER;
         }
     }
 }

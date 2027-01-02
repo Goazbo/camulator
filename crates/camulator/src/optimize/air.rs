@@ -87,8 +87,9 @@ impl<'a> Planner<'a> {
     /// or not, and gives its line: what it removes in the simulation may still be
     /// there on the machine.
     pub(super) fn stop_at_a_guessed_cut(&mut self, analysis: &Analysis) -> Result<Option<LineId>> {
-        for (i, (segment, result)) in self.segments.iter().zip(&analysis.results).enumerate() {
-            if result.class != Class::Cutting {
+        let cuts = analysis.results.iter().zip(&analysis.past_ends);
+        for (i, (segment, (result, &past))) in self.segments.iter().zip(cuts).enumerate() {
+            if result.class != Class::Cutting && past != Class::Cutting {
                 continue;
             }
             let moves = self.moves(segment.move_id, segment.move_id)?;
@@ -287,25 +288,31 @@ pub(super) fn editable(program: &Program, line: LineId) -> bool {
 }
 
 /// Which segments are air, or a G0 that cuts nothing, on a line that may be
-/// edited.
+/// edited. The bar past the ends of the stock counts as the stock does.
 fn joinable(
     program: &Program,
     segments: &[Segment],
     analysis: &Analysis,
 ) -> Vec<bool> {
     let rapid_cuts: HashSet<_> = analysis.rapid_cuts.iter().collect();
+    let air: Vec<bool> = analysis
+        .results
+        .iter()
+        .zip(&analysis.past_ends)
+        .map(|(result, &past)| result.class == Class::Air && past == Class::Air)
+        .collect();
     // A G0 that cuts anywhere stays as it is: split, it might take another path.
     let cutting_rapids: HashSet<MoveId> = segments
         .iter()
-        .zip(&analysis.results)
-        .filter(|(s, result)| s.rapid && (result.class != Class::Air || rapid_cuts.contains(&s.id)))
+        .zip(&air)
+        .filter(|&(s, &is_air)| s.rapid && (!is_air || rapid_cuts.contains(&s.id)))
         .map(|(s, _)| s.move_id)
         .collect();
     segments
         .iter()
-        .zip(&analysis.results)
-        .map(|(segment, result)| {
-            result.class == Class::Air
+        .zip(air)
+        .map(|(segment, is_air)| {
+            is_air
                 && !cutting_rapids.contains(&segment.move_id)
                 && editable(program, segment.line)
         })

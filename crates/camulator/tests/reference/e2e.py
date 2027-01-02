@@ -48,8 +48,10 @@ START_ABOVE = 30.0  # the start position is this far above the stock
 # those after the tool change, which stay because Z is not stated again.
 # The inverse time program ends without M30, two turns of which were skipped once:
 # A is left as the program has it, so that saving is gone.
+# It also feeds past both ends of the block at depth, where the bar may go on,
+# so those passes are not air the first time.
 KNOWN_AIR = {"gen_3axis_pocket_air": 0.25, "gen_4axis_air_toolchange": 0.10,
-             "gen_4axis_inverse_time": 0.15}
+             "gen_4axis_inverse_time": 0.12}
 NOTHING_TO_DO = {"gen_3axis_no_air"}  # the output must be byte identical
 
 

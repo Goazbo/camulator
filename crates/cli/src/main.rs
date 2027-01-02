@@ -406,7 +406,7 @@ mod tests {
         let shape = StockShape::Box { x: 2.0, y: 2.0, z: 2.0 };
         let stock = Stock { shape, z_zero: ZZero::Surface, xy_zero: [0.0, 0.0] };
         let grid = create(&stock, 1.0).unwrap();
-        let analysis = Analysis { results: vec![], rapid_cuts: vec![] };
+        let analysis = Analysis { results: vec![], rapid_cuts: vec![], past_ends: vec![] };
         let report = Report {
             passed: false,
             surface_differences: 0,

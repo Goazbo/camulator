@@ -1,17 +1,21 @@
 //! The pipeline from gcode to analysis, one slab of the stock after the other,
-//! the grid kept for viewing, and the progress over all of it.
+//! then the bar past its ends, the grid kept for viewing, and the progress over
+//! all of it.
 
 use std::ops::Range;
 
 use super::{Job, Simulation};
-use crate::analysis::Tally;
+use crate::analysis::{Analysis, Settings, Tally};
 use crate::gcode::Program;
-use crate::geom::{Error, Result};
-use crate::segment::{split, Segment};
+use crate::geom::{Error, Interval, Pose, Result};
+use crate::segment::{split, Path, Segment};
 use crate::sim::{self, Progress, ToolMap};
 use crate::stock::Stock;
 use crate::verify::{Comparison, Simulated, HALO};
-use crate::voxel::{blank, block_voxel, create_layers, dims, slabs, VoxelGrid, BYTES_PER_VOXEL};
+use crate::voxel::{
+    bar_layers, blank, block_voxel, create_bar, create_layers, dims, slabs, VoxelGrid,
+    BYTES_PER_VOXEL,
+};
 
 /// How much of the stock is held at once. Not a setting: the parameter is for
 /// the tests.
@@ -50,7 +54,8 @@ pub fn estimate_bytes(stock: &Stock, voxel: f64) -> u64 {
 impl Job {
     /// The simulation of `program` with the settings of this job, one slab of the
     /// stock after the other. Each slab of `original`, if given, is simulated
-    /// beside it and compared.
+    /// beside it and compared. Then the same for the bar past the ends of the
+    /// stock, as far as the tools of the original reach.
     pub(super) fn run_pipeline(
         &self,
         program: Program,
@@ -66,18 +71,31 @@ impl Job {
         let stock_slabs = slabs(&self.stock, self.voxel, limits.slab_bytes)?;
         let [layers, ..] = dims(&self.stock, self.voxel)?;
         let halo = if original.is_some() { HALO } else { 0 };
+        let settings = self.used_analysis();
+
+        // The bar in slabs no thicker than those of the stock, so that
+        // `estimate_bytes` holds for it too.
+        let reach = reach_along_x(original.unwrap_or(&segments), tools, stock, &settings, self.voxel);
+        let thickness = stock_slabs[0].len() as i64;
+        let mut bar_slabs = Vec::new();
+        if let Some(reached) = reach {
+            for side in bar_layers(stock, self.voxel, reached)? {
+                let starts = (side.start..side.end).step_by(thickness as usize);
+                bar_slabs.extend(starts.map(|x| x..side.end.min(x + thickness)));
+            }
+        }
 
         // Each slab is simulated and analyzed, the original beside it too: the
         // progress counts these stages.
-        let settings = self.used_analysis();
-        let stages = stock_slabs.len() * if original.is_some() { 3 } else { 2 };
+        let slab_count = stock_slabs.len() + bar_slabs.len();
+        let stages = slab_count * if original.is_some() { 3 } else { 2 };
         let mut started = 0;
         let mut stage = || {
             started += 1;
             Stage { progress, before: started - 1, stages }
         };
-        let simulate = |loaded: Range<usize>, of_program: &[Segment], counted_as: Stage| {
-            let grid = create_layers(&self.stock, self.voxel, loaded)?;
+        let simulate = |created: Result<VoxelGrid>, of_program: &[Segment], counted_as: Stage| {
+            let grid = created?;
             sim::run(&grid, of_program, tools, settings.workers, &counted_as)?;
             Ok::<_, Error>(grid)
         };
@@ -90,11 +108,12 @@ impl Job {
             // only those of the slab itself are counted.
             let loaded = slab.start.saturating_sub(halo)..layers.min(slab.end + halo);
             let counted = slab.start - loaded.start..slab.end - loaded.start;
+            let create = || create_layers(stock, self.voxel, loaded.clone());
             let beside = match original {
-                Some(whole) => Some((whole, simulate(loaded.clone(), whole, stage())?)),
+                Some(whole) => Some((whole, simulate(create(), whole, stage())?)),
                 None => None,
             };
-            let grid = simulate(loaded.clone(), &segments, stage())?;
+            let grid = simulate(create(), &segments, stage())?;
             tally.add(&grid, counted.clone(), &segments, tools, &settings, &stage())?;
             if let Some((segments_before, grid_before)) = beside {
                 let before = Simulated { grid: &grid_before, segments: segments_before };
@@ -111,11 +130,62 @@ impl Job {
             view.copy(&grid, loaded.start, slab);
         }
 
+        // The bar past the ends is judged by itself: only optimizing asks for it.
+        let mut bar_tally = Tally::new(segments.len());
+        for bar_slab in bar_slabs {
+            let create = || create_bar(stock, self.voxel, bar_slab.clone());
+            let beside = match original {
+                Some(whole) => Some((whole, simulate(create(), whole, stage())?)),
+                None => None,
+            };
+            let grid = simulate(create(), &segments, stage())?;
+            let all = 0..grid.dims()[0];
+            bar_tally.add(&grid, all, &segments, tools, &settings, &stage())?;
+            if let Some((segments_before, grid_before)) = beside {
+                let before = Simulated { grid: &grid_before, segments: segments_before };
+                let output = Simulated { grid: &grid, segments: &segments };
+                comparison.add_past_end(before, output, tools, progress)?;
+            }
+        }
+
         // There is at least one slab.
         let view = viewed.ok_or_else(|| Error::new("the stock has no voxels"))?;
-        let analysis = tally.finish(&segments, view.voxel);
+        let bar = bar_tally.finish(&segments, view.voxel);
+        let past_ends = bar.results.iter().map(|result| result.class).collect();
+        let analysis = Analysis { past_ends, ..tally.finish(&segments, view.voxel) };
         Ok((Simulation { program, segments, grid: view.grid, analysis }, comparison))
     }
+}
+
+/// How far along X, in the stock frame, the tools of these segments reach where
+/// they may meet the stock or the bar past its ends, with the air margin and a
+/// few voxels to spare. None if no segment comes near enough.
+fn reach_along_x(
+    segments: &[Segment],
+    tools: &ToolMap,
+    stock: &Stock,
+    settings: &Settings,
+    voxel: f64,
+) -> Option<Interval> {
+    let spare = settings.air_margin + 4.0 * voxel;
+    let mut reach: Option<Interval> = None;
+    for segment in segments.iter().filter(|s| s.path != Path::Unknown) {
+        // Only a G0 may lack its cutter, and it then cuts nothing.
+        let Some(cutter) = tools.get(&segment.tool) else { continue };
+        let poses = [0.0, 0.25, 0.5, 0.75, 1.0].map(|t| segment.path.at(t));
+        // The cutter goes on along its axis from the tip. A tip this far out
+        // that way passes over all of the bar, as at a safe height.
+        let height = |Pose { tip, axis }: &Pose| tip[1] * axis[1] + tip[2] * axis[2];
+        if poses.iter().all(|pose| height(pose) > stock.max_radius() + spare) {
+            continue;
+        }
+        for Pose { tip, .. } in poses {
+            let [low, high] = [-1.0, 1.0].map(|side| tip[0] + side * (cutter.max_radius() + spare));
+            let around = Interval { low, high };
+            reach = Some(reach.map_or(around, |so_far| so_far.join(around)));
+        }
+    }
+    reach
 }
 
 /// The smallest n such that one voxel of each block of n x n x n makes at most

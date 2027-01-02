@@ -643,10 +643,10 @@ fn invalid_optimize_settings_are_an_error() {
     }
 }
 
-/// The slot, approached from 15 mm before the stock. The grown cutter first
-/// touches it between X-3 and X-2, and 1 mm of lead-in is given back, so
-/// X-15 to X-4 becomes G0.
-const AIR_IN_A_LINE: &str = "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\n";
+/// A slot across the stock, approached from 15 mm beside it: past an X end it
+/// would be in the bar. The grown cutter first touches it between Y-8 and Y-7,
+/// and 1 mm of lead-in is given back, so Y-20 to Y-9 becomes G0.
+const AIR_IN_A_LINE: &str = "T1 M6\nG0 X10 Y-20 Z5\nG0 Z-1\nG1 Y7 F600\nG0 Z5\n";
 
 #[test]
 fn air_within_one_line_becomes_a_rapid() {
@@ -707,9 +707,10 @@ fn optimizing_the_output_again_saves_nothing_more() {
     }
 }
 
-/// Three rows along X, joined along Y, that run 15 mm past both ends of the box.
-const RASTER: &str = "T1 M6\nG0 X-15 Y-3 Z5\nG0 Z-1\nG1 X35 F300\nG1 Y0\nG1 X-15\nG1 Y3\n\
-    G1 X35\nG0 Z5\n";
+/// Three rows along Y, joined along X, that run 15 mm past both sides of the
+/// box. Not past its ends: the bar may go on there.
+const RASTER: &str = "T1 M6\nG0 X3 Y-20 Z5\nG0 Z-1\nG1 Y20 F300\nG1 X10\nG1 Y-20\nG1 X17\n\
+    G1 Y20\nG0 Z5\n";
 
 #[test]
 fn a_raster_loses_its_air_in_place_although_g0_is_crooked() {
@@ -724,7 +725,7 @@ fn a_raster_loses_its_air_in_place_although_g0_is_crooked() {
     assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
     assert!(saved_minutes(&optimized) > 0.1, "{}", saved_minutes(&optimized));
     let gcode = &optimized.gcode;
-    assert!(gcode.contains("G0 Y0\n") && gcode.contains("G0 Y3\n"), "{gcode}");
+    assert!(gcode.contains("G0 X10\n") && gcode.contains("G0 X17\n"), "{gcode}");
     // The only G0 with a Z are the original three.
     let with_z = gcode.lines().filter(|l| l.starts_with("G0") && l.contains('Z'));
     assert_eq!(with_z.count(), 3, "{gcode}");
@@ -778,14 +779,14 @@ fn turns_in_the_air_are_skipped_and_the_part_is_the_same() {
 
 #[test]
 fn air_is_removed_after_g92() {
-    // As AIR_IN_A_LINE, with X-15 renamed to X0.
-    let job = job("T1 M6\nG0 X-15 Y0 Z5\nG92 X0\nG0 Z-1\nG1 X38 F600\nG0 Z5\n");
+    // As AIR_IN_A_LINE, with Y-20 renamed to Y0.
+    let job = job("T1 M6\nG0 X10 Y-20 Z5\nG92 Y0\nG0 Z-1\nG1 Y27 F600\nG0 Z5\n");
     let (before, optimized) = optimize(&job);
     assert_eq!(optimized.plan.edits.len(), 1);
     assert_passed(&optimized);
     assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
-    // The rapid ends at the true X-4, written with the shift.
-    assert!(optimized.gcode.contains("G0 X11\n"), "{}", optimized.gcode);
+    // The rapid ends at the true Y-9, written with the shift.
+    assert!(optimized.gcode.contains("G0 Y11\n"), "{}", optimized.gcode);
 }
 
 #[test]
@@ -801,8 +802,8 @@ fn an_inch_file_is_simulated_but_not_optimized() {
 #[test]
 fn air_is_removed_after_a_tool_change() {
     let job = job(
-        "T1 M6\nG0 X-3 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\nM5\nT2 M6\nM3\n\
-         G0 X-15 Y0 Z5\nG0 Z-2\nG1 X23 F600\nG0 Z5\n",
+        "T1 M6\nG0 X10 Y-8 Z5\nG0 Z-1\nG1 Y7 F600\nG0 Z5\nM5\nT2 M6\nM3\n\
+         G0 X10 Y-20 Z5\nG0 Z-2\nG1 Y7 F600\nG0 Z5\n",
     );
     let (before, optimized) = optimize(&job);
     let fates = line_fates(&before.program, &optimized.plan);
@@ -821,7 +822,7 @@ fn optimized(passed: bool) -> Optimized {
     let gcode = "(Ø)\r\nG0 X1\r\nG0 X2".to_string();
     let program = parse(&gcode, [0.0; 4] as Axes, &Dialect::default()).unwrap();
     let grid = create(&box_stock(2.0, 2.0, 2.0, [0.0, 0.0]), 1.0).unwrap();
-    let analysis = Analysis { results: vec![], rapid_cuts: vec![] };
+    let analysis = Analysis { results: vec![], rapid_cuts: vec![], past_ends: vec![] };
     let report = Report {
         passed,
         surface_differences: 0,
@@ -980,13 +981,13 @@ fn the_other_generated_files_optimize_and_pass() {
 const TINY: Limits = Limits { slab_bytes: 1, view_voxels: u64::MAX };
 
 /// Passes with air, contact and load, and a G0 that cuts.
-const THREE_AXIS: &str = "T1 M6\nG0 X-15 Y0 Z5\nG0 Z-1\nG1 X23 F600\nG0 Z5\nG0 X10 Y1\n\
+const THREE_AXIS: &str = "T1 M6\nG0 X10 Y-20 Z5\nG0 Z-1\nG1 Y7 F600\nG0 Z5\nG0 X10 Y1\n\
     G1 Z-2 F300\nG1 X14 F600\nG1 X8\nG0 Z5\nT2 M6\nG0 X-3 Y-3\nG0 Z-1\nG0 X9\nG0 Z5\n";
 
-const A_TURNING: &str = "T1 M6\nG0 X-15 Y0 Z8 A0\nG0 Z1\nG1 X5 F600\nG1 X9 A200\n\
+const A_TURNING: &str = "T1 M6\nG0 X2 Y-20 Z8 A0\nG0 Z1\nG1 Y0 F600\nG1 X5\nG1 X9 A200\n\
     G1 X12 A360\nG0 Z8\nG0 X-5\n";
 
-const INDEXED: &str = "T1 M6\nG0 X-12 Y0 Z8\nG0 A90\nG0 Z1.5\nG1 X23 F600\nG0 Z8\nG0 X-12\n\
+const INDEXED: &str = "T1 M6\nG0 X2 Y-20 Z8\nG0 A90\nG0 Z1.5\nG1 Y0 F600\nG1 X23\nG0 Z8\nG0 X-12\n\
     G0 A180\nG0 Z1\nG1 X23 F600\nG0 Z8\n";
 
 /// Voxels of 0.3 mm, which no binary number is.
@@ -1159,20 +1160,20 @@ const IN_THE_OPEN: &str = r#"{"gcode": "T1\nM6\nG0 X3 Y-6 Z22 A0\nF712\nZ22.7583
 
 #[test]
 fn a_g93_program_is_optimized_and_cuts_the_same_stock() {
-    // A groove, then back above the stock.
-    let job = job("T1 M6\nG0 Z2\nG0 X-5 Y0\nG93\nG1 Z-1 F100\nG1 X40 F20\nG1 Z3 F100\nG1 X-5 F10\nG0 Z10\n");
+    // A groove across the stock, then back above it.
+    let job = job("T1 M6\nG0 Z2\nG0 X5 Y-10\nG93\nG1 Z-1 F100\nG1 Y35 F20\nG1 Z3 F100\nG1 Y-10 F10\nG0 Z10\n");
     let (before, optimized) = optimize(&job);
-    // G0 at 1200 mm/min: 8, 5 and 7 mm. The feed moves take 1/F.
-    let hand = 20.0 / 1200.0 + 0.01 + 0.05 + 0.01 + 0.1;
+    // G0 at 1200 mm/min: 8, 10 (Y, the longer of the two axes) and 7 mm. The feed moves take 1/F.
+    let hand = 25.0 / 1200.0 + 0.01 + 0.05 + 0.01 + 0.1;
     assert!((minutes(&before) - hand).abs() < 1e-9, "{}", minutes(&before));
     assert_passed(&optimized);
     assert_eq!(differences(&before.grid, &optimized.simulation.grid), 0);
     assert!(saved_minutes(&optimized) > 0.1, "{}", optimized.gcode);
     // What is left of the groove's line keeps its speed, 900 mm/min.
-    let piece = optimized.gcode.lines().find(|l| l.starts_with("G1 X")).expect(&optimized.gcode);
-    let words: Vec<f64> = piece.split([' ', 'X', 'F']).filter_map(|w| w.parse().ok()).collect();
-    let [x, f] = words[..] else { panic!("{piece:?} in {}", optimized.gcode) };
-    assert!((f - 900.0 / (x + 5.0)).abs() < 1e-4, "{piece:?}");
+    let piece = optimized.gcode.lines().find(|l| l.starts_with("G1 Y")).expect(&optimized.gcode);
+    let words: Vec<f64> = piece.split([' ', 'Y', 'F']).filter_map(|w| w.parse().ok()).collect();
+    let [y, f] = words[..] else { panic!("{piece:?} in {}", optimized.gcode) };
+    assert!((f - 900.0 / (y + 10.0)).abs() < 1e-4, "{piece:?}");
 }
 
 /// The program in G93: each feed move with the minutes that its F gives it.
@@ -1600,7 +1601,10 @@ fn the_recommended_retract_height_is_the_highest_the_original_states() {
 
 #[test]
 fn relinks_go_up_to_the_retract_height_of_the_job() {
-    let mut job = job("T1 M6\nG0 X-15 Y0 Z12\nG0 Z2\nG1 Z-1 F300\nG1 X-13\nG1 Y20\nG1 X35\nG1 Y0\nG1 X15\n");
+    let mut job = job(
+        "T1 M6\nG0 X10 Y-18 Z12\nG0 Z2\nG1 Z-1 F300\nG1 Y-16\nG1 X-30\nG1 Y-30\nG1 X40\n\
+         G1 Y-9\nG1 X10\nG1 Y0\n",
+    );
     for (given, used) in [(None, "G0 Z12\n"), (Some(4.0), "G0 Z4\n"), (Some(14.0), "G0 Z14\n")] {
         job.optimize.retract_z = given;
         let (_, optimized) = optimize(&job);
@@ -1748,7 +1752,7 @@ fn what_the_optimizer_makes_stays_in_bounds() {
 /// Into a cylinder of diameter 10 on the centerline and out again, so that a
 /// program that is otherwise all air is optimized. It states A: a cut before that
 /// is known would end the optimizing.
-const CUT: &str = "G0 X-15 Y0 Z4 A0\nG1 X2\nG0 Z30\n";
+const CUT: &str = "G0 X-15 Y0 Z30 A0\nG0 Z4\nG1 X2\nG0 Z30\n";
 
 /// After a return_a or drop_turns line the turns that were skipped before it are
 /// still on the table, which the program no longer sees.
@@ -1982,6 +1986,64 @@ fn a_run_stops_with_the_first_problem_of_its_kind() {
     let error = job.simulate(&Watch::default()).unwrap_err();
     assert!(error.message.contains("voxel size"), "{error}");
     assert_eq!(job.optimize(&before, &Watch::default()).unwrap_err(), error);
+}
+
+// the bar past the X ends of the stock
+
+/// Plunges beside the 20 x 10 x 5 block and goes into its middle at depth.
+const BESIDE_AND_IN: &str = "T1 M6\nG0 X10 Y-10 Z5\nG0 Z-1\nG1 Y0 F600\n";
+
+/// The bar may go on past the block, so only what the program has cut there
+/// is air: the first pass out of either end stays a feed move, the passes
+/// over it again do not.
+#[test]
+fn past_an_end_only_what_was_cut_is_made_a_g0() {
+    for far in ["X40", "X-20"] {
+        // Three rows that overlap, then the middle one again, out and back,
+        // higher up: at the same depth the floor would be in the air margin.
+        let rows = format!("G1 {far}\nG1 Y1.5\nG1 X10\nG1 Y-1.5\nG1 {far}\n");
+        let again = format!("G1 Y0\nG1 Z-0.25\nG1 X10\nG1 {far}\n");
+        let gcode = format!("{BESIDE_AND_IN}{rows}{again}G0 Z5\n");
+        let (before, optimized) = optimize(&job(&gcode));
+        let fates = line_fates(&before.program, &optimized.plan);
+        let shown = &optimized.gcode;
+        for line in [4, 6, 8] {
+            assert_eq!(fates[line], LineFate::Kept, "{far}, line {line}: {shown}");
+        }
+        for line in [11, 12] {
+            assert_ne!(fates[line], LineFate::Kept, "{far}, line {line}: {shown}");
+        }
+        assert_passed(&optimized);
+        assert!(saved_minutes(&optimized) > 0.0, "{far}: {}", optimized.gcode);
+    }
+}
+
+/// An analysis that says nothing of the bar makes G0 through it, as a wrong
+/// planner would. The verification simulates the bar itself, and fails.
+#[test]
+fn a_g0_through_the_uncut_bar_fails_the_verification() {
+    for far in ["X40", "X-20"] {
+        let job = job(&format!("{BESIDE_AND_IN}G1 {far}\nG0 Z5\n"));
+        let mut before = simulate(&job);
+        before.analysis.past_ends.fill(Class::Air);
+        let optimized = job.optimize(&before, &Watch::default()).unwrap();
+        assert!(!optimized.report.passed, "{far}: {}", optimized.gcode);
+        assert!(!optimized.report.new_rapid_cuts.is_empty(), "{far}: {:?}", optimized.report);
+    }
+}
+
+#[test]
+fn past_an_end_beside_and_above_the_bar_is_air() {
+    for there in ["G1 Y-10\n", "G0 Z5\nG1 Z1 F600\n"] {
+        for far in ["X40", "X-20"] {
+            let gcode = format!("{BESIDE_AND_IN}{there}G1 {far}\nG0 Z5\n");
+            let (before, optimized) = optimize(&job(&gcode));
+            let line = before.program.lines.len() - 2;
+            let fate = line_fates(&before.program, &optimized.plan)[line];
+            assert_ne!(fate, LineFate::Kept, "{there}{far}: {}", optimized.gcode);
+            assert_passed(&optimized);
+        }
+    }
 }
 
 // a program that never touches the stock

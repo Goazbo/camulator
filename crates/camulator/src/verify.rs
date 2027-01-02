@@ -17,6 +17,8 @@
 //! output that no G0 cut in the original. Where the output goes outside the
 //! stock, no voxel shows it: that is checked by bounds.rs.
 //!
+//! The stock may go on past its X ends: there too, no G0 may cut anew.
+//!
 //! The grids come in slabs, layers along X, so that a large stock need not be
 //! held at once. A slab holds HALO layers more on each side, which the
 //! neighborhoods at its ends look into.
@@ -48,9 +50,10 @@ pub struct Report {
     /// Most differing voxels in the 5 x 5 x 5 block around any differing one.
     /// Fails above 12.
     pub largest_cluster: u64,
-    /// Lines in the new program whose G0 is the first to cut a voxel that no
-    /// G0 cut first in the original. Compared voxel by voxel, so it needs no
-    /// mapping between the two programs. Fails.
+    /// Lines in the new program whose G0 is the first to cut a voxel, of the
+    /// stock or of the bar past its ends, that no G0 cut first in the original.
+    /// Compared voxel by voxel, so it needs no mapping between the two
+    /// programs. Fails.
     pub new_rapid_cuts: Vec<LineId>,
     /// Lines in the new program that go or cut where the original never did:
     /// see verify/bounds.rs. Fails.
@@ -123,9 +126,7 @@ impl Comparison {
         progress: &dyn Progress,
     ) -> Result<()> {
         let (a, b) = (original.grid, output.grid);
-        if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
-            return Err(Error::new("cannot compare: the voxel grids differ in size or position"));
-        }
+        same_place(a, b)?;
         let compared = Slab { original, output, tools, progress };
         let [nx, ny, nz] = a.dims();
         let differences_before = self.surface_differences + self.deep_differences;
@@ -243,6 +244,35 @@ impl Comparison {
         Ok(false)
     }
 
+    /// Takes in a slab of the bar past an end of the stock, in the original and
+    /// the output. Its shape is not compared, only that no G0 cuts it anew.
+    pub fn add_past_end(
+        &mut self,
+        original: Simulated,
+        output: Simulated,
+        tools: &ToolMap,
+        progress: &dyn Progress,
+    ) -> Result<()> {
+        let (a, b) = (original.grid, output.grid);
+        same_place(a, b)?;
+        let compared = Slab { original, output, tools, progress };
+        let [nx, ny, nz] = a.dims();
+        for x in 0..nx {
+            if progress.cancelled() {
+                return Err(Error::new("cancelled"));
+            }
+            for y in 0..ny {
+                for z in 0..nz {
+                    let voxel = Compared { at: [x, y, z], was: a.get(x, y, z), is: b.get(x, y, z) };
+                    if let Some(segment) = rapid(compared.output.segments, voxel.is) {
+                        self.note_new_rapid(&compared, segment, voxel)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The verdict, after all slabs. `out_of_bounds` is what `bounds` found.
     pub fn report(
         self,
@@ -268,6 +298,14 @@ impl Comparison {
             minutes_after: minutes(after_segments),
         }
     }
+}
+
+/// An error for grids of different size or position.
+fn same_place(a: &VoxelGrid, b: &VoxelGrid) -> Result<()> {
+    if a.dims() != b.dims() || a.size() != b.size() || a.origin() != b.origin() {
+        return Err(Error::new("cannot compare: the voxel grids differ in size or position"));
+    }
+    Ok(())
 }
 
 /// The G0 segment with this id, if the voxel value is one.
