@@ -152,6 +152,12 @@ main { flex: 1; min-height: 0; display: grid; grid-template-columns: 310px minma
   #percentiles button { padding: 0 5px; }
 }
 
+/* With the two programs side by side, their panel takes more. */
+main.diff { grid-template-columns: 310px minmax(300px, 1fr) clamp(560px, 46vw, 820px); }
+@media (max-width: 1100px) {
+  main.diff { grid-template-columns: 260px minmax(0, 1fr) 48vw; }
+}
+
 /* The setup panel */
 #setup {
   overflow-y: auto;
@@ -288,6 +294,48 @@ fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
 .row.Slowed i { color: var(--warn); font-weight: bold; }
 .row.Deleted > span, .row.Deleted > span * { color: var(--dim); }
 .row.Deleted > span { text-decoration: line-through; }
+
+/* The two programs side by side: a row is two cells, each half as wide. Tags
+   and the signs before them say what became of a line, the tints only help. */
+#diffBar .bar { padding: var(--s1) var(--s2); }
+#changeCount { font-variant-numeric: tabular-nums; }
+/* The gutter of the list is kept free here too, so that the halves match. */
+#diffHead, main.diff #gcode { scrollbar-gutter: stable; }
+main.diff #gcode { overflow-x: hidden; }
+#diffHead {
+  display: flex;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--edge);
+}
+#diffHead b { flex: 1 1 0; padding: 1px var(--s2); font-size: 12px; }
+#diffHead b + b, .cell.new { border-left: 1px solid var(--edge); }
+.row.pair { width: 100%; }
+.cell { display: flex; flex: 1 1 0; min-width: 0; }
+.cell b { width: 48px; }
+.cell i { flex: none; width: 44px; font-style: normal; }
+.cell > span { overflow: hidden; text-overflow: ellipsis; }
+.cell.blank {
+  background: repeating-linear-gradient(135deg, transparent 0 4px, var(--line) 4px 5px);
+}
+.cell.Split, .cell.Slowed { background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.cell.MadeRapid { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.cell.Deleted { background: color-mix(in srgb, var(--bad) 13%, transparent); }
+.cell.Inserted { background: color-mix(in srgb, var(--good) 14%, transparent); }
+.cell.Altered { background: color-mix(in srgb, var(--dim) 14%, transparent); }
+.cell.Split i, .cell.Slowed i { color: var(--warn); }
+.cell.MadeRapid i { color: var(--accent); }
+.cell.Deleted i { color: var(--bad); }
+.cell.Inserted i { color: var(--good); }
+.cell.Slowed i { font-weight: bold; }
+.cell.Deleted > span, .cell.Deleted > span * { color: var(--dim); }
+.cell.Deleted > span { text-decoration: line-through; }
+/* Words that the line on the other side does not have. */
+.row .differs { font-weight: bold; text-decoration: underline; }
+.cell.marked { background: var(--marked); box-shadow: inset 3px 0 var(--over); }
+/* The selection shows on both halves. */
+.row.pair.selected { box-shadow: inset 3px 0 var(--accent), inset 0 0 0 1px var(--accent); }
+.row.pair.selected .cell:not(.blank) { background: var(--selected); }
 
 /* The results, under the gcode */
 #results {

@@ -12,7 +12,7 @@ mod common;
 use std::path::Path;
 
 use camulator::analysis::{Analysis, Class, SegmentResult};
-use camulator::emit::emit;
+use camulator::emit::{emit, emit_with_origins, Origin};
 use camulator::gcode::{parse, ControllerState, Line, LineContent, Motion, Move, Program};
 use camulator::geom::{Axes, Pose};
 use camulator::gcode::{Dialect, Feed, Firmware};
@@ -520,11 +520,48 @@ fn without_a(line: &str) -> String {
     out
 }
 
+/// Each line of the output has an origin, in the order of the input; a kept one
+/// is its input line, and every line outside the edits is kept.
+#[track_caller]
+fn assert_origins_fit(text: &str, edits: &[Edit], machine: &Machine) {
+    let before = program_on(text, machine);
+    let plan = Plan { edits: edits.to_vec(), ..Plan::default() };
+    let emitted = emit_with_origins(&before, &plan, machine).unwrap();
+    let out: Vec<&str> = emitted.text.split_inclusive('\n').collect();
+    let context = || format!("input:\n{text}\noutput:\n{}\n{:?}", emitted.text, emitted.origins);
+    assert_eq!(emitted.origins.len(), out.len(), "{}", context());
+    assert!(emitted.origins.windows(2).all(|pair| pair[0].line() <= pair[1].line()), "{}", context());
+
+    // Skipped turns change the A words of kept lines.
+    let turns = edits
+        .iter()
+        .any(|e| matches!(e.replacement, Replacement::Relink { turns, .. } if turns != 0));
+    let trimmed = |line: &str| {
+        let line = line.trim_end_matches(&['\r', '\n'][..]).to_string();
+        if turns { without_a(&line) } else { line }
+    };
+    let mut kept = vec![0; before.lines.len()];
+    for (&origin, line) in emitted.origins.iter().zip(&out) {
+        let Origin::Kept(id) = origin else { continue };
+        kept[id as usize] += 1;
+        let input = &before.lines[id as usize];
+        let mut forms = with_arc_code(&before, input);
+        forms.push(input.text.clone());
+        let same = forms.iter().any(|form| trimmed(form) == trimmed(line));
+        assert!(same, "line {id} is not kept as {line:?}\n{}", context());
+    }
+    let touched = touched(&before, edits);
+    for (id, &count) in kept.iter().enumerate() {
+        assert!(count <= 1 && (touched[id] || count == 1), "line {id} kept {count} times\n{}", context());
+    }
+}
+
 /// Parses the output and compares it with the original and the plan.
 #[track_caller]
 fn check_on(text: &str, edits: &[Edit], machine: &Machine) -> String {
     let before = program_on(text, machine);
     let out = emitted_on(text, edits, machine);
+    assert_origins_fit(text, edits, machine);
     let after = parse(&out, ZERO, &machine.dialect)
         .unwrap_or_else(|e| panic!("output does not parse: {e}\n{out}"));
     let context = |what: &str| format!("{what}\ninput:\n{text}\noutput:\n{out}\nedits: {edits:?}");
@@ -722,6 +759,80 @@ fn assert_exact_output(cases: &[(&str, &str, Edit, &str)]) {
     for (name, text, edit, expected) in cases {
         assert_eq!(emitted(text, std::slice::from_ref(edit)), *expected, "{name}");
     }
+}
+
+// ---------------------------------------------------------------- where the lines come from
+
+/// The origins as "k0 n1 n1 k2": kept, new, and the input line.
+fn origins_of(text: &str, edits: &[Edit]) -> (String, String) {
+    let plan = Plan { edits: edits.to_vec(), ..Plan::default() };
+    let emitted = emit_with_origins(&program(text), &plan, &machine()).unwrap();
+    let origins: Vec<String> = emitted
+        .origins
+        .iter()
+        .map(|origin| match origin {
+            Origin::Kept(line) => format!("k{line}"),
+            Origin::New(line) => format!("n{line}"),
+        })
+        .collect();
+    (emitted.text, origins.join(" "))
+}
+
+#[test]
+fn every_line_of_the_output_has_its_origin() {
+    let slow = |m| edit((m, 0.0), (m, 1.0), Replacement::Slow { feed: Feed::Speed(100.0) });
+    let cases: &[(&str, &str, Vec<Edit>, &str, &str)] = &[
+        ("no change", "G1 X1 F600\n(a)\nX2\n", vec![], "G1 X1 F600\n(a)\nX2\n", "k0 k1 k2"),
+        (
+            "G0 in place",
+            "F600\nG1 X10\nX20\n",
+            vec![rapid((0, 0.0), (0, 1.0))],
+            "F600\nG0 X10\nG1\nX20\n",
+            "k0 n1 n1 k2",
+        ),
+        (
+            "split into parts",
+            "F600\nG1 X10\n",
+            vec![rapid((0, 0.25), (0, 0.75))],
+            "F600\nG1 X2.5\nG0 X7.5\nG1 X10\n",
+            "k0 n1 n1 n1",
+        ),
+        (
+            "slowed",
+            "G1 X10 F600\nX20\n",
+            vec![slow(0)],
+            "G1 X10 F100\nF600\nX20\n",
+            "n0 n0 k1",
+        ),
+        (
+            "a relink of several lines, with a comment among them",
+            "G0 Z5\nG1 Z0 F600\nX10\n(a)\nX20\nX30\nX40\n",
+            vec![relink_at((2, 0.0), (4, 1.0), 10.0, 1.0)],
+            "G0 Z5\nG1 Z0 F600\nG0 Z10\nG0 X30\nG0 Z1\nG1 Z0 F150\n(a)\nF600\nX40\n",
+            "k0 k1 n2 n2 n2 n2 k3 n3 k6",
+        ),
+        (
+            "CRLF, and a last line without an ending",
+            "F600\r\nG1 X10\r\nX20",
+            vec![rapid((0, 0.0), (0, 1.0))],
+            "F600\r\nG0 X10\r\nG1\r\nX20",
+            "k0 n1 n1 k2",
+        ),
+    ];
+    for (name, text, edits, expected, origins) in cases {
+        let (out, got) = origins_of(text, edits);
+        assert_eq!(out, *expected, "{name}");
+        assert_eq!(got, *origins, "{name}");
+    }
+}
+
+#[test]
+fn a_kept_line_with_turns_taken_off_is_still_kept() {
+    let text = "G0 Z5\nG1 Z0 F600\nX10 A720\nX20 A730\n";
+    let turned = Replacement::Relink { clear_z: 10.0, plunge_from_z: 1.0, plunge_feed: 150.0, turns: 2 };
+    let (out, origins) = origins_of(text, &[edit((2, 0.0), (2, 1.0), turned)]);
+    assert!(out.ends_with("X20 A10\n"), "{out}");
+    assert!(origins.ends_with("k3"), "{origins}");
 }
 
 #[test]

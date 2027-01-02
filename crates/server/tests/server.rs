@@ -1444,7 +1444,7 @@ fn optimize_removes_the_air_and_nothing_else() {
     let server = Server::new();
     server.optimize(&job_across(AIR_ACROSS));
     let optimized = server.fetch("/api/optimized");
-    assert_keys(&optimized, &["report", "fates", "warnings"]);
+    assert_keys(&optimized, &["report", "fates", "origins", "warnings"]);
     assert_eq!(optimized["warnings"], json!([]));
     assert_eq!(optimized["fates"], json!(["Kept", "Kept", "Kept", "Kept", "Split", "Kept"]));
     let report = &optimized["report"];
@@ -1474,6 +1474,10 @@ fn optimize_removes_the_air_and_nothing_else() {
     let text = String::from_utf8(file.body).unwrap();
     assert!(text.starts_with("(Nut – Ø4)\nT1 M6\nG0 X0 Y-15 Z5\nG0 Z-1\nG0 Y-4\n"), "{text}");
 
+    // Lines 0 to 3 are kept, new ones stand for line 4, then line 5 is kept.
+    let new_lines = text.lines().count() as i64 - 5;
+    assert_eq!(optimized["origins"], json!([[0, 4], [4, -new_lines], [5, 1]]), "{text}");
+
     // The job is still the original, and the same stock is left.
     assert_eq!(server.fetch("/api/job"), job_across(AIR_ACROSS));
     assert_eq!(mesh(&server, "?which=after").positions, mesh(&server, "").positions);
@@ -1488,6 +1492,7 @@ fn optimize_removes_the_air_and_nothing_else() {
     server.get("/api/optimized/gcode?override=maybe").error(400);
     let optimized = server.fetch("/api/optimized");
     assert_eq!(optimized["fates"], json!(vec!["Kept"; 9]));
+    assert_eq!(optimized["origins"], json!([[0, 9]]));
 
     // It cuts before the program says where the tool is.
     server.optimize(&job("T1 M6\nG91\nG1 Z-12 F600\nG1 X10\n"));

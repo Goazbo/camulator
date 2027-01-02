@@ -50,7 +50,7 @@ export function createResults(app) {
 
   // What of the optimization is loaded.
   let optimized = null;    // see report.js
-  let optimizedText = null; // the promise of the optimized program, once asked for
+  let diffShown = null;    // the promise of showing both programs, if they differ
 
   // What is shown.
   let after = false;       // the optimized stock and program, not those before
@@ -237,8 +237,9 @@ export function createResults(app) {
   /// Links to lines of the optimized program.
   const optimizedButtons = (numbers) => numbers.slice(0, LISTED).map((line) =>
     linkButton(`line ${line + 1}`, async () => {
-      await setWhich(true);
-      gcode.choose(line);
+      setWhich(true);
+      await diffShown;
+      gcode.chooseNew(line);
     }));
 
   // The tabs under the gcode.
@@ -462,6 +463,7 @@ export function createResults(app) {
     //   new_rapid_cuts, out_of_bounds: [line of the new program], minutes_before, minutes_after,
     //   highest_loads_before, highest_loads_after: {tool: load}},
     //  fates: [for each line of the program: "Kept", "Split", "MadeRapid", "Deleted" or "Slowed"],
+    //  origins: where the lines of the new program come from, see diff.js,
     //  warnings: [{line, message}]}
     const answer = await getJson("/api/optimized");
     if (asked !== optimizationNumber) return;
@@ -470,45 +472,41 @@ export function createResults(app) {
     $("#before").disabled = $("#after").disabled = false;
     drawReport();
     gcode.setFates(answer.fates);
+    if (!optimized.unchanged) diffShown = showDiff(answer.origins, asked);
   }
 
-  /// Puts the optimized program into the list, loading it the first time.
-  async function showOptimizedText() {
-    const asked = optimizationNumber;
+  /// Loads the optimized program, and shows it beside the original.
+  async function showDiff(origins, asked) {
     try {
       // override: it is only looked at here, also when it failed verification.
-      optimizedText ??= request("GET", "/api/optimized/gcode?override=true")
-        .then((response) => response.text());
-      const text = await optimizedText;
-      if (asked === optimizationNumber && after) gcode.showOptimized(text);
+      const response = await request("GET", "/api/optimized/gcode?override=true");
+      const text = await response.text();
+      if (asked === optimizationNumber) gcode.setDiff(text, origins);
     } catch (error) {
-      optimizedText = null;
       if (error.status !== 409) app.message(error.message);
     }
   }
 
-  /// Shows the stock and the program before or after optimizing. Resolves when
-  /// the list has the program.
+  /// Shows the stock before or after optimizing.
   function setWhich(wantsAfter) {
     after = wantsAfter;
     $("#before").ariaPressed = String(!after);
     $("#after").ariaPressed = String(after);
     highlight(0, 0);
     $("#pickInfo").textContent = after ? "The optimized stock has no slider, load colors or links." : "";
-    if (!after) gcode.showOptimized(null);
     drawSliderText();
     colorStock();
     showMesh();
     paths.load();
-    return after ? showOptimizedText() : Promise.resolve();
   }
 
   function dropOptimized() {
     haveOptimized = false;
     optimizationNumber++;
-    optimized = optimizedText = null;
+    optimized = diffShown = null;
     $("#before").disabled = $("#after").disabled = true;
     drawReport();
+    gcode.setDiff(null);
     gcode.setFates([]);
     if (after) setWhich(false);
   }

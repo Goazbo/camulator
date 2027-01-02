@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::{Analysis, Class, Settings};
-use crate::emit::emit;
+use crate::emit::{emit_with_origins, Emitted, Origin};
 use crate::files::{file_error, read_json, replace_file};
 use crate::gcode::{parse, Program};
 use crate::geom::{Axes, Error, Result};
@@ -73,6 +73,8 @@ impl Simulation {
 pub struct Optimized {
     /// The new program.
     pub gcode: String,
+    /// Where each of its lines comes from in the original.
+    pub origins: Vec<Origin>,
     /// What is changed in which line of the original.
     pub plan: Plan,
     /// Of the new program.
@@ -148,7 +150,8 @@ impl Job {
             &self.stock,
             &self.optimize,
         )?;
-        let gcode = emit(&before.program, &changes, &self.machine)?;
+        let Emitted { text: gcode, origins } =
+            emit_with_origins(&before.program, &changes, &self.machine)?;
 
         // Read it back as a controller would and simulate it beside the
         // original, to compare the two.
@@ -174,6 +177,7 @@ impl Job {
         let retract_heights = heights(&before.program, &self.machine, &self.stock);
         Ok(Optimized {
             gcode,
+            origins,
             plan: changes,
             simulation,
             report,

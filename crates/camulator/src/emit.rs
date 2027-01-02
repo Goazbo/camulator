@@ -44,12 +44,38 @@ use line::{ending, fitted, number, with_code};
 use state::OutputState;
 use turns::TurnsBehind;
 
+/// Where a line of the output comes from, by the number of an input line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Origin {
+    /// This input line, kept: as it was, or nearly.
+    Kept(LineId),
+    /// A new line, written in place of this input line, or before or after it.
+    New(LineId),
+}
+
+impl Origin {
+    pub fn line(self) -> LineId {
+        match self {
+            Origin::Kept(line) | Origin::New(line) => line,
+        }
+    }
+}
+
+/// The new program, and one origin for each of its lines. Their input lines
+/// never go back, and each is Kept at most once.
+pub struct Emitted {
+    pub text: String,
+    pub origins: Vec<Origin>,
+}
+
 struct Writer<'a> {
     program: &'a Program,
     machine: &'a Machine,
 
     // The text so far.
     out: String,
+    /// Of each line in `out`.
+    origins: Vec<Origin>,
     newline: &'static str,
     /// The input line that new lines replace.
     source: LineId,
@@ -76,8 +102,15 @@ const NO_AXES: AxisSet = AxisSet::NONE;
 /// byte for byte. Otherwise the program must be in mm. Coordinates are written
 /// with the G92 shift that applies at that line.
 pub fn emit(program: &Program, plan: &Plan, machine: &Machine) -> Result<String> {
+    Ok(emit_with_origins(program, plan, machine)?.text)
+}
+
+/// `emit`, which also tells where each line comes from.
+pub fn emit_with_origins(program: &Program, plan: &Plan, machine: &Machine) -> Result<Emitted> {
     if plan.edits.is_empty() {
-        return Ok(program.lines.iter().map(|line| line.text.as_str()).collect());
+        let text = program.lines.iter().map(|line| line.text.as_str()).collect();
+        let origins = program.lines.iter().map(|line| Origin::Kept(line.id)).collect();
+        return Ok(Emitted { text, origins });
     }
     check_plan(program, plan, machine)?;
     let mut writer = Writer::new(program, machine);
@@ -125,6 +158,7 @@ impl<'a> Writer<'a> {
             program,
             machine,
             out: String::new(),
+            origins: Vec::new(),
             newline: if newline.is_empty() { "\n" } else { newline },
             source: 0,
             output: OutputState::new(),
@@ -133,7 +167,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn finish(mut self) -> String {
+    fn finish(mut self) -> Emitted {
         let input_ends_open = self
             .program
             .lines
@@ -146,7 +180,7 @@ impl<'a> Writer<'a> {
                 self.out.truncate(last);
             }
         }
-        self.out
+        Emitted { text: self.out, origins: self.origins }
     }
 
     /// Writes an input line that no edit covers. It is changed only where the
@@ -165,7 +199,7 @@ impl<'a> Writer<'a> {
             },
             None => turned,
         };
-        self.put(&written);
+        self.put(&written, Origin::Kept(line.id));
         self.follow_ending(line);
         Ok(())
     }
@@ -225,7 +259,8 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes the text of a line, which the output's controller then takes in.
-    fn put(&mut self, text: &str) {
+    fn put(&mut self, text: &str, origin: Origin) {
+        self.origins.push(origin);
         self.output.modes.read(text, self.machine.dialect.firmware.own_rapid_feed());
         self.out.push_str(text);
     }
@@ -233,7 +268,10 @@ impl<'a> Writer<'a> {
     fn push_words(&mut self, words: &[String]) -> Result<()> {
         match fitted(words, self.machine) {
             Some(line) => {
-                self.put(&line);
+                // Lines of a relink may be kept between new ones: never back
+                // before them.
+                let before = self.origins.last().map_or(0, |origin| origin.line());
+                self.put(&line, Origin::New(self.source.max(before)));
                 self.out.push_str(self.newline);
                 Ok(())
             }

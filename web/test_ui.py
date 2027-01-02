@@ -757,7 +757,7 @@ def slow_down_over_reloads(b):
             .every((s) => document.querySelector(s).matches(':disabled')); })()""")
     assert locked, "not locked during a run"
     status(b, "Optimized")
-    b.wait("document.querySelector('#report table') && document.querySelector('#line6.Slowed')")
+    b.wait("document.querySelector('#report table') && document.querySelector('#line6 .old.Slowed')")
     assert selected_tab(b) == "optimization"
     assert not disabled(b, "#slowOn") and not disabled(b, "#slowLimit")
     assert text(b, "#line6 i") == "slow"
@@ -771,7 +771,7 @@ def slow_down_over_reloads(b):
     b.wait("document.querySelector('#report').textContent.includes('Highest load of T1 after')")
     assert value(b, "#slowLimit") == "100"
     # The marks of the lines come back too.
-    b.wait("document.querySelector('#line8.Deleted')")
+    b.wait("document.querySelector('#line8 .old.Deleted')")
 
 
     # Off again: nothing is slowed, and the report no longer speaks of loads.
@@ -1704,7 +1704,7 @@ def optimize_and_save(b, work):
     b.wait("document.querySelector('#fileInfo').textContent")
     assert not disabled(b, "#simulate") and not disabled(b, "#save")
     b.js("document.querySelector('#gcode').scrollTop = 0")
-    b.wait("document.querySelector('#line8.Deleted') && document.querySelector('#line19.Deleted')")
+    b.wait("document.querySelector('#line8 .old.Deleted') && document.querySelector('#line19 .old.Deleted')")
     b.shot("fates")
 
     # The saved file has the name of the opened one.
@@ -2185,17 +2185,11 @@ def job_files(b, work):
     looks(b, "job")
 
 
-def listed_lines(b):
-    """The lines of the gcode list that are drawn, by their number."""
-    return dict(b.js("""[...document.querySelectorAll('#gcode .row')]
-        .map((row) => [Number(row.dataset.line), row.querySelector('span').textContent])"""))
-
-
 def shows(b, lines):
     """Waits until the list shows this program."""
     b.wait(f"""(() => {{ const lines = {json.dumps(lines)};
         const rows = [...document.querySelectorAll('#gcode .row')];
-        const same = (row) => row.querySelector('span').textContent === lines[row.dataset.line];
+        const same = (row) => row.querySelector('span').textContent === lines[row.dataset.row];
         return rows.length && rows.every(same)
             && document.querySelector('#gcode > div').style.height
             === `${{18 * lines.length}}px`; }})()""", 10)
@@ -2205,10 +2199,50 @@ def pressed_which(b):
     return b.js("document.querySelector('#which [aria-pressed=true]').id")
 
 
-def new_program(b, work):
-    """With "After" the list shows the optimized program."""
+def all_rows(b):
+    """Every row of the diff, from one end to the other, as [old number, old
+    text, new number, new text, changed]; a blank side is null, null. The two
+    halves of each row are at the same height."""
+    rows = b.js("""(async () => { const list = document.querySelector('#gcode'), found = {};
+        const height = parseInt(list.firstElementChild.style.height);
+        for (let top = 0; top < height; top += list.clientHeight) {
+            list.scrollTop = top;
+            list.onscroll();
+            for (const row of list.querySelectorAll('.row')) {
+                const side = (cell) => cell.classList.contains('blank') ? [null, null]
+                    : [cell.querySelector('b').textContent - 1, cell.querySelector('span').textContent];
+                const [old, neu] = row.children;
+                if (old.offsetTop !== neu.offsetTop || Math.abs(old.offsetWidth - neu.offsetWidth) > 1
+                    || row.offsetTop !== 18 * row.dataset.row) return "not aligned";
+                found[row.dataset.row] = [...side(old), ...side(neu), row.classList.contains('changed')];
+            }
+        }
+        list.scrollTop = 0;
+        return Array.from({length: height / 18}, (_, r) => found[r]); })()""")
+    assert rows != "not aligned" and all(rows), rows
+    return rows
+
+
+def selected_row(b):
+    return b.js("Number(document.querySelector('#gcode .row.selected')?.dataset.row ?? -1)")
+
+
+def kept_pairs(runs):
+    """{new line: original line} of the kept lines, from the server's runs."""
+    pairs, new = {}, 0
+    for line, n in runs:
+        for step in range(abs(n)):
+            if n > 0:
+                pairs[new] = line + step
+            new += 1
+    return pairs
+
+
+def side_by_side(b, work):
+    """After optimizing, the original and the new program are side by side."""
     open_page(b, work, pocket)
     simulate(b)
+    assert not b.js("!!document.querySelector('main.diff')") and not seen(b, "#diffBar")
     # The server finds neither here, so the page is told.
     b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
         const answer = await real(url, options);
@@ -2218,102 +2252,173 @@ def new_program(b, work):
         body.report.out_of_bounds = [30];
         return new Response(JSON.stringify(body)); }; })()""")
     run(b, "#optimize", "Optimized")
+    b.wait("document.querySelector('main.diff .row.pair') && document.querySelector('#report table')")
+    assert seen(b, "#diffBar")
 
-    # Before: the program with its marks. After: the new one, without.
-    b.wait("document.querySelector('#line8.Deleted')")
     old = program("gen_3axis_pocket_air.nc").splitlines()
     new = b.js("fetch('/api/optimized/gcode?override=true').then((r) => r.text())").splitlines()
+    runs = b.js("fetch('/api/optimized').then((r) => r.json()).then((j) => j.origins)")
     assert old != new
-    shows(b, old)
 
-    b.click("#after")
-    shows(b, new)
-    assert not b.js("!!document.querySelector('#gcode :is(.Deleted, .MadeRapid, .Split, .marked)')")
-    assert not any(b.js("[...document.querySelectorAll('#gcode .row i')].map((e) => e.textContent)"))
+    # Each side has all its lines, in order and with its own numbers.
+    rows = all_rows(b)
+    assert [r[0] for r in rows if r[0] is not None] == list(range(len(old)))
+    assert [r[2] for r in rows if r[2] is not None] == list(range(len(new)))
+    assert all(r[0] is None or old[r[0]] == r[1] for r in rows)
+    assert all(r[2] is None or new[r[2]] == r[3] for r in rows)
+    # Kept lines are on the row of their original; changed rows are those that differ.
+    pairs = kept_pairs(runs)
+    row_of_new = {r[2]: r for r in rows if r[2] is not None}
+    assert all(row_of_new[j][0] == i for j, i in pairs.items())
+    assert all(r[4] == (r[1] != r[3]) for r in rows)
+    assert any(r[2] is None for r in rows)
+    # What happened is said in words, not by color alone.
+    assert b.js("""[...document.querySelectorAll('.row.changed .cell:not(.blank) i')]
+        .every((e) => e.textContent)""")
+
+    # Runs of changed rows are one change each.
+    starts = [i for i, r in enumerate(rows) if r[4] and (i == 0 or not rows[i - 1][4])]
+    count = len(starts)
+    assert count > 2, count
+    counter = lambda: text(b, "#changeCount")
+    assert counter() == f"{count} changes", counter()
+    b.click("#nextChange")
+    assert selected_row(b) == starts[0] and counter() == f"change 1 of {count}"
+    b.click("#prevChange")  # there is none before the first
+    assert selected_row(b) == starts[0]
+    b.click("#nextChange")
+    b.click("#nextChange")
+    assert selected_row(b) == starts[2] and counter() == f"change 3 of {count}"
+    assert seen(b, "#gcode .row.selected")
+    b.click("#prevChange")
+    assert selected_row(b) == starts[1]
+    # The same by keyboard, and the buttons are reached by it.
     b.js("document.querySelector('#gcode').focus()")
-    b.key("End", 35)
-    b.wait(f"document.querySelector('#line{len(new) - 1}.selected')")
-    b.key("Home", 36)
-    b.click("#line2")
-    b.wait("document.querySelector('#line2.selected')")
+    b.key("n", 78)
+    assert selected_row(b) == starts[2]
+    b.key("p", 80)
+    assert selected_row(b) == starts[1]
+    assert b.tab(back=True) == "nextChange" and b.tab(back=True) == "prevChange"
+    for _ in range(count):
+        b.js("document.querySelector('#nextChange').click()")
+    assert selected_row(b) == starts[-1] and counter() == f"change {count} of {count}"
+    b.shot("diff_last_change")
+
+    # A line chosen on either side: the view follows the original one.
+    b.js("document.querySelector('#gcode').scrollTop = 0")
+    b.wait("document.querySelector('#line8 .old.Deleted')")
+    b.click("#line5 .old")
+    b.wait("document.querySelector('#line5.selected')")
+    assert text(b, "#pickInfo").startswith("Line 6")
+    b.click("#line4 .new")
+    b.wait("document.querySelector('#line4.selected')")
+    assert text(b, "#pickInfo").startswith("Line 5"), text(b, "#pickInfo")
+    b.key("ArrowDown", 40)
+    assert selected_row(b) == 5, selected_row(b)  # from the row of line5
     # The rows are drawn anew while the button is down, as when a list still scrolls.
-    x, y = b.js("""(() => { const r = document.querySelector('#line5').getBoundingClientRect();
+    b.js("document.querySelector('#gcode').scrollTop = 0")
+    b.frames()
+    x, y = b.js("""(() => { const r = document.querySelector('#line2 .new').getBoundingClientRect();
         return [r.x + 20, r.y + r.height / 2]; })()""")
     b.call("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
     b.js("document.querySelector('#gcode').dispatchEvent(new Event('scroll'))")
     b.call("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y, button="left", clickCount=1)
-    b.wait("document.querySelector('#line5.selected')", 10)
-    b.click("#line2")
-    b.wait("document.querySelector('#line2.selected')")
-    looks(b, "after")
-    b.click("#before")
-    shows(b, old)
-    assert b.js("!!document.querySelector('#line8.Deleted')")
+    b.wait("document.querySelector('#line2.selected')", 10)
+    b.shot("diff")
 
-    # About the same place.
-    share = """(() => { const list = document.querySelector('#gcode');
-        return list.scrollTop / list.scrollHeight; })()"""
-    b.js("document.querySelector('#gcode').scrollTop = 600")
-    at = b.js(share)
+    # The stock before and after: both programs stay.
     b.click("#after")
-    shows(b, new)
-    assert abs(b.js(share) - at) < 0.05, (b.js(share), at)
-
-    # A line of the new file: its link goes to After, one of the original to Before.
+    assert pressed_which(b) == "after" and b.js("!!document.querySelector('main.diff .row.selected')")
     b.click("#before")
+
+    # A line of the new file: its link goes to the right side.
     show_tab(b, "optimization")
     for line in (3, 30):
         links = f"""[...document.querySelectorAll('#report .link')]
             .find((e) => e.textContent === 'line {line + 1}')"""
         b.click("#before")
         b.js(f"{links}.click()")
-        b.wait(f"document.querySelector('#line{line}.selected')")
-        assert pressed_which(b) == "after" and listed_lines(b)[line] == new[line]
+        b.wait(f"""document.querySelector('.row.selected .new b')?.textContent === '{line + 1}'""")
+        assert pressed_which(b) == "after"
 
     # The lines of the histogram are of the original.
     show_tab(b, "load")
     b.click("#histogram button:last-child")
-    b.wait("document.querySelector('.row.marked')")
-    assert pressed_which(b) == "before"
-    shows(b, old)
-    b.click("#after")
-    shows(b, new)
+    b.wait("document.querySelector('.cell.old.marked')")
+    assert pressed_which(b) == "before" and not b.js("!!document.querySelector('.cell.new.marked')")
     b.click("#histLines button")
-    shows(b, old)
-    assert pressed_which(b) == "before" and b.js("!!document.querySelector('.row.selected')")
+    number = text(b, "#histLines button").split(":")[0]
+    b.wait(f"document.querySelector('.row.selected .old b')?.textContent === '{number}'")
 
-    # Another file while After is shown.
-    b.click("#after")
-    shows(b, new)
+    # Two screen widths, light and dark.
+    for wide, high in ((1366, 768), (1920, 1080)):
+        b.resize(wide, high)
+        assert b.js("document.documentElement.scrollWidth <= innerWidth")
+        assert b.rect("#center")[2] >= 400, b.rect("#center")
+        b.shot(f"diff_{wide}")
+        b.scheme("dark")
+        b.shot(f"diff_{wide}_dark")
+        b.scheme("light")
+    b.call("Emulation.clearDeviceMetricsOverride")
+
+    # An edit discards the result: one list again, at the same line.
+    b.js("document.querySelector('#gcode').scrollTop = 0")
+    b.wait("document.querySelector('#line5 .old')")
+    b.click("#line5 .old")
+    b.enter(path("voxel"), 0.3)
+    b.wait("!document.querySelector('main.diff') && document.querySelector('#line5.selected')")
+    assert not seen(b, "#diffBar")
+    shows(b, old)
+    assert not b.js("!!document.querySelector('#gcode :is(.Deleted, .MadeRapid, .Split)')")
+
+    # Another file while the two are side by side.
+    run(b, "#simulate", "Simulated")
+    run(b, "#optimize", "Optimized")
+    b.wait("document.querySelector('main.diff')")
     one = work / "one.nc"
     one.write_text("G0 X1\n")
     b.files("#file", one)
     shows(b, ["G0 X1"])
-    b.wait("""document.querySelector('#after').disabled
-        && document.querySelector('#after').ariaPressed === 'false'""")
+    b.wait("!document.querySelector('main.diff') && document.querySelector('#after').disabled")
 
-    # 200000 lines of a new program, which the page is given.
-    b.files("#file", DATA / "gen_3axis_pocket_air.nc")
-    b.wait("document.querySelector('#fileInfo').textContent.includes('pocket_air')")
+    # One pass across the stock: more new lines than old, so rows with a new
+    # line alone. Choosing one follows the line that it was written for.
+    cross = work / "cross.nc"
+    cross.write_text("G21 G90 G17\nT1 M6\nM3\nG0 X-30 Y0 Z5\nG0 Z-1\nG1 X90 F600\nG0 Z5\nM5\n")
+    b.files("#file", cross)
+    b.wait("document.querySelector('#fileInfo').textContent.includes('cross.nc')")
     run(b, "#simulate", "Simulated")
-    b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) =>
-        url.startsWith("/api/optimized/gcode")
-            ? new Response(Array.from({length: 200000}, (_, i) => `G1 X${i} F600`).join("\\n"))
-            : real(url, options); })()""")
     run(b, "#optimize", "Optimized")
-    b.wait("!document.querySelector('#after').disabled")
-    took = b.js("""new Promise((done) => { const start = performance.now();
-        document.querySelector('#after').click();
-        const look = () => document.querySelector('#gcode').scrollHeight === 3600000
-            || performance.now() - start > 10000
-            ? done(performance.now() - start) : setTimeout(look, 5);
-        look(); })""")
-    print(f"200000 new lines shown after {took:.0f} ms")
-    assert took < 2000, took
-    b.click("#line3")
-    b.key("End", 35)
-    b.wait("document.querySelector('#line199999.selected')")
-    assert b.js("document.querySelectorAll('.row').length") < 100
+    b.wait("document.querySelector('main.diff .row')")
+    rows = all_rows(b)
+    alone = [r for r in rows if r[0] is None]
+    assert alone, rows
+    b.click(f"#new{alone[-1][2]} .new")
+    b.wait(f"document.querySelector('#new{alone[-1][2]}.selected')")
+    assert text(b, "#pickInfo").startswith("Line 6"), text(b, "#pickInfo")
+
+    # Nothing to improve: one list.
+    slot = work / "slot.nc"
+    slot.write_text("G21 G90 G17\nT1 M6\nM3\nG0 X-3 Y0 Z5\nG0 Z-1\nG1 X63 F600\nG0 Z5\nM5\n")
+    b.files("#file", slot)
+    b.wait("document.querySelector('#fileInfo').textContent.includes('slot.nc')")
+    run(b, "#simulate", "Simulated")
+    run(b, "#optimize", "Optimized")
+    b.wait("document.querySelector('#report').textContent.includes('file is unchanged')")
+    assert not b.js("!!document.querySelector('main.diff')") and not seen(b, "#diffBar")
+
+    # 500000 lines with a change every hundredth, put into rows.
+    took = b.js("""import('/diff.js').then(({originsOf, alignLines}) => {
+        const old = Array.from({length: 500000}, (_, i) => `G1 X${i % 9} F600`), neu = [], runs = [];
+        for (let i = 0; i < old.length; i += 100) {
+            neu.push(...old.slice(i, i + 99), 'G0 X1', 'G1');
+            runs.push([i, 99], [i + 99, -2]);
+        }
+        const start = performance.now();
+        const diff = alignLines(old, neu, originsOf(runs));
+        return [performance.now() - start, diff.left.length, diff.changes.length]; })""")
+    print(f"500000 lines put side by side in {took[0]:.0f} ms")
+    assert took[0] < 1000 and took[1:] == [505000, 5000], took
 
 
 def gcode_colors(b, work):
@@ -2465,7 +2570,7 @@ def restart(b, work):
 
 STEPS = [empty_page, setup, stock_shapes, simulation, tool_paths, view_bar, optimize_and_save, load_limit,
          library_discard, library_edit, wrong_tools, failed_verification, late_job, serious_and_change,
-         cancel_and_memory, bad_files, problems_at_fields, wrong_setup, job_files, new_program, gcode_colors,
+         cancel_and_memory, bad_files, problems_at_fields, wrong_setup, job_files, side_by_side, gcode_colors,
          long_program, four_axis, several_tools, inverse_time_feed, machine_of_the_job, machine_profiles,
          restart]
 

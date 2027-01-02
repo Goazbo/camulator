@@ -276,6 +276,17 @@
 
 <!-- The program (gcode.js) and the results (results.js, slow.js). -->
 <section id="side" aria-label="Gcode and results">
+  <!-- Only while the optimized program is beside the original. -->
+  <div id="diffBar" hidden>
+    <div class="bar">
+      <button id="prevChange" type="button" title="Previous change (p in the list)"
+        aria-keyshortcuts="p">‹ Previous</button>
+      <button id="nextChange" type="button" title="Next change (n in the list)"
+        aria-keyshortcuts="n">Next ›</button>
+      <span id="changeCount" role="status"></span>
+    </div>
+    <div id="diffHead"><b>Original</b><b>Optimized</b></div>
+  </div>
   <div id="gcode" role="listbox" tabindex="0" aria-label="Gcode lines"><div></div></div>
   <div id="results">
     <div id="alerts">

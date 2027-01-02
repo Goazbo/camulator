@@ -3,6 +3,7 @@
 use camulator::analysis::{
     highest_loads, histogram as bins_of, lines_in_range, rapid_cut_lines, totals, Class,
 };
+use camulator::emit::Origin;
 use camulator::job::{Optimized, Simulation};
 use camulator::mesh::Mesh;
 use camulator::optimize::{line_fates, LineFate, STOPPED};
@@ -141,5 +142,25 @@ pub(crate) fn optimized(before: &Simulation, after: &Optimized) -> Value {
         .iter()
         .map(|line| json!({"line": line, "message": STOPPED}))
         .collect();
-    json!({"report": report_body, "fates": fates, "warnings": warnings})
+    let origins = runs(&after.origins);
+    json!({"report": report_body, "fates": fates, "origins": origins, "warnings": warnings})
+}
+
+/// Where the lines of the new program come from, in short: runs [line, n], in the
+/// order of the new program. n > 0: the next n lines are the original lines
+/// `line` to `line + n - 1`, kept. n < 0: the next -n lines are new ones for
+/// original line `line`.
+fn runs(origins: &[Origin]) -> Vec<(u32, i64)> {
+    let mut runs: Vec<(u32, i64)> = Vec::new();
+    for &origin in origins {
+        match (origin, runs.last_mut()) {
+            (Origin::Kept(line), Some((start, n))) if *n > 0 && i64::from(line) == i64::from(*start) + *n => {
+                *n += 1;
+            }
+            (Origin::New(line), Some((start, n))) if *n < 0 && line == *start => *n -= 1,
+            (Origin::Kept(line), _) => runs.push((line, 1)),
+            (Origin::New(line), _) => runs.push((line, -1)),
+        }
+    }
+    runs
 }
