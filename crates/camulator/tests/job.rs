@@ -836,7 +836,7 @@ fn optimized(passed: bool) -> Optimized {
     };
     let simulation = Simulation { program, segments: vec![], grid, analysis };
     let heights = Heights { lowest: 0.5, recommended: 0.5, highest: None };
-    Optimized { gcode, plan: Plan::default(), simulation, report, heights, retract_z: 0.5 }
+    Optimized { gcode, origins: vec![], plan: Plan::default(), simulation, report, heights, retract_z: 0.5 }
 }
 
 #[test]

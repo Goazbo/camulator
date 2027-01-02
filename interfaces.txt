@@ -309,11 +309,16 @@ Optimized result: 409 while there is none.
                       "minutes_before", "minutes_after",
                       "highest_loads_before", "highest_loads_after"},
            "fates": ["Kept" | "Split" | "MadeRapid" | "Deleted" | "Slowed"],
+           "origins": [[line, n]],
            "warnings": [{"line": number, "message"}]}
       warnings: that nothing was made faster after a line that cuts from a
       place the program has not stated; else [].
       highest_loads_*: {"<T number>": mm3/min}, one for each tool that cuts.
       fates: one per original line.
+      origins: where the lines of the new program come from, as runs in its
+      order. n > 0: the next n lines are original lines line to line + n - 1,
+      kept. n < 0: the next -n lines are new ones, written for original line
+      line. Lines from 0.
       out_of_bounds: lines of the new program that go or cut where the original
       never did (clarified_architecture.txt 7). Fails.
   GET /api/optimized/gcode?override=true|false

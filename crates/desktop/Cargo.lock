@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "camulator"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "camulator-desktop"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camulator-server",
  "gtk",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "camulator-server"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camulator",
  "serde_json",

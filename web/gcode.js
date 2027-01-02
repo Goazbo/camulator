@@ -90,7 +90,7 @@ export function createGcode(onChoose) {
     const j = diff.right[r];
     const oldText = i < 0 ? null : lines[i];
     const newText = j < 0 ? null : optimized.lines[j];
-    const same = oldText === newText;
+    const same = diff.sameLine(i, j);
     // The new line is this original one, or was written for it.
     const related = i >= 0 && j >= 0 && optimized.origin[j] === i;
 

@@ -26,7 +26,7 @@ export function originsOf(runs) {
 ///
 /// Returns `left` and `right`, the lines of each row; `rowOfLeft` and
 /// `rowOfRight`, the row of each line; and `changes`, [first row, last row] of
-/// each run of rows that are not the same on both sides.
+/// each run of rows that are not the same on both sides, as `sameLine` tells.
 export function alignLines(oldLines, newLines, { origin, kept }) {
   // A row has at least one line of its own, so no more rows than lines.
   const left = new Int32Array(oldLines.length + newLines.length);
@@ -35,14 +35,17 @@ export function alignLines(oldLines, newLines, { origin, kept }) {
   const rowOfRight = new Int32Array(newLines.length);
   const changes = [];
   let rows = 0;
+  // Kept, and not only the same text: that of a slowed line is the same where
+  // its F stands on a line before it.
+  const sameLine = (oldLine, newLine) => oldLine >= 0 && newLine >= 0 && kept[newLine] === 1
+    && oldLines[oldLine] === newLines[newLine];
 
   function addRow(oldLine, newLine) {
     left[rows] = oldLine;
     right[rows] = newLine;
     if (oldLine >= 0) rowOfLeft[oldLine] = rows;
     if (newLine >= 0) rowOfRight[newLine] = rows;
-    const same = oldLine >= 0 && newLine >= 0 && oldLines[oldLine] === newLines[newLine];
-    if (!same) {
+    if (!sameLine(oldLine, newLine)) {
       const last = changes.at(-1);
       if (last && last[1] === rows - 1) last[1] = rows;
       else changes.push([rows, rows]);
@@ -78,7 +81,7 @@ export function alignLines(oldLines, newLines, { origin, kept }) {
   }
   hunk(oldLines.length, newLines.length);
 
-  return { left: left.subarray(0, rows), right: right.subarray(0, rows), rowOfLeft, rowOfRight, changes };
+  return { left: left.subarray(0, rows), right: right.subarray(0, rows), rowOfLeft, rowOfRight, changes, sameLine };
 }
 
 /// The index of the last change that starts at or above `row`, or -1.

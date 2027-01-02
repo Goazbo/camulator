@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "camulator"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -12,7 +12,7 @@ dependencies = [
 
 [[package]]
 name = "camulator-cli"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camulator",
  "camulator-server",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "camulator-server"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "camulator",
  "serde_json",

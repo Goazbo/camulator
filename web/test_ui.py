@@ -740,14 +740,13 @@ def slow_down_over_reloads(b):
     assert over(b) == 0 and "No cutting is above" in text(b, "#slowExpect")
     assert b.js("document.querySelector('#limitLine').hidden")
 
-    # The server does not slow anything here, so the page is told it did.
+    # The page is told that the program got longer, by how much it then says.
     b.enter("#slowLimit", 100)
     wait_slow(b, {"max_load": {"1": 100}, "min_feed": 80})
     b.js("""(() => { const real = window.fetch; window.fetch = async (url, options) => {
         const answer = await real(url, options);
         if (url !== "/api/optimized") return answer;
         const body = await answer.json();
-        body.fates[6] = "Slowed";
         body.report.minutes_after = body.report.minutes_before + 1.5;
         return new Response(JSON.stringify(body)); }; })()""")
     # Locked while the run goes, like the settings.
@@ -757,10 +756,13 @@ def slow_down_over_reloads(b):
             .every((s) => document.querySelector(s).matches(':disabled')); })()""")
     assert locked, "not locked during a run"
     status(b, "Optimized")
-    b.wait("document.querySelector('#report table') && document.querySelector('#line6 .old.Slowed')")
+    # Line 36 is slowed, in pieces.
+    b.wait("document.querySelector('#report table') && document.querySelector('main.diff')")
+    b.js("document.querySelector('#gcode').scrollTop = 30 * 18")
+    b.wait("document.querySelector('#line35 .old.Slowed') && document.querySelector('#line35 .new.Slowed')")
     assert selected_tab(b) == "optimization"
     assert not disabled(b, "#slowOn") and not disabled(b, "#slowLimit")
-    assert text(b, "#line6 i") == "slow"
+    assert text(b, "#line35 i") == "slow"
     report = " ".join(text(b, "#report").split())
     assert "Longer by 1.50 min" in report and "Saved" not in report, report
     assert "Highest load of T1 before" in report and "Highest load of T1 after" in report, report
@@ -2384,7 +2386,7 @@ def side_by_side(b, work):
     # One pass across the stock: more new lines than old, so rows with a new
     # line alone. Choosing one follows the line that it was written for.
     cross = work / "cross.nc"
-    cross.write_text("G21 G90 G17\nT1 M6\nM3\nG0 X-30 Y0 Z5\nG0 Z-1\nG1 X90 F600\nG0 Z5\nM5\n")
+    cross.write_text("G21 G90 G17\nT1 M6\nM3\nG0 X30 Y-50 Z5\nG0 Z-1\nG1 Y50 F600\nG0 Z5\nM5\n")
     b.files("#file", cross)
     b.wait("document.querySelector('#fileInfo').textContent.includes('cross.nc')")
     run(b, "#simulate", "Simulated")
@@ -2406,6 +2408,13 @@ def side_by_side(b, work):
     run(b, "#optimize", "Optimized")
     b.wait("document.querySelector('#report').textContent.includes('file is unchanged')")
     assert not b.js("!!document.querySelector('main.diff')") and not seen(b, "#diffBar")
+
+    # A line that is slowed by the F of a line before it has the same text on
+    # both sides, and is still a change. The same line kept is none.
+    changes = b.js("""import('/diff.js').then(({originsOf, alignLines}) =>
+        [[[0, -1], [1, -1]], [[0, -1], [1, 1]]].map((runs) =>
+            alignLines(['G1 X1 F600', 'G1 Y2'], ['G1 X1 F80', 'G1 Y2'], originsOf(runs)).changes))""")
+    assert changes == [[[0, 1]], [[0, 0]]], changes
 
     # 500000 lines with a change every hundredth, put into rows.
     took = b.js("""import('/diff.js').then(({originsOf, alignLines}) => {
